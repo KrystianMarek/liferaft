@@ -6,10 +6,12 @@ change in [log.md](log.md).
 
 ## North Star (Long Horizon)
 
-- **Uniform software-BMC layer across consumer hardware:** Every bare-metal
-  homelab node (x86_64 UEFI, arm64 UEFI, and ideally Raspberry Pi 5) boots via
-  `soft-bmc` UKI with remote SSH/control, iPXE fronting, `kexec` into Talos
-  Linux, and automatic crash-kernel return to `soft-bmc` on kernel panic.
+- **Uniform Rust software-BMC UKI on EFI-only, GRUB-less consumer hardware:**
+  Every bare-metal homelab node (`x86_64` UEFI, `arm64` UEFI, and Raspberry Pi
+  5 via UEFI) boots directly into the `soft-bmc` UKI with dev-only SSH and a
+  production Web App + control API, fronts iPXE to `kexec` into any compatible
+  Linux, manages LVM drive partitioning/positioning/resizing via a generic
+  template, and returns to `soft-bmc` automatically on main-OS kernel panics.
 - **Self-managing bare-metal Kubernetes:** Full Cluster API (CAPI) +
   Tinkerbell (`CAPT`) + Talos Linux lifecycle where CAPI resources reside on
   the managed cluster itself, eliminating manual BIOS/USB/iKVM provisioning.
@@ -18,28 +20,43 @@ change in [log.md](log.md).
 
 Epic: `soft-bmc-arch`
 
-- [ ] Prove UKI initial boot, iPXE fronting, and `kexec` into Talos Linux in
-  QEMU/OVMF (`soft-bmc-arch-kexec`).
-- [ ] Prove loading the `soft-bmc` UKI (or extracted kernel+initramfs) as the
-  Linux crash kernel (`crashkernel=` + `kexec -p`) from Talos Linux and
-  returning to SSH on panic (`soft-bmc-arch-crashkernel`).
-- [ ] Assess arm64 UEFI (DGX Spark) and Raspberry Pi 5 boot/`kexec`/crash-kernel
-  feasibility (`soft-bmc-arch-arm64`).
+- [ ] Prove EFI-only, GRUB-less UKI initial boot, OS-agnostic iPXE fronting,
+  and `kexec` into any compatible Linux (validated with Talos + a generic
+  Linux) in QEMU/OVMF with `qemu-bmc` (`soft-bmc-arch-kexec`).
+- [ ] Prove loading the `soft-bmc` UKI (or Rust-extracted `.linux`, `.initrd`,
+  and `.cmdline`) as the Linux crash kernel (`crashkernel=` + `kexec -p`) from
+  Talos and generic Linux, returning to `soft-bmc` on panic
+  (`soft-bmc-arch-crashkernel`).
+- [ ] Design and spike the generic LVM partitioning template, ESP preservation,
+  main-OS positioning, partition/LV resizing, and Talos GPT-vs-LVM
+  compatibility (`soft-bmc-arch-lvm`).
+- [ ] Design the Rust UKI control plane, workspace/build profiles (dev SSH vs
+  no-SSH production Web App + API), authentication/TLS model, and initramfs
+  size budget (`soft-bmc-arch-control`).
+- [ ] Assess arm64 UEFI (DGX Spark) and Raspberry Pi 5 EFI-only (`rpi5-uefi`
+  EDK2 vs U-Boot UEFI) + `kexec`/crash-kernel feasibility
+  (`soft-bmc-arch-arm64`).
 - [ ] Design the CAPI + Tinkerbell (`CAPT`) + Talos (`CABPT`/`CACPPT`)
-  self-management architecture, Rufio/Redfish BMC bridge, and cold-start
-  recovery story (`soft-bmc-arch-capi`).
-- [ ] Capture settled choices as ADRs in [decisions/](decisions/README.md) and
-  draft the Phase 1 implementation plan in [plans/](plans/README.md).
+  self-management architecture, Rufio BMC bridge (Redfish shim vs native Rufio
+  `rpc` webhook), and cold-start recovery story (`soft-bmc-arch-capi`).
+- [ ] Promote proposed ADRs ([ADR-0001](decisions/ADR-0001-rust-implementation-and-access-profiles.md),
+  [ADR-0002](decisions/ADR-0002-efi-only-grubless-os-agnostic-boot-and-lvm.md))
+  and draft the Phase 1 implementation plan in [plans/](plans/README.md).
 
 ## Achieved
 
 - **2026-12-06:** Created `internal/soft-bmc` on `git.gocy.org`, initialized
   the repository from `ai-assisted-development` (`pre-commit`, `bd`/Dolt, LLM
   Wiki), and ingested the initial vision.
+- **2026-12-06:** Cloned and `codegraph`-indexed 10 related open-source
+  projects in `external/`, published
+  [Ecosystem Analysis](development/2026-12-06-ecosystem-analysis.md), and
+  drafted Proposed ADRs `ADR-0001` and `ADR-0002`.
 
 ## Related
 
 - [Overview](overview.md) · [Status](status.md)
 - [Considerations: Boot, Crash Kernel, and CAPI Risks](considerations/boot-crash-and-capi-risks.md)
 - [Initial Vision Source](sources/2026-12-06-krystian-initial-vision.md)
-- [Vision](vision/README.md) · [Plans](plans/README.md)
+- [Architectural Direction Source](sources/2026-12-06-krystian-architecture-direction.md)
+- [Decisions](decisions/README.md) · [Vision](vision/README.md) · [Plans](plans/README.md)

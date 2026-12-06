@@ -13,6 +13,18 @@ Timeline: `grep "^## \[" doc/log.md | head`.
 
 ---
 
+## [2026-12-06] decision | Architectural direction: Rust, EFI-only GRUB-less, OS-agnostic iPXE, LVM, dev-SSH/prod-Web-App
+
+- Captured Krystian's architectural direction in [doc/sources/2026-12-06-krystian-architecture-direction.md](sources/2026-12-06-krystian-architecture-direction.md).
+- Drafted Proposed ADRs [ADR-0001](decisions/ADR-0001-rust-implementation-and-access-profiles.md) and [ADR-0002](decisions/ADR-0002-efi-only-grubless-os-agnostic-boot-and-lvm.md).
+- Synchronized [overview.md](overview.md), [goals.md](goals.md), [status.md](status.md), [boot-crash-and-capi-risks.md](considerations/boot-crash-and-capi-risks.md), [ecosystem analysis](development/2026-12-06-ecosystem-analysis.md), `README.md`, `AGENTS.md`, and Phase 0 `bd` tasks (`soft-bmc-arch-*`).
+
+## [2026-12-06] ingest | Ecosystem analysis of 10 similar open-source projects
+
+- Cloned 10 reference repositories into gitignored `external/` and indexed each with `codegraph`.
+- Synthesized code-verified findings (LA57/5-level paging Talos `kexec` landmine, pure-Go UKI/ZBOOT extraction, Smee iPXE syntax vs `u-root`, Rufio `rpc` vs Redfish shims, CAPT `TemplateOverride`, and `qemu-bmc` test harness) into [doc/development/2026-12-06-ecosystem-analysis.md](development/2026-12-06-ecosystem-analysis.md).
+- Added `external/` to `.gitignore` and registered the new page in [doc/index.md](index.md) and [doc/development/README.md](development/README.md).
+
 ## [2026-12-06] ingest | Initial vision and Phase 0 architectural considerations
 
 - Recorded Krystian's initial brief in

@@ -1,32 +1,41 @@
 # soft-bmc
 
-A Unified Kernel Image (UKI) based software BMC subsystem for consumer-grade
-bare-metal Kubernetes clusters. `soft-bmc` acts as the uniform initial boot
-target on heterogeneous hardware, fronts iPXE / network provisioning,
-`kexec`s into the target operating system (**Talos Linux** by default), and
-registers itself as the Linux **crash kernel** (`kexec -p`) so that a main-OS
-kernel panic returns control directly to the SSH-accessible UKI.
+A **Rust**-implemented, Unified Kernel Image (UKI) based software BMC subsystem
+for consumer-grade bare-metal Kubernetes clusters on **EFI-only, GRUB-less**
+boot paths. `soft-bmc` acts as the uniform initial boot target on heterogeneous
+hardware, handles **LVM drive partitioning, OS positioning, and resizing** via
+a generic template, fronts iPXE / network provisioning to `kexec` into **any
+compatible Linux** served by the iPXE server (**Talos Linux** by default for
+our cluster), and registers itself as the Linux **crash kernel** (`kexec -p`)
+so that a main-OS kernel panic returns control directly to `soft-bmc`.
+
+Following Talos Linux's security model, **dev builds** include SSH access while
+**production builds** omit SSH in favor of an authenticated **control API and
+dedicated web app** embedded in the UKI.
 
 The long-term goal is a **self-managing bare-metal Kubernetes cluster** driven
 by **Cluster API (CAPI)** with the **Tinkerbell** infrastructure provider
 (`CAPT`) and **Talos Linux**, where CAPI resources reside on the cluster itself
-and span the entire homelab fleet (x86_64 UEFI nodes, arm64 UEFI nodes, and
-Raspberry Pi hosts).
+and span the entire homelab fleet (`x86_64` UEFI nodes, `arm64` UEFI nodes, and
+Raspberry Pi 5 UEFI hosts).
 
 ## Lifecycle Model
 
 ```text
-Power-on / Reboot
+Power-on / Reboot (UEFI, GRUB-less)
        │
        ▼
- soft-bmc UKI  ◄───────────────────────┐
- (initial boot target, SSH / API)      │
-   │                                   │
-   ├─► front iPXE / Tinkerbell boot    │ crash kernel (kexec -p)
-   │   or direct HTTPS fetch           │ on main-OS kernel panic
-   │                                   │
-   └─► kexec into target OS ───────────┘
-       (Talos Linux → CAPI / Tinkerbell self-managed cluster)
+ soft-bmc UKI (Rust) ◄──────────────────────────┐
+ (Web App + API in prod · SSH in dev)           │
+   │                                            │
+   ├─► generic LVM template                     │ crash kernel (kexec -p)
+   │   (partition, position OS, resize)         │ on main-OS kernel panic
+   │                                            │
+   ├─► front iPXE / Tinkerbell boot             │
+   │   or direct HTTPS fetch                    │
+   │                                            │
+   └─► kexec into any compatible Linux ─────────┘
+       (Talos default → CAPI / Tinkerbell self-managed cluster)
 ```
 
 ## Documentation
@@ -37,5 +46,7 @@ LLM Wiki under [`doc/`](doc/index.md):
 - [Overview](doc/overview.md) — architecture synthesis and hardware targets
 - [Goals](doc/goals.md) — north star and current-cycle milestones
 - [Status](doc/status.md) — current snapshot (cross-linked with `bd`)
+- [Decisions](doc/decisions/README.md) — ADRs (`ADR-0001`, `ADR-0002`)
 - [Considerations](doc/considerations/boot-crash-and-capi-risks.md) — open architectural risks and Phase 0 spikes
+- [Ecosystem Analysis](doc/development/2026-12-06-ecosystem-analysis.md) — code-level review of 10 related open-source projects
 - [AGENTS.md](AGENTS.md) — workflow, issue tracking (`bd`), and wiki conventions

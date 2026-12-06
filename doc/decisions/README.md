@@ -51,7 +51,8 @@ Proposed → Accepted → [Deprecated | Superseded]
 
 | ADR | Title | Status | Date |
 |-----|-------|--------|------|
-| _none yet_ | — | — | — |
+| [ADR-0001](ADR-0001-rust-implementation-and-access-profiles.md) | Rust Implementation and Dev/Prod Access Profiles | Proposed | 2026-12-06 |
+| [ADR-0002](ADR-0002-efi-only-grubless-os-agnostic-boot-and-lvm.md) | EFI-Only GRUB-less OS-Agnostic Boot and LVM Storage | Proposed | 2026-12-06 |
 
 ---
 

@@ -18,7 +18,7 @@ Descriptive kebab-case filenames (e.g., `test-strategy.md`, `dependency-upgrade-
 
 | Document | Description |
 |----------|-------------|
-| _none yet_ | — |
+| [2026-12-06-ecosystem-analysis.md](2026-12-06-ecosystem-analysis.md) | Code-level analysis of 10 similar open-source projects cloned in `external/` and indexed with `codegraph` |
 
 ## Bugs & Post-Mortems
 

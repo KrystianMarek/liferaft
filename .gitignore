@@ -16,6 +16,9 @@
 # macOS Finder metadata
 .DS_Store
 
+# Cloned external reference repositories
+external/
+
 # Beads / Dolt files (added by bd init)
 .beads/proxieddb/
 *.gate.lock*

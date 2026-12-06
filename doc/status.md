@@ -8,7 +8,8 @@ _Last updated: 2026-12-06_
 
 ## In Progress
 
-- None claimed yet — Phase 0 architecture spikes are queued and ready (`soft-bmc-arch`).
+- None claimed yet — Phase 0 architecture spikes and design tasks are queued
+  and ready under `soft-bmc-arch`.
 
 ## Done Recently
 
@@ -16,9 +17,17 @@ _Last updated: 2026-12-06_
   from `ai-assisted-development` (pre-commit hooks, `bd` + Dolt sync, LLM Wiki).
 - Ingested Krystian's initial vision into
   [doc/sources/2026-12-06-krystian-initial-vision.md](sources/2026-12-06-krystian-initial-vision.md)
-  and documented initial architectural risks in
-  [doc/considerations/boot-crash-and-capi-risks.md](considerations/boot-crash-and-capi-risks.md).
-- Created Phase 0 epic `soft-bmc-arch` with four unblocked spike/research tasks.
+  and architectural direction into
+  [doc/sources/2026-12-06-krystian-architecture-direction.md](sources/2026-12-06-krystian-architecture-direction.md).
+- Cloned and `codegraph`-indexed 10 similar open-source projects in gitignored
+  `external/` and published code-verified findings in
+  [doc/development/2026-12-06-ecosystem-analysis.md](development/2026-12-06-ecosystem-analysis.md).
+- Drafted Proposed ADRs:
+  [ADR-0001](decisions/ADR-0001-rust-implementation-and-access-profiles.md)
+  (Rust + dev SSH / prod Web App & API) and
+  [ADR-0002](decisions/ADR-0002-efi-only-grubless-os-agnostic-boot-and-lvm.md)
+  (EFI-only GRUB-less, OS-agnostic iPXE fronting, generic LVM partitioning).
+- Updated Phase 0 epic `soft-bmc-arch` with six unblocked spike/design tasks.
 
 ## Blocked / Waiting
 
@@ -26,10 +35,12 @@ _Last updated: 2026-12-06_
 
 ## Next Up
 
-1. `soft-bmc-arch-kexec` (P1) — QEMU/OVMF spike proving UKI initial boot, iPXE fronting, and `kexec` into Talos.
-2. `soft-bmc-arch-crashkernel` (P1) — Spike proving `soft-bmc` UKI as Talos crash kernel (`crashkernel=` + `kexec -p`).
-3. `soft-bmc-arch-arm64` (P2) — Research RPi 5 and DGX Spark arm64 UKI + `kexec` feasibility.
-4. `soft-bmc-arch-capi` (P2) — Design CAPI + Tinkerbell (`CAPT`) + Talos self-management and Rufio BMC integration.
+1. `soft-bmc-arch-kexec` (P1) — QEMU/OVMF (`qemu-bmc`) spike proving EFI-only, GRUB-less UKI initial boot, OS-agnostic iPXE fronting, and `kexec` into any compatible Linux (Talos + generic Linux).
+2. `soft-bmc-arch-crashkernel` (P1) — Spike proving `soft-bmc` UKI as crash kernel (`crashkernel=` + `kexec -p`) from Talos and generic Linux.
+3. `soft-bmc-arch-lvm` (P1) — Design & spike generic LVM partitioning template, OS positioning, partition/LV resizing, and Talos GPT-vs-LVM compatibility.
+4. `soft-bmc-arch-control` (P1) — Design Rust UKI control plane: dev SSH profile vs no-SSH production Web App + API, auth/TLS, and initramfs size budget.
+5. `soft-bmc-arch-arm64` (P2) — Research RPi 5 EFI-only (`rpi5-uefi` vs U-Boot UEFI) and DGX Spark arm64 UKI + `kexec`/crashkernel feasibility.
+6. `soft-bmc-arch-capi` (P2) — Design CAPI + Tinkerbell (`CAPT`) + Talos self-management and Rufio BMC bridge (Redfish shim vs native Rufio `rpc`).
 
 ## Related
 

@@ -5,26 +5,37 @@ spikes land and decisions are promoted to ADRs.
 
 ## What This Is
 
-**soft-bmc** is a Unified Kernel Image (UKI) based software BMC subsystem for
-consumer-grade bare-metal Kubernetes hardware that lacks IPMI/Redfish BMCs.
-Inspired by the signed SSH + self-flashing UKI architecture built in
-`claras-laptop` (`ADR-0008` / `ADR-0009`), `soft-bmc` adapts the concept for a
-heterogeneous homelab cluster:
+**soft-bmc** is a **Rust**-implemented, Unified Kernel Image (UKI) based
+software BMC subsystem for consumer-grade bare-metal Kubernetes hardware that
+lacks IPMI/Redfish BMCs. Inspired by the signed SSH + self-flashing UKI
+architecture built in `claras-laptop` (`ADR-0008` / `ADR-0009`), `soft-bmc`
+adapts and generalizes the concept for a heterogeneous homelab fleet:
 
-- **Initial boot target:** Every node boots into the `soft-bmc` UKI first,
-  providing a uniform, hardware-independent pre-OS environment with remote SSH
-  and programmatic control.
-- **iPXE fronting & `kexec`:** Rather than fighting per-vendor BIOS menus,
-  flaky NIC PXE ROMs, or manual iKVM navigation, `soft-bmc` fronts iPXE /
-  network provisioning and transitions cleanly via `kexec` into the target OS
-  (**Talos Linux** by default).
+- **EFI-only, GRUB-less initial boot target:** Every node boots directly via
+  UEFI into the `soft-bmc` UKI (no legacy BIOS, no GRUB), providing a uniform,
+  hardware-independent pre-OS environment.
+- **Talos-style dev vs production access profiles:** Dev builds include SSH
+  access for rapid bring-up and debugging; production builds omit SSH entirely
+  and expose a **dedicated web app + control API** (plus Redfish/BMC surface).
+  See [ADR-0001](decisions/ADR-0001-rust-implementation-and-access-profiles.md).
+- **OS-agnostic iPXE fronting & `kexec`:** Rather than fighting per-vendor BIOS
+  menus, flaky NIC PXE ROMs, or manual iKVM navigation, `soft-bmc` fronts iPXE
+  / network provisioning and `kexec`s cleanly into **any compatible Linux**
+  provided by the iPXE server (**Talos Linux** is the default cluster OS, not a
+  hardcoded assumption).
+- **Drive partitioning, OS positioning & LVM resizing:** `soft-bmc` manages
+  local disk layout using a **generic LVM partitioning template** to partition
+  drives into LVM, preserve the ESP (`soft-bmc` UKI), position the main OS, and
+  resize partitions/LVs as needed. See
+  [ADR-0002](decisions/ADR-0002-efi-only-grubless-os-agnostic-boot-and-lvm.md).
 - **Crash-kernel recovery loop:** Once the target OS is running, `soft-bmc` is
   loaded as the Linux crash kernel (`crashkernel=` + `kexec -p`). If the main
-  OS kernel panics, the host switches straight back into the SSH-accessible
-  `soft-bmc` UKI instead of hanging at a dead console.
-- **Fleet-wide ambition:** Ideally runs across all homelab architectures:
-  x86_64 UEFI mini-PCs/workstations, arm64 UEFI GPU nodes (DGX Spark), and
-  Raspberry Pi 5 nodes.
+  OS kernel panics, the host switches straight back into `soft-bmc` (SSH in dev
+  builds, Web App + API in production builds) instead of hanging at a dead
+  console.
+- **Fleet-wide ambition:** Targets all homelab architectures on UEFI: x86_64
+  UEFI mini-PCs/workstations, arm64 UEFI GPU nodes (DGX Spark), and Raspberry
+  Pi 5 nodes (via UEFI firmware).
 - **End-state platform:** Unlocks a **self-managing Kubernetes cluster** built
   with **Cluster API (CAPI)** + **Tinkerbell** (`CAPT`) + **Talos Linux**,
   where the CAPI and Tinkerbell control resources live on the cluster itself.
@@ -36,16 +47,19 @@ heterogeneous homelab cluster:
                        │  Self-Managed Kubernetes Cluster     │
                        │  (Talos Linux + CAPI + CAPT/Tinkerbell)
                        └───────────────┬──────────────────────┘
-                                       │ Redfish/BMC shim + iPXE/HTTP
+                                       │ Redfish / Rufio RPC + iPXE/HTTP
                                        ▼
 ┌─────────────────────────────────────────────────────────────────────────┐
-│ Bare-Metal Host (x86_64 UEFI / arm64 UEFI / RPi 5)                      │
+│ Bare-Metal Host (EFI-Only, GRUB-less: x86_64 / arm64 / RPi 5 UEFI)      │
 │                                                                         │
-│  Firmware ──► soft-bmc UKI (initial boot target, SSH + control API)     │
-│                 │   ▲                                                   │
-│                 │   │ kexec -p (crash kernel on main-OS kernel panic)   │
-│                 ▼   │                                                   │
-│               iPXE front / HTTP fetch ──► kexec ──► Talos Linux         │
+│  UEFI ──► soft-bmc UKI (Rust: Web App + API in prod / SSH in dev)       │
+│             │   │   ▲                                                   │
+│             │   │   │ kexec -p (crash kernel on main-OS kernel panic)   │
+│             │   ▼   │                                                   │
+│             │  Generic LVM template (partition, position OS, resize)    │
+│             ▼       │                                                   │
+│           iPXE front / HTTP fetch ──► kexec ──► Any Compatible Linux    │
+│                                                  (Talos default)        │
 │                                                                         │
 │  Out-of-band power complement: GL.iNet Comet X (ATX) / UniFi PoE / WoL  │
 └─────────────────────────────────────────────────────────────────────────┘
@@ -55,10 +69,10 @@ heterogeneous homelab cluster:
 
 | Node Class | Architecture | Firmware | Notes |
 |---|---|---|---|
-| `optiplex-zwr03`, `ms-a2-01/02` | x86_64 | UEFI | Primary amd64 validation targets |
+| `optiplex-zwr03`, `ms-a2-01/02` | x86_64 | UEFI | Primary amd64 validation targets (note LA57/`no5lvl` for Talos `kexec`) |
 | `mind-pro` | x86_64 | UEFI | GPU passthrough host (RTX 5060 Ti); must preserve clean PCIe/IOMMU state |
 | `spark-15e3`, `spark-f65e` | arm64 | UEFI | NVIDIA DGX Spark (GB10); requires arm64 kernel with GB10 drivers |
-| `rpi5-nvme-01..03` | arm64 | Pi EEPROM | Non-UEFI by default; Phase 0 spike evaluates UEFI vs shared-initramfs path |
+| `rpi5-nvme-01..03` | arm64 | UEFI on Pi 5 | Non-UEFI by default; Phase 0 spike evaluates `rpi5-uefi` EDK2 vs U-Boot UEFI to keep EFI-only uniformity |
 
 ## Current Boundaries
 
@@ -70,6 +84,10 @@ recovery.
 ## Related
 
 - [Initial Vision Source](sources/2026-12-06-krystian-initial-vision.md)
+- [Architectural Direction Source](sources/2026-12-06-krystian-architecture-direction.md)
+- [ADR-0001: Rust Implementation and Dev/Prod Access Profiles](decisions/ADR-0001-rust-implementation-and-access-profiles.md)
+- [ADR-0002: EFI-Only GRUB-less OS-Agnostic Boot and LVM Storage](decisions/ADR-0002-efi-only-grubless-os-agnostic-boot-and-lvm.md)
 - [Considerations: Boot, Crash Kernel, and CAPI Risks](considerations/boot-crash-and-capi-risks.md)
+- [Ecosystem Analysis](development/2026-12-06-ecosystem-analysis.md)
 - [Goals](goals.md) · [Status](status.md) · [Index](index.md) · [Log](log.md)
 - [README.md](../README.md) · [AGENTS.md](../AGENTS.md)
