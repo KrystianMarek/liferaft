@@ -20,11 +20,11 @@ change in [log.md](log.md).
 
 Epic: `soft-bmc-arch`
 
-- [ ] Stand up the **QEMU UEFI virtual target** as our first test target in
+- [x] Stand up the **QEMU UEFI virtual target** as our first test target in
   the development/test pipeline and prove EFI-only, GRUB-less UKI initial
   boot, OS-agnostic iPXE fronting, and `kexec` into any compatible Linux
-  (validated with Talos + a generic Linux) (`soft-bmc-arch-kexec` — plan:
-  [2026-12-06-qemu-kexec-spike.md](plans/2026-12-06-qemu-kexec-spike.md)).
+  (validated with Talos + a generic Linux) (`soft-bmc-arch-kexec` — results:
+  [2026-12-06-qemu-kexec-spike.md](development/2026-12-06-qemu-kexec-spike.md)).
 - [ ] Prove loading the `soft-bmc` UKI (or Rust-extracted `.linux`, `.initrd`,
   and `.cmdline`) as the Linux crash kernel (`crashkernel=` + `kexec -p`) from
   Talos and generic Linux, returning to `soft-bmc` on panic

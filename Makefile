@@ -1,0 +1,38 @@
+ARCH ?= aarch64
+PROFILE ?= dev
+
+.PHONY: help lint test-unit build-uki build-disk qemu-boot test-qemu-generic test-qemu-talos clean
+
+help:
+	@echo "soft-bmc development & QEMU virtual target pipeline"
+	@echo "  make test-unit                     Run Rust workspace unit tests"
+	@echo "  make build-uki ARCH=aarch64|x86_64 Build soft-bmc UKI via Docker builder"
+	@echo "  make build-disk ARCH=aarch64|x86_64 Build EFI-only GRUB-less GPT ESP disk"
+	@echo "  make qemu-boot ARCH=aarch64|x86_64 Boot QEMU UEFI virtual target interactively"
+	@echo "  make test-qemu-generic ARCH=...    E2E QEMU test: UKI -> iPXE -> kexec generic Linux"
+	@echo "  make test-qemu-talos ARCH=...      E2E QEMU test: UKI -> iPXE -> kexec Talos Linux"
+
+lint:
+	cargo fmt --all -- --check
+	cargo clippy --workspace --all-targets -- -D warnings
+
+test-unit:
+	cargo test --workspace
+
+build-uki:
+	./scripts/build-uki.sh $(ARCH)
+
+build-disk: build-uki
+	./scripts/build-esp-disk.sh $(ARCH)
+
+qemu-boot:
+	./scripts/qemu-run.sh --arch $(ARCH)
+
+test-qemu-generic: build-disk
+	./scripts/test-qemu-kexec.sh generic $(ARCH)
+
+test-qemu-talos: build-disk
+	./scripts/test-qemu-kexec.sh talos $(ARCH)
+
+clean:
+	rm -rf build/

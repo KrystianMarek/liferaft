@@ -101,7 +101,7 @@ flowchart LR
 
 ## Tasks
 
-- [ ] **M1 — Workspace & Core Logic (`soft-bmc-core`):**
+- [x] **M1 — Workspace & Core Logic (`soft-bmc-core`):**
   - Scaffold Cargo workspace (`Cargo.toml`, `crates/soft-bmc-core`,
     `crates/soft-bmc-agent`) and add Rust checks to `.pre-commit-config.yaml` /
     `Makefile`.
@@ -110,21 +110,21 @@ flowchart LR
     `imgargs`, `chain`, `boot`).
   - Implement `kexec_file_load` wrapper (`memfd_create`, multi-`initrd`
     concatenation, `SYS_kexec_file_load`, `reboot(KEXEC)`, `no5lvl` check).
-- [ ] **M2 — Minimal PID 1 Agent (`soft-bmc-agent`):**
+- [x] **M2 — Minimal PID 1 Agent (`soft-bmc-agent`):**
   - Implement minimal Linux init (virtual FS mounts, loopback + virtio NIC
     bring-up, `dev` `dropbear` launch, serial banner, minimal HTTP status,
     iPXE fetch + `kexec` trigger).
-- [ ] **M3 — Containerized UKI & GPT ESP Disk Builder:**
+- [x] **M3 — Containerized UKI & GPT ESP Disk Builder:**
   - Create `tools/builder/Dockerfile` (multi-arch `aarch64` + `x86_64` support)
     and `scripts/build-uki.sh` + `scripts/build-esp-disk.sh`.
   - Verify `soft-bmc-dev.efi` and GPT ESP image build cleanly with `systemd-boot`
     and zero GRUB.
-- [ ] **M4 — QEMU Virtual Target Harness & Mock Smee Server:**
+- [x] **M4 — QEMU Virtual Target Harness & Mock Smee Server:**
   - Implement `scripts/qemu-run.sh` (supporting `aarch64` HVF/KVM and `x86_64`
     OVMF/KVM/TCG) and `tools/qemu/mock-smee.py`.
   - Verify UEFI -> `systemd-boot` -> `soft-bmc` UKI boot and dev SSH access in
     QEMU.
-- [ ] **M5 — End-to-End `kexec` Validation (Generic Linux + Talos Linux):**
+- [x] **M5 — End-to-End `kexec` Validation (Generic Linux + Talos Linux):**
   - Implement `scripts/test-qemu-kexec.sh`.
   - Run and record passing E2E logs for:
     1. `aarch64` UEFI -> `soft-bmc` UKI -> mock Smee iPXE -> `kexec` ->
@@ -133,7 +133,7 @@ flowchart LR
        Linux (`arm64` kernel+initramfs).
     3. `x86_64` OVMF (`no5lvl`) -> `soft-bmc` UKI -> mock Smee iPXE -> `kexec`
        -> Talos Linux (`amd64` kernel+initramfs) confirming no LA57 triple-fault.
-- [ ] **M6 — Spike Findings & Wiki/ADR Update:**
+- [x] **M6 — Spike Findings & Wiki/ADR Update:**
   - Document observed timings, UKI/initramfs sizes, kernel flags, and any
     edge cases in `doc/development/2026-12-06-qemu-kexec-spike.md` and close
     `soft-bmc-arch-kexec`.

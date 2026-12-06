@@ -8,10 +8,16 @@ _Last updated: 2026-12-06_
 
 ## In Progress
 
-- `soft-bmc-arch` (P1 epic) — Phase 0 architecture design & spikes active (1/6 child tasks complete).
-- `soft-bmc-arch-kexec` (P1, claimed) — Implementation plan saved to [doc/plans/2026-12-06-qemu-kexec-spike.md](plans/2026-12-06-qemu-kexec-spike.md) (QEMU UEFI virtual target established as our first test target); awaiting plan approval before writing implementation code.
+- `soft-bmc-arch` (P1 epic) — Phase 0 architecture design & spikes active (2/6 child tasks complete).
 
 ## Done Recently
+
+- Completed `soft-bmc-arch-kexec`: built Rust workspace (`soft-bmc-core` +
+  `soft-bmc-agent`), containerized `ukify` + GPT ESP builder, and reusable
+  **QEMU UEFI virtual target** (`aarch64` AAVMF + `x86_64` OVMF), passing E2E
+  iPXE + `kexec_file_load` into both generic Linux and Talos Linux v1.9.5 on
+  both architectures (see
+  [doc/development/2026-12-06-qemu-kexec-spike.md](development/2026-12-06-qemu-kexec-spike.md)).
 
 - Completed `soft-bmc-arch-control`: authored detailed architecture docs and
   Mermaid diagrams in [doc/architecture/system-overview.md](architecture/system-overview.md)
@@ -42,11 +48,10 @@ _Last updated: 2026-12-06_
 
 ## Next Up
 
-1. `soft-bmc-arch-kexec` (P1) — QEMU/OVMF (`qemu-bmc`) spike proving EFI-only, GRUB-less UKI initial boot, OS-agnostic iPXE fronting, and `kexec` into any compatible Linux (Talos + generic Linux).
-2. `soft-bmc-arch-crashkernel` (P1) — Spike proving `soft-bmc` UKI as crash kernel (`crashkernel=` + `kexec -p`) from Talos and generic Linux.
-3. `soft-bmc-arch-lvm` (P1) — Design & spike generic LVM partitioning template, OS positioning, partition/LV resizing, and Talos GPT-vs-LVM compatibility.
-4. `soft-bmc-arch-arm64` (P2) — Research RPi 5 EFI-only (`rpi5-uefi` vs U-Boot UEFI) and DGX Spark arm64 UKI + `kexec`/crashkernel feasibility.
-5. `soft-bmc-arch-capi` (P2) — Design CAPI + Tinkerbell (`CAPT`) + Talos self-management and Rufio BMC bridge (Redfish shim vs native Rufio `rpc`).
+1. `soft-bmc-arch-crashkernel` (P1) — Spike proving `soft-bmc` UKI as crash kernel (`crashkernel=` + `kexec -p`) from Talos and generic Linux using the QEMU UEFI virtual target.
+2. `soft-bmc-arch-lvm` (P1) — Design & spike generic LVM partitioning template, OS positioning, partition/LV resizing, and Talos GPT-vs-LVM compatibility.
+3. `soft-bmc-arch-arm64` (P2) — Research RPi 5 EFI-only (`rpi5-uefi` vs U-Boot UEFI) and DGX Spark arm64 UKI + `kexec`/crashkernel feasibility.
+4. `soft-bmc-arch-capi` (P2) — Design CAPI + Tinkerbell (`CAPT`) + Talos self-management and Rufio BMC bridge (Redfish shim vs native Rufio `rpc`).
 
 ## Related
 

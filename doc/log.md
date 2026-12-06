@@ -13,6 +13,12 @@ Timeline: `grep "^## \[" doc/log.md | head`.
 
 ---
 
+## [2026-12-06] progress | Completed QEMU UEFI virtual target & EFI-only iPXE/`kexec` spike (`soft-bmc-arch-kexec`)
+
+- Implemented initial Rust workspace (`crates/soft-bmc-core`, `crates/soft-bmc-agent`), containerized `ukify` + GPT ESP builder, and reusable QEMU UEFI virtual target harness (`scripts/qemu-run.sh`, `tools/qemu/mock-smee.py`, `scripts/test-qemu-kexec.sh`, `Makefile`).
+- Validated E2E EFI-only GRUB-less boot -> iPXE -> `kexec_file_load` into both generic Linux and Talos Linux v1.9.5 on `aarch64` (HVF: 13s generic / 20s Talos) and `x86_64` OVMF (`no5lvl`, TCG `-cpu max`: 14s generic / 36s Talos), plus live dev SSH (`dropbear`) and `:8443` status.
+- Documented artifact sizes, timings, and 6 kernel/platform findings in [doc/development/2026-12-06-qemu-kexec-spike.md](development/2026-12-06-qemu-kexec-spike.md) and closed `soft-bmc-arch-kexec` in `bd`.
+
 ## [2026-12-06] progress | Drafted QEMU virtual target & `kexec` spike plan (`soft-bmc-arch-kexec`)
 
 - Recorded **QEMU UEFI virtual target** (`aarch64` AAVMF + `x86_64` OVMF) as the project's first test target and dev/test pipeline foundation in [doc/overview.md](overview.md) and [doc/goals.md](goals.md).

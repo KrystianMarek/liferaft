@@ -19,6 +19,11 @@
 # Cloned external reference repositories
 external/
 
+# Rust & UKI / QEMU build artifacts and downloaded test images
+target/
+build/
+.cache/
+
 # Beads / Dolt files (added by bd init)
 .beads/proxieddb/
 *.gate.lock*

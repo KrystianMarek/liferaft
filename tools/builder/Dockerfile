@@ -1,0 +1,48 @@
+# Multi-arch reproducible builder for soft-bmc UKIs and GPT ESP disk images.
+# Build natively per target arch:
+#   docker build --platform linux/arm64 -t soft-bmc-builder:aarch64 tools/builder
+#   docker build --platform linux/amd64 -t soft-bmc-builder:x86_64  tools/builder
+FROM debian:trixie-slim
+
+ARG DEBIAN_FRONTEND=noninteractive
+
+RUN set -eux; \
+    arch="$(dpkg --print-architecture)"; \
+    case "$arch" in \
+      arm64) kpkg="linux-image-cloud-arm64" ;; \
+      amd64) kpkg="linux-image-cloud-amd64" ;; \
+      *) echo "Unsupported arch: $arch" >&2; exit 1 ;; \
+    esac; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends \
+      ca-certificates \
+      curl \
+      build-essential \
+      musl-tools \
+      pkg-config \
+      cpio \
+      gzip \
+      xz-utils \
+      zstd \
+      kmod \
+      busybox-static \
+      dropbear-bin \
+      dosfstools \
+      mtools \
+      gdisk \
+      systemd-ukify \
+      systemd-boot-efi \
+      "$kpkg"; \
+    rm -rf /var/lib/apt/lists/*
+
+ENV RUSTUP_HOME=/usr/local/rustup \
+    CARGO_HOME=/usr/local/cargo \
+    PATH=/usr/local/cargo/bin:$PATH
+
+RUN set -eux; \
+    arch="$(uname -m)"; \
+    musl_target="${arch}-unknown-linux-musl"; \
+    curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable; \
+    rustup target add "$musl_target"
+
+WORKDIR /workspace
