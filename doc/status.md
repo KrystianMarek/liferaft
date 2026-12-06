@@ -9,6 +9,7 @@ _Last updated: 2026-12-06_
 ## In Progress
 
 - `soft-bmc-arch` (P1 epic) — Phase 0 architecture design & spikes active (1/6 child tasks complete).
+- `soft-bmc-arch-kexec` (P1, claimed) — Implementation plan saved to [doc/plans/2026-12-06-qemu-kexec-spike.md](plans/2026-12-06-qemu-kexec-spike.md) (QEMU UEFI virtual target established as our first test target); awaiting plan approval before writing implementation code.
 
 ## Done Recently
 

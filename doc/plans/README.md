@@ -13,7 +13,7 @@ This directory contains implementation plans, feature roadmaps, and design docum
 
 | Plan | Description | Status | Date |
 |------|-------------|--------|------|
-| _none yet_ | — | — | — |
+| [2026-12-06-qemu-kexec-spike.md](2026-12-06-qemu-kexec-spike.md) | QEMU UEFI virtual target (first test target) & EFI-only iPXE/`kexec` spike (`soft-bmc-arch-kexec`) | Planning | 2026-12-06 |
 
 Status vocabulary: `Planning` → `Approved` → `Active` → `Complete` / `Superseded` / `Parked` / `Disabled`.
 

@@ -70,6 +70,7 @@ adapts and generalizes the concept for a heterogeneous homelab fleet:
 
 | Node Class | Architecture | Firmware | Notes |
 |---|---|---|---|
+| **QEMU virtual target** *(first test target)* | `aarch64` & `x86_64` | EDK2 UEFI (AAVMF/OVMF) | Primary dev/CI test target in our development and automated verification pipeline |
 | `optiplex-zwr03`, `ms-a2-01/02` | x86_64 | UEFI | Primary amd64 validation targets (note LA57/`no5lvl` for Talos `kexec`) |
 | `mind-pro` | x86_64 | UEFI | GPU passthrough host (RTX 5060 Ti); must preserve clean PCIe/IOMMU state |
 | `spark-15e3`, `spark-f65e` | arm64 | UEFI | NVIDIA DGX Spark (GB10); requires arm64 kernel with GB10 drivers |

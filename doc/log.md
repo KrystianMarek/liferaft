@@ -13,6 +13,11 @@ Timeline: `grep "^## \[" doc/log.md | head`.
 
 ---
 
+## [2026-12-06] progress | Drafted QEMU virtual target & `kexec` spike plan (`soft-bmc-arch-kexec`)
+
+- Recorded **QEMU UEFI virtual target** (`aarch64` AAVMF + `x86_64` OVMF) as the project's first test target and dev/test pipeline foundation in [doc/overview.md](overview.md) and [doc/goals.md](goals.md).
+- Claimed `soft-bmc-arch-kexec` and saved implementation plan to [doc/plans/2026-12-06-qemu-kexec-spike.md](plans/2026-12-06-qemu-kexec-spike.md) awaiting user approval before writing code.
+
 ## [2026-12-06] progress | Completed `soft-bmc-arch-control` & system architecture diagrams
 
 - Authored [doc/architecture/system-overview.md](architecture/system-overview.md) (fleet topology, node boot/crash state machine, provisioning & panic recovery sequence diagrams, and EFI-only ESP/LVM disk layout).
