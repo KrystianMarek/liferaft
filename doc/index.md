@@ -25,6 +25,8 @@ Status: ✅ live · 🚧 stub / planned
 | [sources/2026-12-06-krystian-rest-api-cli-clarification.md](sources/2026-12-06-krystian-rest-api-cli-clarification.md) | Immutable raw clarification: no web app — production REST API + dedicated CLI client only | ✅ |
 | [decisions/ADR-0001-rust-implementation-and-access-profiles.md](decisions/ADR-0001-rust-implementation-and-access-profiles.md) | Proposed ADR: Rust implementation and dev-SSH vs prod no-SSH REST API + CLI client access profiles | ✅ |
 | [decisions/ADR-0002-efi-only-grubless-os-agnostic-boot-and-lvm.md](decisions/ADR-0002-efi-only-grubless-os-agnostic-boot-and-lvm.md) | Proposed ADR: EFI-only GRUB-less boot paths, OS-agnostic Linux iPXE fronting, and generic LVM storage template | ✅ |
+| [architecture/system-overview.md](architecture/system-overview.md) | End-to-end `soft-bmc` system architecture with Mermaid topology, state machine, sequence, and disk layout diagrams | ✅ |
+| [architecture/control-plane.md](architecture/control-plane.md) | Rust UKI control plane design (`soft-bmc-arch-control`): crates, dev/prod profiles, REST API + `soft-bmc-ctl`, mTLS, and RAM budget | ✅ |
 | [considerations/boot-crash-and-capi-risks.md](considerations/boot-crash-and-capi-risks.md) | Open technical unknowns and Phase 0 spikes across crashkernel, kexec, LVM, control plane, RPi 5/arm64, and CAPI/Tinkerbell | ✅ |
 | [development/2026-12-06-ecosystem-analysis.md](development/2026-12-06-ecosystem-analysis.md) | Code-level analysis of 10 similar open-source projects (`u-root`, `stboot`, `tinkerbell`, `boot-to-talos`, `bmc-shim`, `qemu-bmc`, etc.) | ✅ |
 

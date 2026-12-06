@@ -30,9 +30,11 @@ Epic: `soft-bmc-arch`
 - [ ] Design and spike the generic LVM partitioning template, ESP preservation,
   main-OS positioning, partition/LV resizing, and Talos GPT-vs-LVM
   compatibility (`soft-bmc-arch-lvm`).
-- [ ] Design the Rust UKI control plane, workspace/build profiles (dev SSH vs
+- [x] Design the Rust UKI control plane, workspace/build profiles (dev SSH vs
   no-SSH production REST API + dedicated CLI client), authentication/TLS model,
-  and initramfs size budget (`soft-bmc-arch-control`).
+  and initramfs size budget (`soft-bmc-arch-control` — see
+  [control-plane.md](architecture/control-plane.md) and
+  [system-overview.md](architecture/system-overview.md)).
 - [ ] Assess arm64 UEFI (DGX Spark) and Raspberry Pi 5 EFI-only (`rpi5-uefi`
   EDK2 vs U-Boot UEFI) + `kexec`/crash-kernel feasibility
   (`soft-bmc-arch-arm64`).

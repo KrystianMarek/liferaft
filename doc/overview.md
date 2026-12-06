@@ -87,6 +87,8 @@ recovery.
 - [Initial Vision Source](sources/2026-12-06-krystian-initial-vision.md)
 - [Architectural Direction Source](sources/2026-12-06-krystian-architecture-direction.md)
 - [REST API + CLI Clarification](sources/2026-12-06-krystian-rest-api-cli-clarification.md)
+- [System Architecture Overview](architecture/system-overview.md)
+- [Control Plane Architecture](architecture/control-plane.md)
 - [ADR-0001: Rust Implementation and Dev/Prod Access Profiles](decisions/ADR-0001-rust-implementation-and-access-profiles.md)
 - [ADR-0002: EFI-Only GRUB-less OS-Agnostic Boot and LVM Storage](decisions/ADR-0002-efi-only-grubless-os-agnostic-boot-and-lvm.md)
 - [Considerations: Boot, Crash Kernel, and CAPI Risks](considerations/boot-crash-and-capi-risks.md)

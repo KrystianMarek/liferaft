@@ -1,0 +1,216 @@
+# Control Plane Architecture (`soft-bmc-arch-control`)
+
+## Purpose
+
+This document specifies the **Rust UKI control plane** for `soft-bmc`: crate
+layout, dev vs production build profiles (SSH in dev builds; no SSH and no web
+UI in production builds — authenticated **REST API + dedicated CLI client**),
+zero-dependency mTLS authentication, UKI build pipeline, and crash-kernel RAM
+budget.
+
+## Context
+
+`soft-bmc` runs both as the initial UEFI boot target and as the Linux crash
+kernel (`kexec -p`). It must remain tiny, static, memory-safe, and operable
+when the Kubernetes cluster, external DNS, and identity providers are completely
+offline. This design implements
+[ADR-0001](../decisions/ADR-0001-rust-implementation-and-access-profiles.md).
+
+## Rust Workspace & Crate Architecture
+
+```mermaid
+flowchart TB
+    subgraph WS["Cargo Workspace (soft-bmc)"]
+        PROTO["soft-bmc-proto\n(DTOs, REST schema,\nLVM template types)"]
+        CORE["soft-bmc-core\n(kexec, PE/UKI/ZBOOT,\niPXE eval, netlink, LVM)"]
+        AGENT["soft-bmc-agent\n(PID 1 / UKI daemon:\nAxum HTTPS REST + Redfish)"]
+        CTL["soft-bmc-ctl\n(Operator CLI client:\ncontexts, mTLS, commands)"]
+        CRASH["soft-bmc-crashloader\n(Tiny static kexec -p\nloader for Talos/Linux)"]
+
+        AGENT --> PROTO
+        AGENT --> CORE
+        CTL --> PROTO
+        CRASH --> CORE
+    end
+
+    subgraph TARGETS["Compiled Artifacts"]
+        T1["soft-bmc-agent\nx86_64 / aarch64-unknown-linux-musl"]
+        T2["soft-bmc-crashloader\nx86_64 / aarch64-unknown-linux-musl"]
+        T3["soft-bmc-ctl\ndarwin-arm64 / linux-amd64 / linux-arm64"]
+    end
+
+    AGENT --> T1
+    CRASH --> T2
+    CTL --> T3
+```
+
+### Crate Responsibilities
+
+| Crate | Runs Where | Key Dependencies (Target) | Responsibility |
+|---|---|---|---|
+| `soft-bmc-proto` | Shared lib | `serde`, `serde_json`, `schemars` | Typed REST API payloads, error envelopes, boot status, crash report, and generic LVM template schema — compile-time parity between daemon and CLI |
+| `soft-bmc-core` | UKI + crashloader | `rustix` / `libc`, `goblin`, `zstd`, `gptman`, `rtnetlink`, `reqwest` (`rustls`) | `memfd_create` + `SYS_kexec_file_load` (normal & `ON_CRASH`), LA57 (`no5lvl`) check, PE/COFF UKI + arm64 `EFI_ZBOOT` extraction, Smee-compatible iPXE subset evaluator, network config, GPT/LVM orchestration |
+| `soft-bmc-agent` | UKI initramfs | `tokio`, `axum`, `rustls`, `tokio-rustls`, `tracing` | Minimal init/supervisor inside UKI, DHCP + static fallback networking, HTTPS mTLS REST API, optional Redfish surface, crash-mode detector, serial status beacon |
+| `soft-bmc-ctl` | Operator workstation / CI | `clap`, `reqwest` (`rustls`), `serde_yaml` | Dedicated CLI client (`talosctl`-style node contexts, mTLS certs, human & `--json` output, streaming logs/dmesg, boot/iPXE/LVM/power control) |
+| `soft-bmc-crashloader` | Running target OS (Talos ext / systemd) | `soft-bmc-core` only | Reads `soft-bmc` UKI from ESP, extracts `.linux`/`.initrd`/`.cmdline`, optionally appends node recovery `cpio.gz` overlay, and arms `kexec_file_load(..., KEXEC_FILE_ON_CRASH)` |
+
+## Dev vs Production Build Profiles & UKI Assembly Pipeline
+
+```mermaid
+flowchart LR
+    subgraph BUILD["Containerized Multi-Arch Build (x86_64 & aarch64)"]
+        K["Linux Kernel\n(CONFIG_X86_5LEVEL=n,\nKEXEC_FILE, CRASH_DUMP,\nDM_MOD, EFIVAR_FS,\nGPU drivers blacklisted)"]
+        RUST["Cargo Static musl\n(soft-bmc-agent)"]
+        BASE["Base Initramfs\n(lvm2, sgdisk, fs resize,\nNIC firmware, CA cert)"]
+
+        subgraph PROFILES["Profile Overlay"]
+            DEV["dev profile\n+ dropbear SSHD\n+ busybox shell\n+ dev authorized_keys\n+ soft-bmc.profile=dev"]
+            PROD["prod profile\n- NO sshd, NO shell\n- strict mTLS REST only\n- Secure Boot signed\n+ soft-bmc.profile=prod"]
+        end
+
+        UKIFY["ukify / PE UKI Assembler\n(.linux + .initrd + .cmdline + .osrel)"]
+        SIGN["sbsign / pesign\n(Own Secure Boot DB key)"]
+    end
+
+    K --> UKIFY
+    RUST --> BASE
+    BASE --> DEV
+    BASE --> PROD
+    DEV --> UKIFY
+    PROD --> UKIFY
+    UKIFY --> SIGN
+    SIGN --> OUT_DEV["soft-bmc-dev-<arch>.efi"]
+    SIGN --> OUT_PROD["soft-bmc-prod-<arch>.efi"]
+```
+
+### Build Profile Matrix
+
+| Capability | `dev` Profile | `prod` Profile |
+|---|---|---|
+| `soft-bmc-agent` HTTPS REST API | Enabled (mTLS; optional dev cert) | Enabled (strict mTLS only) |
+| `soft-bmc-ctl` CLI compatibility | Full | Full |
+| SSH server (`dropbear`) | Enabled (`authorized_keys` baked in) | **Omitted from initramfs** |
+| Interactive shell (`/bin/sh`, BusyBox) | Included | **Omitted from initramfs** |
+| Kernel lockdown / Secure Boot signing | Optional (QEMU/dev iteration) | Signed with cluster UEFI DB key |
+| Serial console output | Verbose logs + shell on ttyS0/tty0 | Structured read-only status banner + kernel logs (no getty) |
+
+### UKI Build Toolchain Choice
+
+- **Phase 0 & Phase 1 primary builder: Containerized `ukify` + Cargo `musl` +
+  pinned kernel/initramfs assembly** (run inside a reproducible Linux Docker
+  container on macOS/Linux hosts, since `ukify`/`objcopy`/`mtools` are Linux
+  native and Docker + `cargo` + `zig` are already available locally).
+  - *Why:* Rebuilding `soft-bmc-agent` and repackaging the UKI takes **seconds**
+    instead of minutes/hours, which is essential for rapid QEMU/OVMF iteration
+    across `soft-bmc-arch-kexec`, `soft-bmc-arch-crashkernel`, and
+    `soft-bmc-arch-lvm`.
+- **Optional Phase 2 path:** Wrap the exact same `soft-bmc-agent` static binary
+  and kernel config into a Yocto `uki.bbclass` recipe (matching `claras-laptop`
+  `ADR-0009`) if full source-level BSP reproducibility or custom vendor kernel
+  patches (e.g., DGX Spark GB10 / RPi 5) justify BitBake overhead.
+
+## Zero-Dependency mTLS Authentication & Identity Flow
+
+Production `soft-bmc` nodes must authenticate `soft-bmc-ctl` and Rufio/BMC
+bridge calls even when Kubernetes, DNS, and any external IdP are completely
+down (cold-start or post-panic crash recovery).
+
+```mermaid
+sequenceDiagram
+    participant CA as Offline Cluster PKI (soft-bmc-ctl pki)
+    participant UKI as UKI Build (Shared per Arch)
+    participant ESP as Per-Node ESP (/efi/soft-bmc/)
+    participant Agent as soft-bmc-agent (Node)
+    participant Client as soft-bmc-ctl / Rufio Bridge
+
+    Note over CA,ESP: Provisioning Time (One-Time Enrollment)
+    CA->>UKI: Embed cluster-ca.pem (trust anchor only — UKI stays identical per arch!)
+    CA->>ESP: Provision node.crt + node.key + node.toml (hostname, static fallback IP)
+    CA->>Client: Issue client cert with Role OU (role=admin or role=bmc-automation)
+
+    Note over Agent,Client: Runtime & Post-Panic Recovery (Zero External Dependencies)
+    Agent->>ESP: Mount ESP read-only; load node.crt + node.key + node.toml
+    Note right of Agent: Fallback if ESP unreadable: ephemeral self-signed cert\n(fingerprint printed on serial console)
+    Client->>Agent: TLS 1.3 handshake + client certificate (mTLS)
+    Agent->>Agent: Verify client cert against embedded cluster-ca.pem + check Role OU
+    Agent-->>Client: Authorized REST response (JSON / chunked stream)
+```
+
+### Role-Based Access Control (Client Certificate `OU`)
+
+| Client Cert Role (`OU`) | Consumer | Allowed Endpoints |
+|---|---|---|
+| `admin` | Operator (`soft-bmc-ctl`) | All endpoints: status, diagnostics, crash dump, network, LVM plan/apply, iPXE, `kexec`, reboot, UKI A/B update |
+| `bmc-automation` | Rufio / Redfish BMC Bridge | Read-only status + power/reset + one-time boot override (`Pxe`/`Hdd`/`UefiHttp`) — **cannot** wipe or repartition disks directly |
+| `readonly` | Monitoring / Audit | `GET /v1/status`, `GET /v1/diagnostics/*`, `GET /v1/storage/disks` |
+
+## REST API Surface & `soft-bmc-ctl` Mapping
+
+All endpoints live under HTTPS (default port `8443`, mTLS required) with
+versioned JSON payloads from `soft-bmc-proto`:
+
+| Method & Path | Role | Purpose | `soft-bmc-ctl` Command |
+|---|---|---|---|
+| `GET /v1/status` | `readonly`+ | Node identity, arch, UEFI/SecureBoot state, boot mode (`normal`/`crash`), uptime, UKI slot & version | `soft-bmc-ctl status` |
+| `GET /v1/diagnostics/dmesg` | `readonly`+ | Kernel ring buffer (`?follow=true` chunked stream) | `soft-bmc-ctl dmesg [-f]` |
+| `GET /v1/diagnostics/crash` | `readonly`+ | Post-panic report: `pstore`/ramoops logs, `/proc/vmcore` metadata & summary | `soft-bmc-ctl crash inspect` |
+| `GET /v1/network` | `readonly`+ | Active interfaces, MACs, DHCP leases, static fallback IP, link state | `soft-bmc-ctl net status` |
+| `GET /v1/storage/disks` | `readonly`+ | Block devices, GPT tables, ESP status, existing LVM PVs/VGs/LVs | `soft-bmc-ctl disk list` |
+| `POST /v1/storage/lvm/plan` | `admin` | Dry-run diff of a generic LVM template against target disk (verifies ESP protection) | `soft-bmc-ctl lvm plan -f layout.yaml` |
+| `POST /v1/storage/lvm/apply` | `admin` | Execute partition/PV/VG/LV create or resize with confirmation token from plan | `soft-bmc-ctl lvm apply -f layout.yaml` |
+| `POST /v1/boot/ipxe` | `bmc-automation`+ | Fetch & evaluate iPXE script URL (or Smee default), then `kexec_file_load` | `soft-bmc-ctl boot ipxe [url]` |
+| `POST /v1/boot/kexec` | `admin` | Direct `kexec_file_load` from explicit kernel + initrd + cmdline URLs or local ESP UKI | `soft-bmc-ctl boot kexec ...` |
+| `PUT /v1/boot/override` | `bmc-automation`+ | Set one-shot or persistent boot target (`Pxe`, `Hdd`, `UefiHttp`, `SoftBMC`) | `soft-bmc-ctl boot override <target>` |
+| `POST /v1/power/reset` | `bmc-automation`+ | Graceful reboot, `kexec` reload of `soft-bmc`, or ACPI power-off | `soft-bmc-ctl power <reboot\|off>` |
+| `POST /v1/uki/update` | `admin` | Stage new UKI into inactive ESP slot (`A`/`B`) with `systemd-boot` `+3` boot count | `soft-bmc-ctl uki upgrade <file.efi>` |
+| `/redfish/v1/*` (optional) | `bmc-automation`+ | Optional direct Redfish subset (`Systems/1`, `Reset`, `BootSourceOverride`) for nodes online in `soft-bmc` | Driven by Rufio / BMC Bridge |
+
+### `soft-bmc-ctl` Configuration (`~/.config/soft-bmc/config.yaml`)
+
+Modeled directly on `talosctl`:
+
+- Supports named **contexts** (e.g., `homelab-prod`, `qemu-dev`) holding
+  `ca.pem`, client `cert.pem`/`key.pem`, default node endpoints, and per-node
+  aliases (`optiplex-zwr03`, `ms-a2-01`, `spark-15e3`).
+- Accepts `--nodes <host1,host2>` for fan-out status/diagnostics queries and
+  `--output json|yaml|table` for scripting.
+
+## Crash-Kernel Memory & Size Budget
+
+Because `soft-bmc` doubles as the Linux `crashkernel=` image, every MiB inside
+the initramfs directly affects the contiguous RAM reserved on the host:
+
+| Component | Compressed (zstd) | Uncompressed in RAM | Notes |
+|---|---|---|---|
+| Linux kernel (`vmlinuz` / `Image`, `no5lvl`) | ~12-16 MiB | ~25-35 MiB | Stripped server/homelab config, no GPU/sound/BT |
+| `soft-bmc-agent` (static `musl`, stripped, LTO) | ~3-5 MiB | ~8-12 MiB | `axum` + `rustls` + `goblin` + `rtnetlink` |
+| Storage tools (`lvm2` static, `sgdisk`, `e2fsck`/`resize2fs`) | ~4-8 MiB | ~12-20 MiB | Needed for LVM positioning & resizing |
+| NIC + NVMe firmware (`/lib/firmware` filtered) | ~8-18 MiB | ~15-30 MiB | Only fleet NIC/NVMe firmware (no GPU/Wi-Fi blobs) |
+| `dev` profile overlay (`dropbear` + `busybox`) | +1-2 MiB | +3-4 MiB | **0 MiB in `prod` profile** |
+| Kernel + userspace runtime heap & page tables | — | ~48-64 MiB | Bounded; `memfd` streaming freed before `kexec` |
+| **Estimated Total** | **~28-49 MiB** | **~110-165 MiB** | **Target reservation: `crashkernel=256M` (stretch: `192M`)** |
+
+*Optimization valve:* If any low-RAM host (e.g., 4-8 GiB RPi 5) needs a smaller
+crash reservation, `soft-bmc-crashloader` can arm a crash-only kernel cmdline
+flag (`soft-bmc.mode=crash`) that skips loading optional storage modules and
+limits `tokio` worker threads to `1` (`nr_cpus=1 reset_devices` is standard for
+`kdump`).
+
+## Operational Notes & Failure Modes
+
+| Failure Scenario | Behavior & Recovery Path |
+|---|---|
+| **Cluster down / quorum lost** | `soft-bmc` uses local ESP `node.toml` static fallback IP + embedded `cluster-ca.pem`; operator connects directly via `soft-bmc-ctl --nodes <ip>`. |
+| **Bad `soft-bmc` UKI upgrade** | `systemd-boot` decrements `+3` counter on inactive slot; after 3 failed boots without blessing, firmware automatically falls back to previous known-good UKI slot. |
+| **Bad / missing ESP certs in prod** | `soft-bmc-agent` falls back to an ephemeral self-signed TLS cert, prints its SHA-256 fingerprint + IP on serial/VGA console, and stays reachable for operator verification (`--pin-fingerprint`). |
+| **Host hard-wedged / powered off** | Out-of-band power layer (GL.iNet Comet X ATX board / UniFi PoE / WoL) power-cycles the host back into UEFI -> `soft-bmc` UKI. |
+| **Prod API regression during bring-up** | Boot `dev` profile UKI via UEFI one-shot / USB / iPXE for full `dropbear` SSH + BusyBox shell diagnostics. |
+
+## References
+
+- [System Architecture Overview](system-overview.md)
+- [ADR-0001: Rust Implementation and Dev/Prod Access Profiles](../decisions/ADR-0001-rust-implementation-and-access-profiles.md)
+- [ADR-0002: EFI-Only GRUB-less OS-Agnostic Boot and LVM Storage](../decisions/ADR-0002-efi-only-grubless-os-agnostic-boot-and-lvm.md)
+- [Considerations: Boot, Crash Kernel, and CAPI Risks](../considerations/boot-crash-and-capi-risks.md)
+- [Ecosystem Analysis](../development/2026-12-06-ecosystem-analysis.md)
+- `bd` task: `soft-bmc-arch-control`

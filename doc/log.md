@@ -13,6 +13,12 @@ Timeline: `grep "^## \[" doc/log.md | head`.
 
 ---
 
+## [2026-12-06] progress | Completed `soft-bmc-arch-control` & system architecture diagrams
+
+- Authored [doc/architecture/system-overview.md](architecture/system-overview.md) (fleet topology, node boot/crash state machine, provisioning & panic recovery sequence diagrams, and EFI-only ESP/LVM disk layout).
+- Authored [doc/architecture/control-plane.md](architecture/control-plane.md) (`soft-bmc-arch-control`: Rust workspace crates, dev SSH vs prod REST API + `soft-bmc-ctl` profiles, containerized `ukify` pipeline, zero-dependency mTLS PKI flow, REST API contract, and `crashkernel=` RAM budget).
+- Closed `soft-bmc-arch-control` in `bd` and updated [doc/architecture/README.md](architecture/README.md), [doc/index.md](index.md), [doc/goals.md](goals.md), and [doc/status.md](status.md).
+
 ## [2026-12-06] decision | Clarification: production REST API + dedicated CLI client (no web app)
 
 - Captured clarification in [doc/sources/2026-12-06-krystian-rest-api-cli-clarification.md](sources/2026-12-06-krystian-rest-api-cli-clarification.md).

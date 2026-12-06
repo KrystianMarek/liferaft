@@ -1,0 +1,195 @@
+# System Architecture: `soft-bmc` Overview
+
+## Purpose
+
+This document defines the end-to-end architecture of `soft-bmc` across the
+homelab fleet (`soft-bmc-arch`): how a **Rust**-implemented Unified Kernel
+Image (UKI) acts as the uniform EFI-only, GRUB-less initial boot target,
+manages local LVM disk layouts, fronts OS-agnostic iPXE/`kexec` provisioning,
+doubles as the Linux crash kernel (`kexec -p`), and integrates with
+self-managing Cluster API (CAPI) + Tinkerbell (`CAPT` / `Smee` / `Rufio`).
+
+## Context
+
+Consumer-grade bare-metal hosts (`x86_64` mini-PCs, `arm64` DGX Spark GPU
+nodes, Raspberry Pi 5) lack uniform IPMI/Redfish BMCs. `soft-bmc` provides a
+consistent, host-resident software BMC layer on every node's UEFI System
+Partition (ESP), paired with external out-of-band power hardware (GL.iNet
+Comet X ATX boards, UniFi PoE switch ports, Wake-on-LAN) for cold power-on and
+hard resets.
+
+## End-to-End Fleet & Control-Plane Topology
+
+```mermaid
+flowchart TB
+    subgraph K8S["Self-Managed K8s Cluster (Talos + CAPI)"]
+        CAPI["CAPI + CABPT/CACPPT"]
+        CAPT["CAPT Provider"]
+        TINK["Tinkerbell Tink + Smee"]
+        RUFIO["Tinkerbell Rufio BMC"]
+        CAPI --> CAPT
+        CAPT --> TINK
+        CAPT --> RUFIO
+    end
+
+    OP["Operator: soft-bmc-ctl CLI"]
+
+    subgraph OOB["Out-of-Band Power Layer"]
+        SHIM["BMC Bridge / Redfish Shim"]
+        PWR["Comet X ATX / UniFi PoE / WoL"]
+        SHIM --> PWR
+    end
+
+    subgraph NODE["Bare-Metal Host (EFI-Only, GRUB-less)"]
+        UEFI["UEFI + systemd-boot"]
+        subgraph ESP["GPT ESP (FAT32, 1 GiB)"]
+            UKI_A["soft-bmc UKI Slot A"]
+            UKI_B["soft-bmc UKI Slot B"]
+        end
+        subgraph RUNTIME["Host CPU Runtime"]
+            AGENT["soft-bmc-agent (Rust)"]
+            TARGET["Target Linux OS (Talos / Any)"]
+            CRASH["Reserved crashkernel RAM"]
+        end
+        subgraph DISK["Local NVMe / Disk"]
+            LVM["LVM PV / VG / LVs"]
+        end
+        UEFI --> UKI_A
+        UEFI -. fallback .-> UKI_B
+        UKI_A --> AGENT
+        AGENT -- "partition / resize" --> LVM
+        AGENT -- "kexec_file_load" --> TARGET
+        TARGET -- "arm kexec -p" --> CRASH
+        TARGET -. "kernel panic" .-> CRASH
+        CRASH -. "boot crash UKI" .-> AGENT
+    end
+
+    RUFIO -- "Redfish / Rufio RPC" --> SHIM
+    SHIM -- "mTLS REST API" --> AGENT
+    OP -- "mTLS REST API (prod) / SSH (dev)" --> AGENT
+    TINK -- "iPXE Script + Kernel/Initrd (HTTP)" --> AGENT
+    PWR -. "cold power / hard reset" .-> NODE
+```
+
+## Node Lifecycle State Machine
+
+```mermaid
+stateDiagram-v2
+    [*] --> UEFI_Boot: Power-on / Reset
+    UEFI_Boot --> SoftBMC_Init: systemd-boot loads soft-bmc UKI
+    SoftBMC_Init --> DetectMode: Network up (DHCP + static fallback)
+
+    state DetectMode <<choice>>
+    DetectMode --> CrashRecovery: /proc/vmcore or crash cmdline
+    DetectMode --> ControlWait: Normal boot
+
+    CrashRecovery --> CollectDiag: Capture vmcore summary, pstore, dmesg
+    CollectDiag --> ControlWait: Expose crash report via REST API
+
+    ControlWait --> ApplyStorage: LVM template requested (API / workflow)
+    ApplyStorage --> ControlWait: ESP preserved, PV/VG/LV ready
+
+    ControlWait --> FetchIPXE: Auto-boot timer or API/Rufio trigger
+    FetchIPXE --> KexecLoad: Parse iPXE, stream kernel + initrd(s) to memfd
+    FetchIPXE --> ControlWait: Network / iPXE error (stay reachable)
+
+    KexecLoad --> TargetOS: SYS_kexec_file_load + LINUX_REBOOT_CMD_KEXEC
+    TargetOS --> TargetArmed: crashloader arms ESP UKI via kexec -p
+
+    TargetArmed --> CrashRecovery: Main OS kernel panic
+    TargetArmed --> UEFI_Boot: Planned reboot / OOB reset
+```
+
+## Provisioning & Crash-Recovery Sequence
+
+```mermaid
+sequenceDiagram
+    participant CAPI as CAPI / CAPT
+    participant Rufio as Rufio + BMC Bridge
+    participant Smee as Tinkerbell Smee
+    participant UKI as soft-bmc UKI (Node)
+    participant OS as Target Linux (e.g. Talos)
+    participant CLI as soft-bmc-ctl (Operator)
+
+    Note over CAPI,OS: Flow A — Automated Provisioning via iPXE + kexec
+    CAPI->>Rufio: Reconcile Machine (set netboot + reset)
+    Rufio->>UKI: REST/Redfish: SetBootOverride(Pxe, Once) + Reset
+    Note right of Rufio: If node is off/wedged, fallback to Comet X / PoE / WoL
+    UKI->>Smee: GET /<mac>/auto.ipxe (HTTP/HTTPS)
+    Smee-->>UKI: #!ipxe script (kernel, initrd, bootstrap, cmdline)
+    UKI->>UKI: Optional LVM template apply / resize
+    UKI->>Smee: Stream kernel + initrd(s) into memfd
+    UKI->>OS: kexec_file_load + reboot(KEXEC)
+    OS->>OS: Boot complete; crashloader reads ESP UKI
+    OS->>OS: kexec_file_load(..., KEXEC_FILE_ON_CRASH)
+
+    Note over UKI,CLI: Flow B — Main-OS Kernel Panic Recovery
+    OS--xUKI: Kernel panic jumps into reserved crashkernel= RAM
+    UKI->>UKI: Detect crash mode; snapshot dmesg / pstore / vmcore
+    UKI-->>CLI: Reachable via mTLS REST API (no cluster dependency)
+    CLI->>UKI: soft-bmc-ctl status / crash report / dmesg
+    CLI->>UKI: soft-bmc-ctl boot ipxe (or kexec / reboot)
+```
+
+## EFI-Only, GRUB-less Storage & Boot Layout
+
+Following the lean UEFI boot pattern proven in `claras-laptop` (`ADR-0009`),
+`systemd-boot` reads only the FAT32 ESP and never touches LVM or ext4:
+
+```mermaid
+flowchart LR
+    subgraph GPT["GPT Disk (NVMe / SATA)"]
+        subgraph P1["Partition 1: ESP (1 GiB, FAT32)"]
+            SDBOOT["EFI/systemd/systemd-boot*.efi"]
+            LOADER["loader/loader.conf"]
+            UKIA["EFI/Linux/soft-bmc-a+3.efi"]
+            UKIB["EFI/Linux/soft-bmc-b+3.efi"]
+            CFG["soft-bmc/node.toml + certs"]
+        end
+        subgraph P2["Partition 2+: Managed by Generic LVM Template"]
+            subgraph GEN["Profile 1: Generic Linux (Full LVM)"]
+                PV1["LVM PV -> VG vg_sys"]
+                LV_ROOT["LV root (resizable)"]
+                LV_VAR["LV var (resizable)"]
+                LV_DATA["LV data (%FREE)"]
+                PV1 --> LV_ROOT
+                PV1 --> LV_VAR
+                PV1 --> LV_DATA
+            end
+            subgraph TALOS["Profile 2: Talos Hybrid (Phase 0 Spike)"]
+                TGPT["Talos GPT: META / STATE / EPHEMERAL"]
+                TPV["Optional LVM PV -> VG vg_data"]
+            end
+        end
+    end
+```
+
+Key invariants enforced across all templates:
+
+1. **ESP immutability by default:** `soft-bmc` never wipes Partition 1 (ESP)
+   during OS reprovisioning, guaranteeing `soft-bmc` survives bad OS installs.
+2. **A/B UKI boot counting:** `systemd-boot` counts attempts (`+3`) on
+   `soft-bmc-a` and falls back automatically to `soft-bmc-b` if a UKI upgrade
+   fails to reach ready state.
+3. **No GRUB / no legacy BIOS:** All nodes boot UEFI Type #2 UKIs directly;
+   installed Linux OSes are entered via `kexec_file_load` or UEFI `BootNext`.
+
+## Subsystem Boundaries
+
+| Subsystem | Owner / Location | Primary Responsibility | Phase 0 Ticket |
+|---|---|---|---|
+| Control Plane & Profiles | [control-plane.md](control-plane.md) | Rust workspace, dev SSH vs prod REST API + `soft-bmc-ctl`, mTLS, UKI build, RAM budget | `soft-bmc-arch-control` |
+| iPXE Fronting & `kexec` | `soft-bmc-core` (`ipxe`, `kexec`) | Smee-compatible iPXE subset evaluator, `memfd_create` + `kexec_file_load`, `no5lvl` guard | `soft-bmc-arch-kexec` |
+| Crash-Kernel Loop | `soft-bmc-crashloader` + `soft-bmc-agent` | PE/UKI & `EFI_ZBOOT` extraction, `KEXEC_FILE_ON_CRASH`, crash diagnostics capture | `soft-bmc-arch-crashkernel` |
+| Storage & LVM Engine | `soft-bmc-core` (`storage`) | Generic LVM template parser, ESP protection, PV/VG/LV creation, resize, OS positioning | `soft-bmc-arch-lvm` |
+| Multi-Arch UEFI | Build pipeline + kernel config | `x86_64` UEFI, `arm64` DGX Spark (GB10), RPi 5 UEFI (`rpi5-uefi` / U-Boot UEFI) | `soft-bmc-arch-arm64` |
+| CAPI / Tinkerbell Bridge | Redfish shim or Rufio `rpc` adapter | Translates Rufio BMC operations to `soft-bmc` REST API + out-of-band power fallback | `soft-bmc-arch-capi` |
+
+## References
+
+- [Control Plane Architecture](control-plane.md)
+- [ADR-0001: Rust Implementation and Dev/Prod Access Profiles](../decisions/ADR-0001-rust-implementation-and-access-profiles.md)
+- [ADR-0002: EFI-Only GRUB-less OS-Agnostic Boot and LVM Storage](../decisions/ADR-0002-efi-only-grubless-os-agnostic-boot-and-lvm.md)
+- [Considerations: Boot, Crash Kernel, and CAPI Risks](../considerations/boot-crash-and-capi-risks.md)
+- [Ecosystem Analysis](../development/2026-12-06-ecosystem-analysis.md)
+- [Overview](../overview.md)

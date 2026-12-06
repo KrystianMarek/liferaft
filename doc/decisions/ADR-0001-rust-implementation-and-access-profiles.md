@@ -97,6 +97,8 @@ four tight engineering constraints:
 
 - [Krystian's Architectural Direction](../sources/2026-12-06-krystian-architecture-direction.md)
 - [Clarification: REST API + Dedicated CLI Client](../sources/2026-12-06-krystian-rest-api-cli-clarification.md)
+- [Control Plane Architecture](../architecture/control-plane.md)
+- [System Architecture Overview](../architecture/system-overview.md)
 - [Ecosystem Analysis](../development/2026-12-06-ecosystem-analysis.md)
 - [Considerations: Boot, Crash Kernel, and CAPI Risks](../considerations/boot-crash-and-capi-risks.md)
 - `bd` task: `soft-bmc-arch-control`
