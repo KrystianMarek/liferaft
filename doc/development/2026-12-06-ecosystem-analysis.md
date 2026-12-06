@@ -23,8 +23,9 @@ code yet. Its architectural direction defines six pillars:
    by the iPXE server (with Talos Linux as our primary/default cluster OS).
 3. **Generic LVM drive partitioning, OS positioning, and resizing** handled by
    `soft-bmc` via a declarative LVM template while preserving the ESP.
-4. **Dual access profiles (Talos-style):** SSH in dev builds; no SSH and a
-   dedicated **Web App + control API** in production builds.
+4. **Dual access profiles (Talos-style):** SSH in dev builds; no SSH and an
+   authenticated **REST API + dedicated CLI client** in production builds (no
+   web app).
 5. **Crash-kernel recovery loop (`crashkernel=` + `kexec -p`)** returning
    control to `soft-bmc` on a main-OS kernel panic.
 6. **Self-managing bare-metal Kubernetes** using CAPI + Tinkerbell (`CAPT`) +
@@ -166,8 +167,8 @@ Phase 0 EFI-only QEMU/OVMF spikes (`soft-bmc-arch-kexec` and
 - By contrast, `external/tinkerbell-hook` (`images/hook-bootkit`,
   `images/hook-docker`) runs a full Docker daemon inside LinuxKit to execute
   containerized Tinkerbell actions. Building `soft-bmc` as a static Rust binary
-  keeps the UKI small enough to serve as a `crashkernel=` image and embed a
-  production Web App + API (and LVM tooling) without pulling in a container
+  keeps the UKI small enough to serve as a `crashkernel=` image with its
+  production REST API and LVM tooling (no web UI or container runtime needed),
   runtime, while still allowing `kexec` into HookOS when needed.
 
 ## Recommended Next Actions for Phase 0 Spikes
@@ -177,7 +178,7 @@ Phase 0 EFI-only QEMU/OVMF spikes (`soft-bmc-arch-kexec` and
 | `soft-bmc-arch-kexec` | Use `qemu-bmc` + QEMU/OVMF (EFI-only, GRUB-less) to prove a Rust UKI (`no5lvl` on amd64) with a Smee-compatible iPXE subset evaluator and `memfd_create` + `kexec_file_load` into both Talos and a generic Linux kernel. |
 | `soft-bmc-arch-crashkernel` | Prototype extracting `.linux`/`.initrd`/`.cmdline` from the ESP UKI in Rust (`boot-to-talos/internal/uki` + `u-root/pkg/boot/pez` patterns), appending dynamic recovery `cpio` (`emergency-kexec` pattern), and invoking `kexec_file_load(..., KEXEC_FILE_ON_CRASH)`. |
 | `soft-bmc-arch-lvm` | Design the generic LVM partitioning template (ESP preservation, PV/VG/LV sizing, resizing, OS positioning) and validate both generic Linux LVM root and Talos GPT-vs-LVM coexistence in QEMU/OVMF. |
-| `soft-bmc-arch-control` | Design the Rust workspace, dev-SSH vs prod-no-SSH build profiles, embedded Web App + API auth/TLS model, and UKI memory footprint budget. |
+| `soft-bmc-arch-control` | Design the Rust workspace, dev-SSH vs prod-no-SSH build profiles, REST API + dedicated CLI client auth/TLS model, and UKI memory footprint budget. |
 | `soft-bmc-arch-arm64` | Validate EFI-only (`rpi5-uefi` EDK2 vs U-Boot UEFI) + `EFI_ZBOOT` extraction + `kexec_file_load` on arm64 QEMU/OVMF, DGX Spark (GB10), and Raspberry Pi 5. |
 | `soft-bmc-arch-capi` | Decide between a portable Redfish shim (`bmc-shim`/`qemu-bmc` pattern) vs Rufio's native `rpc` webhook provider, and define the CAPT `TemplateOverride` for Talos + `soft-bmc`. |
 

@@ -24,7 +24,7 @@ _Last updated: 2026-12-06_
   [doc/development/2026-12-06-ecosystem-analysis.md](development/2026-12-06-ecosystem-analysis.md).
 - Drafted Proposed ADRs:
   [ADR-0001](decisions/ADR-0001-rust-implementation-and-access-profiles.md)
-  (Rust + dev SSH / prod Web App & API) and
+  (Rust + dev SSH / prod REST API & CLI client) and
   [ADR-0002](decisions/ADR-0002-efi-only-grubless-os-agnostic-boot-and-lvm.md)
   (EFI-only GRUB-less, OS-agnostic iPXE fronting, generic LVM partitioning).
 - Updated Phase 0 epic `soft-bmc-arch` with six unblocked spike/design tasks.
@@ -38,7 +38,7 @@ _Last updated: 2026-12-06_
 1. `soft-bmc-arch-kexec` (P1) — QEMU/OVMF (`qemu-bmc`) spike proving EFI-only, GRUB-less UKI initial boot, OS-agnostic iPXE fronting, and `kexec` into any compatible Linux (Talos + generic Linux).
 2. `soft-bmc-arch-crashkernel` (P1) — Spike proving `soft-bmc` UKI as crash kernel (`crashkernel=` + `kexec -p`) from Talos and generic Linux.
 3. `soft-bmc-arch-lvm` (P1) — Design & spike generic LVM partitioning template, OS positioning, partition/LV resizing, and Talos GPT-vs-LVM compatibility.
-4. `soft-bmc-arch-control` (P1) — Design Rust UKI control plane: dev SSH profile vs no-SSH production Web App + API, auth/TLS, and initramfs size budget.
+4. `soft-bmc-arch-control` (P1) — Design Rust UKI control plane: dev SSH profile vs no-SSH production REST API + dedicated CLI client, auth/TLS, and initramfs size budget.
 5. `soft-bmc-arch-arm64` (P2) — Research RPi 5 EFI-only (`rpi5-uefi` vs U-Boot UEFI) and DGX Spark arm64 UKI + `kexec`/crashkernel feasibility.
 6. `soft-bmc-arch-capi` (P2) — Design CAPI + Tinkerbell (`CAPT`) + Talos self-management and Rufio BMC bridge (Redfish shim vs native Rufio `rpc`).
 

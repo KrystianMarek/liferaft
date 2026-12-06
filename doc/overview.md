@@ -15,9 +15,10 @@ adapts and generalizes the concept for a heterogeneous homelab fleet:
   UEFI into the `soft-bmc` UKI (no legacy BIOS, no GRUB), providing a uniform,
   hardware-independent pre-OS environment.
 - **Talos-style dev vs production access profiles:** Dev builds include SSH
-  access for rapid bring-up and debugging; production builds omit SSH entirely
-  and expose a **dedicated web app + control API** (plus Redfish/BMC surface).
-  See [ADR-0001](decisions/ADR-0001-rust-implementation-and-access-profiles.md).
+  access for rapid bring-up and debugging; production builds omit SSH and any
+  web UI, exposing an authenticated **REST API** operated via a **dedicated CLI
+  client** (plus Redfish/BMC surface). See
+  [ADR-0001](decisions/ADR-0001-rust-implementation-and-access-profiles.md).
 - **OS-agnostic iPXE fronting & `kexec`:** Rather than fighting per-vendor BIOS
   menus, flaky NIC PXE ROMs, or manual iKVM navigation, `soft-bmc` fronts iPXE
   / network provisioning and `kexec`s cleanly into **any compatible Linux**
@@ -31,7 +32,7 @@ adapts and generalizes the concept for a heterogeneous homelab fleet:
 - **Crash-kernel recovery loop:** Once the target OS is running, `soft-bmc` is
   loaded as the Linux crash kernel (`crashkernel=` + `kexec -p`). If the main
   OS kernel panics, the host switches straight back into `soft-bmc` (SSH in dev
-  builds, Web App + API in production builds) instead of hanging at a dead
+  builds, REST API + CLI client in production builds) instead of hanging at a dead
   console.
 - **Fleet-wide ambition:** Targets all homelab architectures on UEFI: x86_64
   UEFI mini-PCs/workstations, arm64 UEFI GPU nodes (DGX Spark), and Raspberry
@@ -52,7 +53,7 @@ adapts and generalizes the concept for a heterogeneous homelab fleet:
 ┌─────────────────────────────────────────────────────────────────────────┐
 │ Bare-Metal Host (EFI-Only, GRUB-less: x86_64 / arm64 / RPi 5 UEFI)      │
 │                                                                         │
-│  UEFI ──► soft-bmc UKI (Rust: Web App + API in prod / SSH in dev)       │
+│  UEFI ──► soft-bmc UKI (Rust: REST API + CLI in prod / SSH in dev)      │
 │             │   │   ▲                                                   │
 │             │   │   │ kexec -p (crash kernel on main-OS kernel panic)   │
 │             │   ▼   │                                                   │
@@ -85,6 +86,7 @@ recovery.
 
 - [Initial Vision Source](sources/2026-12-06-krystian-initial-vision.md)
 - [Architectural Direction Source](sources/2026-12-06-krystian-architecture-direction.md)
+- [REST API + CLI Clarification](sources/2026-12-06-krystian-rest-api-cli-clarification.md)
 - [ADR-0001: Rust Implementation and Dev/Prod Access Profiles](decisions/ADR-0001-rust-implementation-and-access-profiles.md)
 - [ADR-0002: EFI-Only GRUB-less OS-Agnostic Boot and LVM Storage](decisions/ADR-0002-efi-only-grubless-os-agnostic-boot-and-lvm.md)
 - [Considerations: Boot, Crash Kernel, and CAPI Risks](considerations/boot-crash-and-capi-risks.md)

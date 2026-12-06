@@ -28,7 +28,8 @@ See [AGENTS.md → Project as an LLM Wiki](../../AGENTS.md#project-as-an-llm-wik
 | Document | Source | Date | Ingested? |
 |----------|--------|------|-----------|
 | [2026-12-06-krystian-initial-vision.md](2026-12-06-krystian-initial-vision.md) | Krystian (initial session brief) | 2026-12-06 | Yes |
-| [2026-12-06-krystian-architecture-direction.md](2026-12-06-krystian-architecture-direction.md) | Krystian (OS-agnostic iPXE, EFI-only, LVM, Rust, dev-SSH/prod-UI) | 2026-12-06 | Yes |
+| [2026-12-06-krystian-architecture-direction.md](2026-12-06-krystian-architecture-direction.md) | Krystian (OS-agnostic iPXE, EFI-only, LVM, Rust, dev/prod profiles) | 2026-12-06 | Yes |
+| [2026-12-06-krystian-rest-api-cli-clarification.md](2026-12-06-krystian-rest-api-cli-clarification.md) | Krystian (production REST API + dedicated CLI client, no web app) | 2026-12-06 | Yes |
 
 ## Related
 

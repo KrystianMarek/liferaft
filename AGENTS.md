@@ -12,7 +12,7 @@ This file provides guidance to any agent working in this repository — Claude C
 software BMC subsystem for heterogeneous consumer-grade bare-metal Kubernetes
 hosts on **EFI-only, GRUB-less** boot paths (`x86_64` UEFI, `arm64` UEFI, and
 Raspberry Pi 5 UEFI). The UKI acts as the initial boot target (SSH in dev
-builds; dedicated Web App + control API with no SSH in production builds),
+builds; authenticated REST API + dedicated CLI client with no SSH or web UI in production builds),
 manages local LVM drive partitioning / OS positioning / resizing via a generic
 template, fronts iPXE / network provisioning to `kexec` into **any compatible
 Linux** served by the iPXE server (**Talos Linux** by default for the cluster),
@@ -22,7 +22,7 @@ Kubernetes cluster** powered by Cluster API (CAPI) + Tinkerbell (`CAPT`) +
 Talos Linux where CAPI resources live on the cluster itself. See
 [doc/overview.md](doc/overview.md).
 
-**Primary language / runtime:** **Rust** (static `musl` binaries + embedded web app for UKI userspace), Linux UKI build tooling (TBD in Phase 0: Yocto/BitBake vs `ukify`/initramfs), Bash, Kubernetes CAPI + Tinkerbell manifests.
+**Primary language / runtime:** **Rust** (static `musl` UKI daemon/REST API + dedicated CLI client), Linux UKI build tooling (TBD in Phase 0: Yocto/BitBake vs `ukify`/initramfs), Bash, Kubernetes CAPI + Tinkerbell manifests.
 **Package manager:** `cargo` (Rust), `uv` (Python scripts if needed), `kas` (if Yocto is chosen).
 
 ## Documentation Structure

@@ -13,6 +13,11 @@ Timeline: `grep "^## \[" doc/log.md | head`.
 
 ---
 
+## [2026-12-06] decision | Clarification: production REST API + dedicated CLI client (no web app)
+
+- Captured clarification in [doc/sources/2026-12-06-krystian-rest-api-cli-clarification.md](sources/2026-12-06-krystian-rest-api-cli-clarification.md).
+- Updated [ADR-0001](decisions/ADR-0001-rust-implementation-and-access-profiles.md), [overview.md](overview.md), [goals.md](goals.md), [status.md](status.md), [boot-crash-and-capi-risks.md](considerations/boot-crash-and-capi-risks.md), [ecosystem analysis](development/2026-12-06-ecosystem-analysis.md), `README.md`, `AGENTS.md`, and `bd` (`soft-bmc-arch`, `soft-bmc-arch-control`, `soft-bmc-arch-crashkernel`) to drop the web app in favor of a REST API + dedicated CLI client.
+
 ## [2026-12-06] decision | Architectural direction: Rust, EFI-only GRUB-less, OS-agnostic iPXE, LVM, dev-SSH/prod-Web-App
 
 - Captured Krystian's architectural direction in [doc/sources/2026-12-06-krystian-architecture-direction.md](sources/2026-12-06-krystian-architecture-direction.md).

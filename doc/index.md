@@ -21,8 +21,9 @@ Status: ✅ live · 🚧 stub / planned
 | Page | Summary | Status |
 |---|---|---|
 | [sources/2026-12-06-krystian-initial-vision.md](sources/2026-12-06-krystian-initial-vision.md) | Immutable raw brief: UKI initial boot + iPXE + kexec + crash kernel + RPi + self-managed CAPI/Tinkerbell/Talos | ✅ |
-| [sources/2026-12-06-krystian-architecture-direction.md](sources/2026-12-06-krystian-architecture-direction.md) | Immutable raw brief: OS-agnostic Linux iPXE fronting, EFI-only GRUB-less, generic LVM template, dev-SSH / prod Web App, Rust | ✅ |
-| [decisions/ADR-0001-rust-implementation-and-access-profiles.md](decisions/ADR-0001-rust-implementation-and-access-profiles.md) | Proposed ADR: Rust implementation and dev-SSH vs prod no-SSH Web App + API access profiles | ✅ |
+| [sources/2026-12-06-krystian-architecture-direction.md](sources/2026-12-06-krystian-architecture-direction.md) | Immutable raw brief: OS-agnostic Linux iPXE fronting, EFI-only GRUB-less, generic LVM template, dev/prod profiles, Rust | ✅ |
+| [sources/2026-12-06-krystian-rest-api-cli-clarification.md](sources/2026-12-06-krystian-rest-api-cli-clarification.md) | Immutable raw clarification: no web app — production REST API + dedicated CLI client only | ✅ |
+| [decisions/ADR-0001-rust-implementation-and-access-profiles.md](decisions/ADR-0001-rust-implementation-and-access-profiles.md) | Proposed ADR: Rust implementation and dev-SSH vs prod no-SSH REST API + CLI client access profiles | ✅ |
 | [decisions/ADR-0002-efi-only-grubless-os-agnostic-boot-and-lvm.md](decisions/ADR-0002-efi-only-grubless-os-agnostic-boot-and-lvm.md) | Proposed ADR: EFI-only GRUB-less boot paths, OS-agnostic Linux iPXE fronting, and generic LVM storage template | ✅ |
 | [considerations/boot-crash-and-capi-risks.md](considerations/boot-crash-and-capi-risks.md) | Open technical unknowns and Phase 0 spikes across crashkernel, kexec, LVM, control plane, RPi 5/arm64, and CAPI/Tinkerbell | ✅ |
 | [development/2026-12-06-ecosystem-analysis.md](development/2026-12-06-ecosystem-analysis.md) | Code-level analysis of 10 similar open-source projects (`u-root`, `stboot`, `tinkerbell`, `boot-to-talos`, `bmc-shim`, `qemu-bmc`, etc.) | ✅ |

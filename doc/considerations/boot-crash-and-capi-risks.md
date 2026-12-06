@@ -10,8 +10,8 @@
    by an iPXE server (with Talos Linux as our primary cluster target).
 3. **Generic LVM drive partitioning, OS positioning, and resizing** owned by
    `soft-bmc`.
-4. **Dual access profiles:** SSH in dev builds; no SSH and a dedicated
-   **Web App + control API** in production builds (Talos-style).
+4. **Dual access profiles:** SSH in dev builds; no SSH and an authenticated
+   **REST API + dedicated CLI client** in production builds (Talos + `talosctl` style).
 5. **Crash-kernel recovery (`crashkernel=` + `kexec -p`)**, returning control
    to `soft-bmc` on main-OS kernel panic.
 6. **Uniform fleet coverage** (`x86_64` UEFI, `arm64` UEFI DGX Spark, and
@@ -31,7 +31,7 @@ spikes (`soft-bmc-arch`) before committing to Phase 1 implementation.
   (`KEXEC_FILE_ON_CRASH`) or `kexec -p`.
 - **Open questions:**
   - **Memory footprint:** Including Rust binaries, LVM/device-mapper tools,
-    NIC firmware, and the embedded web UI in the UKI must still stay within a
+    and NIC firmware in the UKI must still stay within a
     practical `crashkernel=` reservation (target <= 128-256 MiB). Can the
     crash-kernel initramfs share the exact same production UKI or trim optional
     assets?
@@ -115,22 +115,23 @@ spikes (`soft-bmc-arch`) before committing to Phase 1 implementation.
     perform GPT parsing in pure Rust (`gptman`) and shell out only to `lvm2` /
     fs resize tools?
 
-### 4. Rust Control Plane: Dev SSH vs Production Web App & API
+### 4. Rust Control Plane: Dev SSH vs Production REST API & CLI Client
 
 - **Requirement:** Dev builds include SSH; production builds exclude SSH and
-  provide a dedicated control API + embedded web app (Talos-style). See
+  any web UI, providing an authenticated **REST API** on the UKI operated via a
+  **dedicated CLI client** (Talos + `talosctl` style). See
   [ADR-0001](../decisions/ADR-0001-rust-implementation-and-access-profiles.md).
 - **Open questions:**
-  - **Authentication & zero-dependency recovery:** Production web UI + API must
-    be authenticated (mTLS client certs, WebAuthn/passkeys, or Ed25519-signed
+  - **Authentication & zero-dependency recovery:** Production REST API + CLI
+    client must authenticate (e.g., mTLS client certificates or Ed25519-signed
     tokens provisioned at build/enrollment time) **without** depending on an
     external IdP that might be down during a cluster outage.
-  - **Embedded web app footprint:** Keep the UI minimal (single-page static
-    bundle compiled into the Rust binary via `include_dir` / `rust-embed`) so
-    it adds < 1-2 MiB to the UKI and renders live serial/dmesg logs, disk/LVM
-    layout, iPXE status, and manual boot/partition actions.
+  - **REST API & CLI ergonomics:** Define shared Rust API types and CLI
+    subcommands (status, dmesg/log streaming, disk/LVM inspect & apply, iPXE
+    trigger, `kexec`, power/reboot, node context/profiles similar to
+    `talosctl`).
   - **Break-glass diagnostics:** Without SSH in production, what read-only
-    diagnostics should the API/web app expose after a crash-kernel transition
+    diagnostics should the REST API expose after a crash-kernel transition
     (`/proc/vmcore` summary, `pstore`/ramoops, last dmesg, network status, disk
     health)?
 
@@ -166,13 +167,14 @@ spikes (`soft-bmc-arch`) before committing to Phase 1 implementation.
   Redfish + IPMI BMC over QEMU/OVMF with Tinkerbell/Rufio compatibility and
   can anchor Phase 0 validation.
 - **Quorum-loss / cold-start resilience:** Because `soft-bmc` lives locally on
-  each node's ESP with static fallback networking and its embedded Web App +
-  API (or SSH in dev builds), operators retain uniform recovery access even if
+  each node's ESP with static fallback networking and its REST API (operated
+  via the dedicated CLI client, or SSH in dev builds), operators retain uniform
+  recovery access even if
   the self-managed cluster loses quorum.
 
 ## Leaning
 
-- **Language & access profiles:** Rust + dev-SSH / prod-Web-App+API (proposed in
+- **Language & access profiles:** Rust + dev-SSH / prod-REST-API+CLI (proposed in
   [ADR-0001](../decisions/ADR-0001-rust-implementation-and-access-profiles.md)).
 - **Boot & storage model:** EFI-only, GRUB-less, OS-agnostic iPXE fronting +
   generic LVM partitioning template (proposed in
