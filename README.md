@@ -1,8 +1,8 @@
 # soft-bmc
 
 A **Rust**-implemented, Unified Kernel Image (UKI) based software BMC subsystem
-targeting **consumer-grade UEFI hardware shipped without a BMC** —
-including machines whose UEFI firmware lacks native iPXE support. Supporting
+targeting **consumer-grade UEFI hardware without a built-in BMC or BIOS/UEFI
+iPXE support**. Supporting
 both **`amd64` (`x86_64`)** and **`arm64` (`aarch64`)** architectures (with
 Raspberry Pi 5 currently optimized as an initial `arm64` test platform),
 `soft-bmc` delivers a modern **EFI + iPXE only** (GRUB-less) boot solution:
