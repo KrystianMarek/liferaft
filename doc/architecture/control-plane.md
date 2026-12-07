@@ -105,9 +105,9 @@ flowchart LR
     across `soft-bmc-arch-kexec`, `soft-bmc-arch-crashkernel`, and
     `soft-bmc-arch-lvm`.
 - **Optional Phase 2 path:** Wrap the exact same `soft-bmc-agent` static binary
-  and kernel config into a Yocto `uki.bbclass` recipe (matching `claras-laptop`
-  `ADR-0009`) if full source-level BSP reproducibility or custom vendor kernel
-  patches (e.g., DGX Spark GB10 / RPi 5) justify BitBake overhead.
+  and kernel config into a Yocto `uki.bbclass` recipe if full source-level BSP
+  reproducibility or board-specific `arm64` kernel patches (e.g., Raspberry Pi
+  5 or custom SoC BSPs) justify BitBake overhead.
 
 ## Zero-Dependency mTLS Authentication & Identity Flow
 
@@ -169,9 +169,9 @@ versioned JSON payloads from `soft-bmc-proto`:
 
 Modeled directly on `talosctl`:
 
-- Supports named **contexts** (e.g., `homelab-prod`, `qemu-dev`) holding
-  `ca.pem`, client `cert.pem`/`key.pem`, default node endpoints, and per-node
-  aliases (`optiplex-zwr03`, `ms-a2-01`, `spark-15e3`).
+- Supports named **contexts** (e.g., `prod`, `qemu-dev`) holding `ca.pem`,
+  client `cert.pem`/`key.pem`, default node endpoints, and per-node aliases
+  (`node-amd64-01`, `node-arm64-01`, `rpi5-01`).
 - Accepts `--nodes <host1,host2>` for fan-out status/diagnostics queries and
   `--output json|yaml|table` for scripting.
 
@@ -182,7 +182,7 @@ the initramfs directly affects the contiguous RAM reserved on the host:
 
 | Component | Compressed (zstd) | Uncompressed in RAM | Notes |
 |---|---|---|---|
-| Linux kernel (`vmlinuz` / `Image`, `no5lvl`) | ~12-16 MiB | ~25-35 MiB | Stripped server/homelab config, no GPU/sound/BT |
+| Linux kernel (`vmlinuz` / `Image`, `no5lvl`) | ~12-16 MiB | ~25-35 MiB | Stripped bare-metal config, no GPU/sound/BT |
 | `soft-bmc-agent` (static `musl`, stripped, LTO) | ~3-5 MiB | ~8-12 MiB | `axum` + `rustls` + `goblin` + `rtnetlink` |
 | Storage tools (`lvm2` static, `sgdisk`, `e2fsck`/`resize2fs`) | ~4-8 MiB | ~12-20 MiB | Needed for LVM positioning & resizing |
 | NIC + NVMe firmware (`/lib/firmware` filtered) | ~8-18 MiB | ~15-30 MiB | Only fleet NIC/NVMe firmware (no GPU/Wi-Fi blobs) |
@@ -203,7 +203,7 @@ limits `tokio` worker threads to `1` (`nr_cpus=1 reset_devices` is standard for
 | **Cluster down / quorum lost** | `soft-bmc` uses local ESP `node.toml` static fallback IP + embedded `cluster-ca.pem`; operator connects directly via `soft-bmc-ctl --nodes <ip>`. |
 | **Bad `soft-bmc` UKI upgrade** | `systemd-boot` decrements `+3` counter on inactive slot; after 3 failed boots without blessing, firmware automatically falls back to previous known-good UKI slot. |
 | **Bad / missing ESP certs in prod** | `soft-bmc-agent` falls back to an ephemeral self-signed TLS cert, prints its SHA-256 fingerprint + IP on serial/VGA console, and stays reachable for operator verification (`--pin-fingerprint`). |
-| **Host hard-wedged / powered off** | Out-of-band power layer (GL.iNet Comet X ATX board / UniFi PoE / WoL) power-cycles the host back into UEFI -> `soft-bmc` UKI. |
+| **Host hard-wedged / powered off** | External out-of-band power layer (ATX relay board / managed PoE / smart PDU / WoL) power-cycles the host back into UEFI -> `soft-bmc` UKI. |
 | **Prod API regression during bring-up** | Boot `dev` profile UKI via UEFI one-shot / USB / iPXE for full `dropbear` SSH + BusyBox shell diagnostics. |
 
 ## References

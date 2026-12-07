@@ -17,8 +17,8 @@ and
 code yet. Its architectural direction defines six pillars:
 
 1. **EFI-only, GRUB-less initial boot target UKI** implemented in **Rust** for
-   heterogeneous consumer hardware (`x86_64` UEFI, `arm64` UEFI DGX Spark, and
-   Raspberry Pi 5 UEFI).
+   generic `amd64` and `arm64` UEFI bare-metal hardware (with Raspberry Pi 5 as
+   an initial `arm64` SBC reference target).
 2. **OS-agnostic iPXE fronting & `kexec`** into **any compatible Linux** served
    by the iPXE server (with Talos Linux as our primary/default cluster OS).
 3. **Generic LVM drive partitioning, OS positioning, and resizing** handled by
@@ -179,7 +179,7 @@ Phase 0 EFI-only QEMU/OVMF spikes (`soft-bmc-arch-kexec` and
 | `soft-bmc-arch-crashkernel` | Prototype extracting `.linux`/`.initrd`/`.cmdline` from the ESP UKI in Rust (`boot-to-talos/internal/uki` + `u-root/pkg/boot/pez` patterns), appending dynamic recovery `cpio` (`emergency-kexec` pattern), and invoking `kexec_file_load(..., KEXEC_FILE_ON_CRASH)`. |
 | `soft-bmc-arch-lvm` | Design the generic LVM partitioning template (ESP preservation, PV/VG/LV sizing, resizing, OS positioning) and validate both generic Linux LVM root and Talos GPT-vs-LVM coexistence in QEMU/OVMF. |
 | `soft-bmc-arch-control` | Design the Rust workspace, dev-SSH vs prod-no-SSH build profiles, REST API + dedicated CLI client auth/TLS model, and UKI memory footprint budget. |
-| `soft-bmc-arch-arm64` | Validate EFI-only (`rpi5-uefi` EDK2 vs U-Boot UEFI) + `EFI_ZBOOT` extraction + `kexec_file_load` on arm64 QEMU/OVMF, DGX Spark (GB10), and Raspberry Pi 5. |
+| `soft-bmc-arch-arm64` | Validate generic `arm64` UEFI + `EFI_ZBOOT` extraction + `kexec_file_load`, including Raspberry Pi 5 (`rpi5-uefi` EDK2 vs U-Boot UEFI) as initial `arm64` SBC test hardware. |
 | `soft-bmc-arch-capi` | Decide between a portable Redfish shim (`bmc-shim`/`qemu-bmc` pattern) vs Rufio's native `rpc` webhook provider, and define the CAPT `TemplateOverride` for Talos + `soft-bmc`. |
 
 ## Related

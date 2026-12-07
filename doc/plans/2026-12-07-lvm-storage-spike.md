@@ -207,7 +207,7 @@ spec:
 - LUKS2 / TPM2 disk encryption and RAID/mdadm support (Phase 2).
 - Dedicated `soft-bmc-ctl storage` CLI wrapper binary (Phase 1 control-plane
   implementation).
-- Real hardware NVMe/SATA testing on DGX Spark / RPi 5 (`soft-bmc-arch-arm64`).
+- Real hardware NVMe/SATA testing on physical `amd64` / `arm64` (e.g., RPi 5) hosts (`soft-bmc-arch-arm64`).
 
 ## Tasks
 

@@ -7,16 +7,19 @@
 
 1. **EFI-only, GRUB-less** UKI initial boot target on every node.
 2. **OS-agnostic iPXE fronting & `kexec`** into **any compatible Linux** served
-   by an iPXE server (with Talos Linux as our primary cluster target).
+   by an iPXE server (with Talos Linux as a first-class example Kubernetes node
+   OS).
 3. **Generic LVM drive partitioning, OS positioning, and resizing** owned by
    `soft-bmc`.
-4. **Dual access profiles:** SSH in dev builds; no SSH and an authenticated
-   **REST API + dedicated CLI client** in production builds (Talos + `talosctl` style).
+4. **Dual access profiles:** SSH in dev mode by default; an authenticated
+   **REST API + dedicated CLI client** in production by default (following the
+   Talos pattern).
 5. **Crash-kernel recovery (`crashkernel=` + `kexec -p`)**, returning control
    to `soft-bmc` on main-OS kernel panic.
-6. **Uniform fleet coverage** (`x86_64` UEFI, `arm64` UEFI DGX Spark, and
-   Raspberry Pi 5 UEFI) powering a **self-managing CAPI + Tinkerbell (`CAPT`) +
-   Talos** cluster.
+6. **Generic `amd64` & `arm64` UEFI coverage** (actively tested and optimized
+   on Raspberry Pi 5 as an initial `arm64` SBC target alongside standard UEFI
+   nodes) supporting reference platforms such as a **self-managing CAPI +
+   Tinkerbell (`CAPT`) + Talos** cluster.
 
 Each area carries concrete technical unknowns that must be proven in Phase 0
 spikes (`soft-bmc-arch`) before committing to Phase 1 implementation.
@@ -29,7 +32,7 @@ spikes (`soft-bmc-arch`) before committing to Phase 1 implementation.
 >
 > - **Talos `CAP_SYS_BOOT` drop solved OS-agnostically:** Talos `machined` drops `CAP_SYS_BOOT` for all `ExtensionService` containers (causing `EPERM` on `kexec_file_load`) and `amd64` Talos builds `virtio_blk` as a module. `soft-bmc-agent` now injects `rdinit=/soft-bmc-preinit` + embedded ESP UKI at `kexec` time so PID 1 arms `KEXEC_FILE_ON_CRASH` before `/init`, reclaims the overlay RAM, and lets Talos lock down `CAP_SYS_BOOT` afterwards.
 > - **Verified RAM floors:** Full dev UKI recovers cleanly inside `crashkernel=128M` on `x86_64` (generic & Talos v1.9.5) and `crashkernel=192M` floor / `256M` default on `aarch64` (using stock 77.1 MiB uncompressed Talos `arm64` kernel).
-> - **Remaining hardware validation:** Real PCIe/NVMe/GPU DMA reset (`reset_devices`) after panic on physical DGX Spark / mini-PC / RPi 5 hardware.
+> - **Remaining hardware validation:** Real PCIe/NVMe/GPU DMA reset (`reset_devices`) after panic on physical `amd64` and `arm64` (including RPi 5) hardware.
 
 Original pre-spike notes retained for context:
 
@@ -66,7 +69,7 @@ Original pre-spike notes retained for context:
 
 ### 2. OS-Agnostic iPXE Fronting & `kexec` (EFI-Only, GRUB-less) — Resolved in Phase 0
 
-> **Status: Resolved** in `soft-bmc-arch-kexec` — see [QEMU Virtual Target & `kexec` Spike Report](../development/2026-12-06-qemu-kexec-spike.md). Option B (direct pure-Rust Smee-compatible iPXE evaluator + `memfd_create` + `SYS_kexec_file_load`) passed E2E on both `aarch64` AAVMF (with `EFI_ZBOOT` normalization) and `x86_64` OVMF (with `no5lvl`) for both generic Linux and Talos Linux v1.9.5. Physical DGX Spark / RPi 5 / GPU passthrough validation remains in `soft-bmc-arch-arm64` and hardware bring-up.
+> **Status: Resolved** in `soft-bmc-arch-kexec` — see [QEMU Virtual Target & `kexec` Spike Report](../development/2026-12-06-qemu-kexec-spike.md). Option B (direct pure-Rust Smee-compatible iPXE evaluator + `memfd_create` + `SYS_kexec_file_load`) passed E2E on both `aarch64` AAVMF (with `EFI_ZBOOT` normalization) and `x86_64` OVMF (with `no5lvl`) for both generic Linux and Talos Linux v1.9.5. Physical `arm64` (including RPi 5) and PCIe/GPU passthrough hardware validation remains in `soft-bmc-arch-arm64` and hardware bring-up.
 
 Original pre-spike notes retained for context:
 
@@ -93,10 +96,11 @@ Original pre-spike notes retained for context:
     `CONFIG_X86_5LEVEL=n` or pass `no5lvl`.
   - **arm64 `kexec`:** Upstream Tinkerbell HookOS documented arm64 `kexec`
     panics ([hook#334](https://github.com/tinkerbell/hook/issues/334)). Must be
-    tested on arm64 QEMU/OVMF, DGX Spark (GB10), and RPi 5.
-  - **GPU passthrough hosts (`mind-pro`):** Khadas Mind 2 + RTX 5060 Ti relies
-    on `NO-INIT` PCIe state for KubeVirt passthrough; `soft-bmc` must blacklist
-    GPU drivers (`vfio-pci` / `modprobe.blacklist=nouveau,nvidia`).
+    validated on `arm64` QEMU/AAVMF and physical `arm64` UEFI targets (starting
+    with Raspberry Pi 5).
+  - **GPU passthrough hosts:** Bare-metal nodes dedicated to VFIO/KubeVirt GPU
+    passthrough rely on clean `NO-INIT` PCIe state; `soft-bmc` should
+    blacklist discrete GPU drivers (`modprobe.blacklist=nouveau,nvidia,amdgpu`).
 
 ### 3. Generic LVM Partitioning Template, OS Positioning, and Resizing — Resolved in Phase 0
 
@@ -155,17 +159,18 @@ Original pre-spike notes retained for context:
     (`/proc/vmcore` summary, `pstore`/ramoops, last dmesg, network status, disk
     health)?
 
-### 5. EFI-Only Uniformity on Raspberry Pi 5 and arm64 (DGX Spark)
+### 5. EFI-Only Uniformity on `arm64` Platforms (Initial Test Target: Raspberry Pi 5)
 
-- Enforcing **EFI-only, GRUB-less** boot paths tightens the RPi 5 decision:
-  - Raspberry Pi 5 (`BCM2712`) boots natively via EEPROM + `config.txt`, not
-    UEFI.
-  - To stay strictly EFI-only, RPi 5 requires UEFI firmware (`rpi5-uefi` EDK2
-    or U-Boot UEFI) on its boot media/EEPROM.
-  - `soft-bmc-arch-arm64` must validate whether `rpi5-uefi` / U-Boot UEFI
-    preserves NVMe, PCIe, Ethernet, Device Tree / ACPI, multicore `kexec`, and
-    `kexec -p` crash kernels cleanly under both Talos and generic Linux — or
-    document if RPi 5 requires an explicit exception.
+- Standard `arm64` UEFI servers/workstations boot UKIs natively, whereas
+  popular `arm64` SBCs such as Raspberry Pi 5 (`BCM2712`, our current initial
+  `arm64` test and optimization target) boot natively via EEPROM +
+  `config.txt` rather than UEFI.
+- To preserve strict EFI-only uniformity on Raspberry Pi 5, the board requires
+  UEFI firmware (`rpi5-uefi` EDK2 or U-Boot UEFI) on its boot media/EEPROM.
+- `soft-bmc-arch-arm64` must validate whether `rpi5-uefi` / U-Boot UEFI
+  preserves NVMe, PCIe, Ethernet, Device Tree / ACPI, multicore `kexec`, and
+  `kexec -p` crash kernels cleanly under generic Linux and Talos — or document
+  any board-specific caveats.
 
 ### 6. Self-Managing CAPI + Tinkerbell (`CAPT`) + Talos
 
@@ -207,8 +212,9 @@ Original pre-spike notes retained for context:
 ## Open Questions
 
 - Can `rpi5-uefi` (EDK2) or U-Boot UEFI reliably run EFI-only `soft-bmc` +
-  `kexec` + `crashkernel=` on Raspberry Pi 5 with NVMe, and what kernel
-  drivers/firmware are needed for DGX Spark (GB10)? *(Queued in `soft-bmc-arch-arm64`.)*
+  `kexec` + `crashkernel=` on Raspberry Pi 5 with NVMe, and what generic
+  `arm64` kernel config / firmware defaults should ship out of the box?
+  *(Queued in `soft-bmc-arch-arm64`.)*
 - Should the Tinkerbell Rufio bridge expose a portable Redfish shim or Rufio's
   native HMAC-signed `rpc` webhook? *(Queued in `soft-bmc-arch-capi`.)*
 

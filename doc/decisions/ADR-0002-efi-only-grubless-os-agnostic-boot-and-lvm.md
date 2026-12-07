@@ -35,7 +35,8 @@ orchestration open. As the design matured, three clarifying requirements emerged
 2. **Keep iPXE fronting and `kexec` OS-agnostic.** `soft-bmc` implements a
    generic iPXE/HTTP client capable of booting any compatible Linux kernel +
    initramfs + cmdline served by Tinkerbell Smee or another iPXE server (with
-   Talos Linux remaining the default cluster OS, not a hardcoded requirement).
+   Talos Linux targeted as a first-class example Kubernetes node OS, not a
+   hardcoded requirement).
 3. **Own drive partitioning, OS positioning, and resizing via a generic LVM
    partitioning template.** `soft-bmc` accepts a declarative LVM layout
    template (GPT ESP + LVM PV/VG/LV definitions, sizing rules, resize policy,
@@ -54,10 +55,11 @@ orchestration open. As the design matured, three clarifying requirements emerged
 
 ### Negative
 
-- **Raspberry Pi 5 impact:** Enforcing EFI-only requires running UEFI firmware
-  on RPi 5 (e.g., `rpi5-uefi` EDK2 or U-Boot UEFI) rather than Pi-native
-  `config.txt` boot, which must be validated for NVMe/PCIe/Device Tree and
-  Talos compatibility in `soft-bmc-arch-arm64`.
+- **Non-UEFI `arm64` SBC impact (e.g., Raspberry Pi 5):** Enforcing EFI-only
+  requires running UEFI firmware on boards like Raspberry Pi 5 (our current
+  initial `arm64` SBC test target, using `rpi5-uefi` EDK2 or U-Boot UEFI)
+  rather than vendor-specific boot configs; NVMe/PCIe/Device Tree and OS
+  compatibility are evaluated in `soft-bmc-arch-arm64`.
 - **Initramfs storage tooling:** Including LVM/device-mapper support (`dm-mod`,
   `lvm2` or native `dm-ioctl`/GPT/filesystem resize tools) increases UKI size
   and must be budgeted carefully against `crashkernel=` RAM limits.
@@ -78,7 +80,7 @@ orchestration open. As the design matured, three clarifying requirements emerged
 ## Alternatives Considered
 
 - **Talos-only booter:** Simpler initially, but prevents using `soft-bmc` for
-  generic Linux workloads, rescue systems, or non-Talos homelab nodes.
+  generic Linux workloads, rescue systems, or other Kubernetes/bare-metal OSes.
 - **GRUB / BIOS fallback support:** Broader legacy hardware support, but adds
   fragile bootloader state that contradicts the uniform UKI design.
 - **Delegate all disk partitioning to Tinkerbell HookOS actions:** Works for

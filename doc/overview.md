@@ -6,24 +6,24 @@ spikes land and decisions are promoted to ADRs.
 ## What This Is
 
 **soft-bmc** is a **Rust**-implemented, Unified Kernel Image (UKI) based
-software BMC subsystem for consumer-grade bare-metal Kubernetes hardware that
-lacks IPMI/Redfish BMCs. Inspired by the signed SSH + self-flashing UKI
-architecture built in `claras-laptop` (`ADR-0008` / `ADR-0009`), `soft-bmc`
-adapts and generalizes the concept for a heterogeneous homelab fleet:
+software BMC subsystem for bare-metal **`amd64` (`x86_64`)** and **`arm64`
+(`aarch64`)** UEFI hardware that lacks uniform IPMI/Redfish BMCs. It generalizes
+the self-contained UKI pre-OS management pattern for heterogeneous bare-metal
+fleets:
 
 - **EFI-only, GRUB-less initial boot target:** Every node boots directly via
   UEFI into the `soft-bmc` UKI (no legacy BIOS, no GRUB), providing a uniform,
   hardware-independent pre-OS environment.
-- **Talos-style dev vs production access profiles:** Dev builds include SSH
-  access for rapid bring-up and debugging; production builds omit SSH and any
-  web UI, exposing an authenticated **REST API** operated via a **dedicated CLI
-  client** (plus Redfish/BMC surface). See
+- **Dev vs production access profiles (Talos pattern):** We use **SSH** in dev
+  mode by default for rapid bring-up and debugging, and an authenticated
+  **REST API** (with a **dedicated CLI client** and optional Redfish/BMC
+  surface) in production by default. See
   [ADR-0001](decisions/ADR-0001-rust-implementation-and-access-profiles.md).
 - **OS-agnostic iPXE fronting & `kexec`:** Rather than fighting per-vendor BIOS
   menus, flaky NIC PXE ROMs, or manual iKVM navigation, `soft-bmc` fronts iPXE
   / network provisioning and `kexec`s cleanly into **any compatible Linux**
-  provided by the iPXE server (**Talos Linux** is the default cluster OS, not a
-  hardcoded assumption).
+  provided by an iPXE server (**Talos Linux** is targeted as our first-class
+  example Kubernetes node OS, not a hardcoded assumption).
 - **Drive partitioning, OS positioning & LVM resizing:** `soft-bmc` manages
   local disk layout using a **generic LVM partitioning template** to partition
   drives into LVM, preserve the ESP (`soft-bmc` UKI), position the main OS, and
@@ -31,27 +31,29 @@ adapts and generalizes the concept for a heterogeneous homelab fleet:
   [ADR-0002](decisions/ADR-0002-efi-only-grubless-os-agnostic-boot-and-lvm.md).
 - **Crash-kernel recovery loop:** Once the target OS is running, `soft-bmc` is
   loaded as the Linux crash kernel (`crashkernel=` + `kexec -p`). If the main
-  OS kernel panics, the host switches straight back into `soft-bmc` (SSH in dev
-  builds, REST API + CLI client in production builds) instead of hanging at a dead
-  console.
-- **Fleet-wide ambition:** Targets all homelab architectures on UEFI: x86_64
-  UEFI mini-PCs/workstations, arm64 UEFI GPU nodes (DGX Spark), and Raspberry
-  Pi 5 nodes (via UEFI firmware).
-- **End-state platform:** Unlocks a **self-managing Kubernetes cluster** built
-  with **Cluster API (CAPI)** + **Tinkerbell** (`CAPT`) + **Talos Linux**,
-  where the CAPI and Tinkerbell control resources live on the cluster itself.
+  OS kernel panics, the host switches straight back into `soft-bmc` (SSH by
+  default in dev mode, REST API + CLI client by default in production) instead
+  of hanging at a dead console.
+- **Generic `amd64` and `arm64` UEFI coverage:** Targets standard `amd64`
+  (`x86_64`) and `arm64` (`aarch64`) UEFI bare-metal nodes. Because we actively
+  test on Raspberry Pi 5 for `arm64` SBC bring-up, we currently optimize for
+  that platform alongside generic UEFI servers, mini-PCs, and workstations.
+- **Reference Kubernetes platform:** Designed to unlock a **self-managing
+  bare-metal Kubernetes cluster** (for example, **Cluster API (CAPI)** +
+  **Tinkerbell** (`CAPT`) + **Talos Linux**), where cluster lifecycle resources
+  reside on the cluster itself.
 
 ## High-Level Architecture
 
 ```text
-                       ┌──────────────────────────────────────┐
-                       │  Self-Managed Kubernetes Cluster     │
-                       │  (Talos Linux + CAPI + CAPT/Tinkerbell)
-                       └───────────────┬──────────────────────┘
-                                       │ Redfish / Rufio RPC + iPXE/HTTP
-                                       ▼
+                       ┌──────────────────────────────────────────┐
+                       │  Self-Managed Bare-Metal K8s Cluster     │
+                       │  (e.g. Talos Linux + CAPI + Tinkerbell)  │
+                       └──────────────────┬───────────────────────┘
+                                          │ Redfish / Rufio RPC + iPXE/HTTP
+                                          ▼
 ┌─────────────────────────────────────────────────────────────────────────┐
-│ Bare-Metal Host (EFI-Only, GRUB-less: x86_64 / arm64 / RPi 5 UEFI)      │
+│ Bare-Metal Host (EFI-Only, GRUB-less: amd64 / arm64 UEFI)               │
 │                                                                         │
 │  UEFI ──► soft-bmc UKI (Rust: REST API + CLI in prod / SSH in dev)      │
 │             │   │   ▲                                                   │
@@ -60,34 +62,30 @@ adapts and generalizes the concept for a heterogeneous homelab fleet:
 │             │  Generic LVM template (partition, position OS, resize)    │
 │             ▼       │                                                   │
 │           iPXE front / HTTP fetch ──► kexec ──► Any Compatible Linux    │
-│                                                  (Talos default)        │
+│                                                  (e.g. Talos Linux)     │
 │                                                                         │
-│  Out-of-band power complement: GL.iNet Comet X (ATX) / UniFi PoE / WoL  │
+│  Optional OOB power complement: ATX smart relay / PoE switch / WoL      │
 └─────────────────────────────────────────────────────────────────────────┘
 ```
 
-## Target Hardware Fleet (from `home-lab`)
+## Supported & Reference Hardware Targets
 
-| Node Class | Architecture | Firmware | Notes |
+| Target Class | Architecture | Firmware | Notes |
 |---|---|---|---|
-| **QEMU virtual target** *(first test target)* | `aarch64` & `x86_64` | EDK2 UEFI (AAVMF/OVMF) | Primary dev/CI test target in our development and automated verification pipeline |
-| `optiplex-zwr03`, `ms-a2-01/02` | x86_64 | UEFI | Primary amd64 validation targets (note LA57/`no5lvl` for Talos `kexec`) |
-| `mind-pro` | x86_64 | UEFI | GPU passthrough host (RTX 5060 Ti); must preserve clean PCIe/IOMMU state |
-| `spark-15e3`, `spark-f65e` | arm64 | UEFI | NVIDIA DGX Spark (GB10); requires arm64 kernel with GB10 drivers |
-| `rpi5-nvme-01..03` | arm64 | UEFI on Pi 5 | Non-UEFI by default; Phase 0 spike evaluates `rpi5-uefi` EDK2 vs U-Boot UEFI to keep EFI-only uniformity |
+| **QEMU virtual target** *(first test target)* | `aarch64` & `x86_64` | EDK2 UEFI (AAVMF/OVMF) | Primary dev/CI test target in our automated verification pipeline |
+| **Generic `amd64` UEFI nodes** | `x86_64` | UEFI | Commodity servers, workstations, mini-PCs, and PCIe/GPU passthrough hosts (note LA57/`no5lvl` for Talos `kexec`) |
+| **Generic `arm64` UEFI nodes** | `aarch64` | UEFI | Standard `arm64` UEFI servers, workstations, and edge appliances |
+| **Raspberry Pi 5** *(initial `arm64` SBC test target)* | `aarch64` | UEFI (`rpi5-uefi` / U-Boot UEFI) | Actively tested and optimized for as our current `arm64` SBC reference board; Phase 0 spike evaluates UEFI firmware options |
 
 ## Current Boundaries
 
 A UKI runs on the host CPU after firmware POST and therefore complements, rather
-than physically replaces, out-of-band power hardware (GL.iNet Comet X ATX
-boards, UniFi PoE switch ports, Wake-on-LAN) for cold power-on and dead-disk
-recovery.
+than physically replaces, external out-of-band power hardware (ATX power-switch
+boards, managed PoE switch ports, smart PDUs, or Wake-on-LAN) for cold power-on
+and dead-disk recovery.
 
 ## Related
 
-- [Initial Vision Source](sources/2026-12-06-krystian-initial-vision.md)
-- [Architectural Direction Source](sources/2026-12-06-krystian-architecture-direction.md)
-- [REST API + CLI Clarification](sources/2026-12-06-krystian-rest-api-cli-clarification.md)
 - [System Architecture Overview](architecture/system-overview.md)
 - [Control Plane Architecture](architecture/control-plane.md)
 - [ADR-0001: Rust Implementation and Dev/Prod Access Profiles](decisions/ADR-0001-rust-implementation-and-access-profiles.md)

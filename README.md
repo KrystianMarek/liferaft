@@ -1,27 +1,30 @@
 # soft-bmc
 
 A **Rust**-implemented, Unified Kernel Image (UKI) based software BMC subsystem
-for consumer-grade bare-metal Kubernetes clusters on **EFI-only, GRUB-less**
-boot paths. `soft-bmc` acts as the uniform initial boot target on heterogeneous
-hardware, handles **LVM drive partitioning, OS positioning, and resizing** via
-a generic template, fronts iPXE / network provisioning to `kexec` into **any
-compatible Linux** served by the iPXE server (**Talos Linux** by default for
-our cluster), and registers itself as the Linux **crash kernel** (`kexec -p`)
-so that a main-OS kernel panic returns control directly to `soft-bmc`.
+for bare-metal **`amd64` (`x86_64`)** and **`arm64` (`aarch64`)** UEFI nodes
+(currently optimized and tested on standard UEFI servers/workstations as well
+as Raspberry Pi 5 as an initial `arm64` reference platform). `soft-bmc` acts as
+the uniform, **EFI-only, GRUB-less** initial boot target, handles **LVM drive
+partitioning, OS positioning, and resizing** via a generic template, fronts
+iPXE / network provisioning to `kexec` into **any compatible Linux** served by
+an iPXE server (with **Talos Linux** targeted as a first-class example
+Kubernetes node OS), and registers itself as the Linux **crash kernel**
+(`kexec -p`) so that a main-OS kernel panic returns control directly to
+`soft-bmc`.
 
 We use **SSH** in dev mode by default and an authenticated **REST API** (with a
 dedicated CLI client) in production by default, following the Talos pattern.
 
-The long-term goal is a **self-managing bare-metal Kubernetes cluster** driven
-by **Cluster API (CAPI)** with the **Tinkerbell** infrastructure provider
-(`CAPT`) and **Talos Linux**, where CAPI resources reside on the cluster itself
-and span the entire homelab fleet (`x86_64` UEFI nodes, `arm64` UEFI nodes, and
-Raspberry Pi 5 UEFI hosts).
+A primary reference use case is a **self-managing bare-metal Kubernetes
+cluster** driven by **Cluster API (CAPI)** with the **Tinkerbell**
+infrastructure provider (`CAPT`) and a declarative node OS such as **Talos
+Linux**, where CAPI resources reside on the cluster itself across mixed `amd64`
+and `arm64` UEFI hardware.
 
 ## Lifecycle Model
 
 ```text
-Power-on / Reboot (UEFI, GRUB-less)
+Power-on / Reboot (UEFI, GRUB-less: amd64 / arm64)
        │
        ▼
  soft-bmc UKI (Rust) ◄──────────────────────────┐
@@ -34,7 +37,7 @@ Power-on / Reboot (UEFI, GRUB-less)
    │   or direct HTTPS fetch                    │
    │                                            │
    └─► kexec into any compatible Linux ─────────┘
-       (Talos default → CAPI / Tinkerbell self-managed cluster)
+       (e.g. Talos Linux → CAPI / Tinkerbell self-managed cluster)
 ```
 
 ## Quick Start (QEMU UEFI Virtual Target)
@@ -62,7 +65,7 @@ make test-qemu-lvm ARCH=x86_64
 This repository maintains its design and knowledge base as a development-focused
 LLM Wiki under [`doc/`](doc/index.md):
 
-- [Overview](doc/overview.md) — architecture synthesis and hardware targets
+- [Overview](doc/overview.md) — architecture synthesis and supported hardware targets
 - [Goals](doc/goals.md) — north star and current-cycle milestones
 - [Status](doc/status.md) — current snapshot (cross-linked with `bd`)
 - [Decisions](doc/decisions/README.md) — ADRs (`ADR-0001`, `ADR-0002`)

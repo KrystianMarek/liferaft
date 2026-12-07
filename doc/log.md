@@ -13,6 +13,11 @@ Timeline: `grep "^## \[" doc/log.md | head`.
 
 ---
 
+## [2026-12-07] lint | Generalized public documentation for GitHub publication
+
+- Removed personal homelab references and private hostnames across `README.md`, `AGENTS.md`, [doc/overview.md](overview.md), [doc/goals.md](goals.md), [doc/architecture/system-overview.md](architecture/system-overview.md), [doc/architecture/control-plane.md](architecture/control-plane.md), [doc/decisions/ADR-0002](decisions/ADR-0002-efi-only-grubless-os-agnostic-boot-and-lvm.md), [doc/considerations/boot-crash-and-capi-risks.md](considerations/boot-crash-and-capi-risks.md), and [doc/status.md](status.md) (preserving immutable raw sources in `doc/sources/`).
+- Reframed `soft-bmc` as a generic `amd64`/`arm64` UEFI software BMC (with Raspberry Pi 5 noted as an initial `arm64` reference/test platform currently optimized for), Talos Linux as a first-class example Kubernetes node OS, and SSH (dev) / REST API + CLI (prod) as default access modes following the Talos pattern.
+
 ## [2026-12-07] progress | Completed generic LVM storage, OS positioning & Talos hybrid spike (`soft-bmc-arch-lvm`)
 
 - Implemented `soft-bmc-core::storage` (`schema.rs`, `inspect.rs`, `plan.rs`, `apply.rs`) with 22 passing workspace unit tests and exposed `GET /v1/storage/inspect`, `POST /v1/storage/{plan,apply}`, and `POST /v1/boot/kexec` in `soft-bmc-agent`.

@@ -110,7 +110,7 @@ sequenceDiagram
 - Shipping a signed/published Talos Image Factory OCI extension image to an
   external registry (we validate the exact `ExtensionService` layout locally in
   QEMU and document the Image Factory build spec).
-- Real hardware PCIe/NVMe/GPU DMA reset validation on DGX Spark / RPi 5
+- Real hardware PCIe/NVMe/GPU DMA reset validation on physical `amd64` / `arm64` (e.g., RPi 5) hosts
   (`soft-bmc-arch-arm64` and hardware bring-up).
 
 ## Tasks

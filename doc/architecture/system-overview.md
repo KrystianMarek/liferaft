@@ -2,21 +2,23 @@
 
 ## Purpose
 
-This document defines the end-to-end architecture of `soft-bmc` across the
-homelab fleet (`soft-bmc-arch`): how a **Rust**-implemented Unified Kernel
-Image (UKI) acts as the uniform EFI-only, GRUB-less initial boot target,
-manages local LVM disk layouts, fronts OS-agnostic iPXE/`kexec` provisioning,
-doubles as the Linux crash kernel (`kexec -p`), and integrates with
-self-managing Cluster API (CAPI) + Tinkerbell (`CAPT` / `Smee` / `Rufio`).
+This document defines the end-to-end architecture of `soft-bmc`
+(`soft-bmc-arch`): how a **Rust**-implemented Unified Kernel Image (UKI) acts as
+the uniform EFI-only, GRUB-less initial boot target for `amd64` and `arm64`
+UEFI bare-metal hosts, manages local LVM disk layouts, fronts OS-agnostic
+iPXE/`kexec` provisioning, doubles as the Linux crash kernel (`kexec -p`), and
+integrates with self-managing Cluster API (CAPI) + Tinkerbell (`CAPT` /
+`Smee` / `Rufio`).
 
 ## Context
 
-Consumer-grade bare-metal hosts (`x86_64` mini-PCs, `arm64` DGX Spark GPU
-nodes, Raspberry Pi 5) lack uniform IPMI/Redfish BMCs. `soft-bmc` provides a
-consistent, host-resident software BMC layer on every node's UEFI System
-Partition (ESP), paired with external out-of-band power hardware (GL.iNet
-Comet X ATX boards, UniFi PoE switch ports, Wake-on-LAN) for cold power-on and
-hard resets.
+Commodity and edge bare-metal hosts (`amd64` servers/workstations/mini-PCs and
+`arm64` UEFI systems, with Raspberry Pi 5 currently optimized as an initial
+`arm64` SBC test target) often lack uniform IPMI/Redfish BMCs. `soft-bmc`
+provides a consistent, host-resident software BMC layer on every node's UEFI
+System Partition (ESP), optionally paired with external out-of-band power
+hardware (ATX relay boards, managed PoE switch ports, smart PDUs, or
+Wake-on-LAN) for cold power-on and hard resets.
 
 ## End-to-End Fleet & Control-Plane Topology
 
@@ -36,7 +38,7 @@ flowchart TB
 
     subgraph OOB["Out-of-Band Power Layer"]
         SHIM["BMC Bridge / Redfish Shim"]
-        PWR["Comet X ATX / UniFi PoE / WoL"]
+        PWR["ATX Relay / PoE / PDU / WoL"]
         SHIM --> PWR
     end
 
@@ -114,7 +116,7 @@ sequenceDiagram
     Note over CAPI,OS: Flow A — Automated Provisioning via iPXE + kexec
     CAPI->>Rufio: Reconcile Machine (set netboot + reset)
     Rufio->>UKI: REST/Redfish: SetBootOverride(Pxe, Once) + Reset
-    Note right of Rufio: If node is off/wedged, fallback to Comet X / PoE / WoL
+    Note right of Rufio: If node is off/wedged, fallback to OOB power (ATX/PoE/PDU/WoL)
     UKI->>Smee: GET /<mac>/auto.ipxe (HTTP/HTTPS)
     Smee-->>UKI: #!ipxe script (kernel, initrd, bootstrap, cmdline)
     UKI->>UKI: Optional LVM template apply / resize
@@ -133,8 +135,8 @@ sequenceDiagram
 
 ## EFI-Only, GRUB-less Storage & Boot Layout
 
-Following the lean UEFI boot pattern proven in `claras-laptop` (`ADR-0009`),
-`systemd-boot` reads only the FAT32 ESP and never touches LVM or ext4:
+Following a lean UEFI-only boot pattern, `systemd-boot` reads only the FAT32
+ESP and never touches LVM or ext4:
 
 ```mermaid
 flowchart LR
@@ -182,7 +184,7 @@ Key invariants enforced across all templates:
 | iPXE Fronting & `kexec` | `soft-bmc-core` (`ipxe`, `kexec`) | Smee-compatible iPXE subset evaluator, `memfd_create` + `kexec_file_load`, `no5lvl` guard | `soft-bmc-arch-kexec` (done — [report](../development/2026-12-06-qemu-kexec-spike.md)) |
 | Crash-Kernel Loop | `soft-bmc-crashloader` + `soft-bmc-agent` | PE/UKI & `EFI_ZBOOT` extraction, PID 1 `rdinit` pre-init `KEXEC_FILE_ON_CRASH`, crash diagnostics | `soft-bmc-arch-crashkernel` (done — [report](../development/2026-12-07-crashkernel-spike.md)) |
 | Storage & LVM Engine | `soft-bmc-core` (`storage`) | Generic LVM template parser, ESP protection, PV/VG/LV creation, resize, OS positioning, Talos hybrid GPT+LVM | `soft-bmc-arch-lvm` (done — [report](../development/2026-12-07-lvm-storage-spike.md)) |
-| Multi-Arch UEFI | Build pipeline + kernel config | `x86_64` UEFI, `arm64` DGX Spark (GB10), RPi 5 UEFI (`rpi5-uefi` / U-Boot UEFI) | `soft-bmc-arch-arm64` |
+| Multi-Arch UEFI | Build pipeline + kernel config | Generic `amd64` & `arm64` UEFI support, plus RPi 5 (`rpi5-uefi` / U-Boot UEFI) as initial `arm64` SBC test target | `soft-bmc-arch-arm64` |
 | CAPI / Tinkerbell Bridge | Redfish shim or Rufio `rpc` adapter | Translates Rufio BMC operations to `soft-bmc` REST API + out-of-band power fallback | `soft-bmc-arch-capi` |
 
 ## References

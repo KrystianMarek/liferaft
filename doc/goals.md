@@ -6,14 +6,17 @@ change in [log.md](log.md).
 
 ## North Star (Long Horizon)
 
-- **Uniform Rust software-BMC UKI on EFI-only, GRUB-less consumer hardware:**
-  Every bare-metal homelab node (`x86_64` UEFI, `arm64` UEFI, and Raspberry Pi
-  5 via UEFI) boots directly into the `soft-bmc` UKI with dev-only SSH and a
-  production REST API + dedicated CLI client, fronts iPXE to `kexec` into any compatible
-  Linux, manages LVM drive partitioning/positioning/resizing via a generic
-  template, and returns to `soft-bmc` automatically on main-OS kernel panics.
+- **Uniform Rust software-BMC UKI on EFI-only, GRUB-less bare-metal hardware:**
+  Any supported `amd64` (`x86_64`) or `arm64` (`aarch64`) UEFI node
+  (with Raspberry Pi 5 actively optimized as an initial `arm64` test platform)
+  boots directly into the `soft-bmc` UKI (SSH in dev mode by default;
+  authenticated REST API + dedicated CLI client in production by default),
+  fronts iPXE to `kexec` into any compatible Linux, manages LVM drive
+  partitioning/positioning/resizing via a generic template, and returns to
+  `soft-bmc` automatically on main-OS kernel panics.
 - **Self-managing bare-metal Kubernetes:** Full Cluster API (CAPI) +
-  Tinkerbell (`CAPT`) + Talos Linux lifecycle where CAPI resources reside on
+  Tinkerbell (`CAPT`) lifecycle with first-class support for declarative
+  Kubernetes node OSes such as **Talos Linux**, where CAPI resources reside on
   the managed cluster itself, eliminating manual BIOS/USB/iKVM provisioning.
 
 ## Current Cycle (Phase 0 — Architecture Spikes & Core ADRs)
@@ -30,17 +33,18 @@ Epic: `soft-bmc-arch`
   Talos and generic Linux, returning to `soft-bmc` on panic
   (`soft-bmc-arch-crashkernel` — results:
   [2026-12-07-crashkernel-spike.md](development/2026-12-07-crashkernel-spike.md)).
-- [ ] Design and spike the generic LVM partitioning template, ESP preservation,
+- [x] Design and spike the generic LVM partitioning template, ESP preservation,
   main-OS positioning, partition/LV resizing, and Talos GPT-vs-LVM
-  compatibility (`soft-bmc-arch-lvm`).
+  compatibility (`soft-bmc-arch-lvm` — results:
+  [2026-12-07-lvm-storage-spike.md](development/2026-12-07-lvm-storage-spike.md)).
 - [x] Design the Rust UKI control plane, workspace/build profiles (dev SSH vs
   no-SSH production REST API + dedicated CLI client), authentication/TLS model,
   and initramfs size budget (`soft-bmc-arch-control` — see
   [control-plane.md](architecture/control-plane.md) and
   [system-overview.md](architecture/system-overview.md)).
-- [ ] Assess arm64 UEFI (DGX Spark) and Raspberry Pi 5 EFI-only (`rpi5-uefi`
-  EDK2 vs U-Boot UEFI) + `kexec`/crash-kernel feasibility
-  (`soft-bmc-arch-arm64`).
+- [ ] Assess `arm64` UEFI platforms — including Raspberry Pi 5 as our initial
+  `arm64` SBC test target (`rpi5-uefi` EDK2 vs U-Boot UEFI) — for EFI-only
+  UKI + `kexec`/crash-kernel feasibility (`soft-bmc-arch-arm64`).
 - [ ] Design the CAPI + Tinkerbell (`CAPT`) + Talos (`CABPT`/`CACPPT`)
   self-management architecture, Rufio BMC bridge (Redfish shim vs native Rufio
   `rpc` webhook), and cold-start recovery story (`soft-bmc-arch-capi`).
