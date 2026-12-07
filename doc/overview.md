@@ -7,8 +7,8 @@ spikes land and decisions are promoted to ADRs.
 
 **soft-bmc** is a **Rust**-implemented, Unified Kernel Image (UKI) based
 software BMC subsystem targeting **consumer-grade `amd64` (`x86_64`) and
-`arm64` (`aarch64`) bare-metal hardware shipped without a BMC** — including
-devices that lack native iPXE capability in BIOS/UEFI. It delivers a modern
+`arm64` (`aarch64`) UEFI hardware shipped without a BMC** — including
+devices whose UEFI firmware lacks native iPXE capability. It delivers a modern
 **EFI + iPXE only** (GRUB-less) boot and recovery layer:
 
 - **EFI-only, GRUB-less initial boot target:** Every node boots directly via

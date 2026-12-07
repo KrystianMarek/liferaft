@@ -7,8 +7,8 @@
 ## Core Brief
 
 - Build a specialized Unified Kernel Image (UKI) acting as a software BMC
-  subsystem for consumer-grade bare-metal hardware that ships without an
-  IPMI/Redfish BMC and may not even have iPXE capability in its BIOS/UEFI.
+  subsystem for consumer-grade UEFI hardware that ships without an
+  IPMI/Redfish BMC and may lack native iPXE capability in its UEFI firmware.
 - Provide uniform remote access across heterogeneous `amd64` and `arm64`
   hardware so operators never have to fight per-vendor firmware menus or manual
   iKVM navigation to trigger network provisioning.

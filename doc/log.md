@@ -16,7 +16,7 @@ Timeline: `grep "^## \[" doc/log.md | head`.
 ## [2026-12-07] lint | Anonymized and generalized documentation for public GitHub publication
 
 - Anonymized all documentation and source briefs (removing private hostnames, local paths, and internal server URLs) across `README.md`, `AGENTS.md`, `doc/sources/`, and all wiki pages.
-- Sharpened positioning around consumer-grade `amd64` and `arm64` bare-metal hardware shipped without a BMC (and potentially without BIOS/UEFI iPXE support), delivering a modern EFI + iPXE only boot solution, with Raspberry Pi 5 as an initial `arm64` test target, Talos Linux as a first-class example Kubernetes node OS, and default SSH (dev) / REST API + CLI (prod) access modes.
+- Sharpened positioning around consumer-grade `amd64` and `arm64` bare-metal hardware shipped without a BMC (and potentially without native UEFI iPXE support), delivering a modern EFI + iPXE only boot solution, with Raspberry Pi 5 as an initial `arm64` test target, Talos Linux as a first-class example Kubernetes node OS, and default SSH (dev) / REST API + CLI (prod) access modes.
 
 ## [2026-12-07] progress | Completed generic LVM storage, OS positioning & Talos hybrid spike (`soft-bmc-arch-lvm`)
 
