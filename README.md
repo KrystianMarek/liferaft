@@ -1,16 +1,17 @@
 # soft-bmc
 
 A **Rust**-implemented, Unified Kernel Image (UKI) based software BMC subsystem
-for bare-metal **`amd64` (`x86_64`)** and **`arm64` (`aarch64`)** UEFI nodes
-(currently optimized and tested on standard UEFI servers/workstations as well
-as Raspberry Pi 5 as an initial `arm64` reference platform). `soft-bmc` acts as
-the uniform, **EFI-only, GRUB-less** initial boot target, handles **LVM drive
-partitioning, OS positioning, and resizing** via a generic template, fronts
-iPXE / network provisioning to `kexec` into **any compatible Linux** served by
-an iPXE server (with **Talos Linux** targeted as a first-class example
-Kubernetes node OS), and registers itself as the Linux **crash kernel**
-(`kexec -p`) so that a main-OS kernel panic returns control directly to
-`soft-bmc`.
+targeting **consumer-grade bare-metal hardware shipped without a BMC** —
+including machines that **lack native iPXE support in BIOS/UEFI**. Supporting
+both **`amd64` (`x86_64`)** and **`arm64` (`aarch64`)** architectures (with
+Raspberry Pi 5 currently optimized as an initial `arm64` test platform),
+`soft-bmc` delivers a modern **EFI + iPXE only** (GRUB-less) boot solution:
+it acts as the uniform initial boot target, handles **LVM drive partitioning,
+OS positioning, and resizing** via a generic template, fronts iPXE to `kexec`
+into **any compatible Linux** served by an iPXE server (with **Talos Linux**
+targeted as a first-class example Kubernetes node OS), and registers itself as
+the Linux **crash kernel** (`kexec -p`) so that a main-OS kernel panic returns
+control directly to `soft-bmc`.
 
 We use **SSH** in dev mode by default and an authenticated **REST API** (with a
 dedicated CLI client) in production by default, following the Talos pattern.

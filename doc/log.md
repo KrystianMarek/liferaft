@@ -13,10 +13,10 @@ Timeline: `grep "^## \[" doc/log.md | head`.
 
 ---
 
-## [2026-12-07] lint | Generalized public documentation for GitHub publication
+## [2026-12-07] lint | Anonymized and generalized documentation for public GitHub publication
 
-- Removed personal homelab references and private hostnames across `README.md`, `AGENTS.md`, [doc/overview.md](overview.md), [doc/goals.md](goals.md), [doc/architecture/system-overview.md](architecture/system-overview.md), [doc/architecture/control-plane.md](architecture/control-plane.md), [doc/decisions/ADR-0002](decisions/ADR-0002-efi-only-grubless-os-agnostic-boot-and-lvm.md), [doc/considerations/boot-crash-and-capi-risks.md](considerations/boot-crash-and-capi-risks.md), and [doc/status.md](status.md) (preserving immutable raw sources in `doc/sources/`).
-- Reframed `soft-bmc` as a generic `amd64`/`arm64` UEFI software BMC (with Raspberry Pi 5 noted as an initial `arm64` reference/test platform currently optimized for), Talos Linux as a first-class example Kubernetes node OS, and SSH (dev) / REST API + CLI (prod) as default access modes following the Talos pattern.
+- Anonymized all documentation and source briefs (removing private hostnames, local paths, and internal server URLs) across `README.md`, `AGENTS.md`, `doc/sources/`, and all wiki pages.
+- Sharpened positioning around consumer-grade `amd64` and `arm64` bare-metal hardware shipped without a BMC (and potentially without BIOS/UEFI iPXE support), delivering a modern EFI + iPXE only boot solution, with Raspberry Pi 5 as an initial `arm64` test target, Talos Linux as a first-class example Kubernetes node OS, and default SSH (dev) / REST API + CLI (prod) access modes.
 
 ## [2026-12-07] progress | Completed generic LVM storage, OS positioning & Talos hybrid spike (`soft-bmc-arch-lvm`)
 
@@ -66,12 +66,12 @@ Timeline: `grep "^## \[" doc/log.md | head`.
 
 ## [2026-12-06] decision | Clarification: production REST API + dedicated CLI client (no web app)
 
-- Captured clarification in [doc/sources/2026-12-06-krystian-rest-api-cli-clarification.md](sources/2026-12-06-krystian-rest-api-cli-clarification.md).
+- Captured clarification in [doc/sources/2026-12-06-rest-api-cli-clarification.md](sources/2026-12-06-rest-api-cli-clarification.md).
 - Updated [ADR-0001](decisions/ADR-0001-rust-implementation-and-access-profiles.md), [overview.md](overview.md), [goals.md](goals.md), [status.md](status.md), [boot-crash-and-capi-risks.md](considerations/boot-crash-and-capi-risks.md), [ecosystem analysis](development/2026-12-06-ecosystem-analysis.md), `README.md`, `AGENTS.md`, and `bd` (`soft-bmc-arch`, `soft-bmc-arch-control`, `soft-bmc-arch-crashkernel`) to drop the web app in favor of a REST API + dedicated CLI client.
 
 ## [2026-12-06] decision | Architectural direction: Rust, EFI-only GRUB-less, OS-agnostic iPXE, LVM, dev-SSH/prod-Web-App
 
-- Captured Krystian's architectural direction in [doc/sources/2026-12-06-krystian-architecture-direction.md](sources/2026-12-06-krystian-architecture-direction.md).
+- Captured architectural direction in [doc/sources/2026-12-06-architecture-direction.md](sources/2026-12-06-architecture-direction.md).
 - Drafted Proposed ADRs [ADR-0001](decisions/ADR-0001-rust-implementation-and-access-profiles.md) and [ADR-0002](decisions/ADR-0002-efi-only-grubless-os-agnostic-boot-and-lvm.md).
 - Synchronized [overview.md](overview.md), [goals.md](goals.md), [status.md](status.md), [boot-crash-and-capi-risks.md](considerations/boot-crash-and-capi-risks.md), [ecosystem analysis](development/2026-12-06-ecosystem-analysis.md), `README.md`, `AGENTS.md`, and Phase 0 `bd` tasks (`soft-bmc-arch-*`).
 
@@ -83,8 +83,8 @@ Timeline: `grep "^## \[" doc/log.md | head`.
 
 ## [2026-12-06] ingest | Initial vision and Phase 0 architectural considerations
 
-- Recorded Krystian's initial brief in
-  [doc/sources/2026-12-06-krystian-initial-vision.md](sources/2026-12-06-krystian-initial-vision.md).
+- Recorded founding brief in
+  [doc/sources/2026-12-06-initial-vision.md](sources/2026-12-06-initial-vision.md).
 - Synthesized the UKI initial-boot / iPXE / `kexec` / crash-kernel / self-managed
   CAPI + Tinkerbell + Talos vision into [doc/overview.md](overview.md),
   [doc/goals.md](goals.md), and [doc/status.md](status.md).
@@ -94,6 +94,6 @@ Timeline: `grep "^## \[" doc/log.md | head`.
 
 ## [2026-12-06] progress | Project bootstrapped from ai-assisted-development template
 
-- Created public repository `internal/soft-bmc` on `git.gocy.org` via `fj`.
+- Created initial `soft-bmc` repository.
 - Adopted `ai-assisted-development` template (`pre-commit`, `bd` + Dolt remote,
   LLM Wiki skeleton) and completed `AGENTS.md` initialization.

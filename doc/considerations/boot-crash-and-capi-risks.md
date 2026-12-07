@@ -220,8 +220,8 @@ Original pre-spike notes retained for context:
 
 ## Related
 
-- [Initial Vision Source](../sources/2026-12-06-krystian-initial-vision.md)
-- [Architectural Direction Source](../sources/2026-12-06-krystian-architecture-direction.md)
+- [Initial Vision Source](../sources/2026-12-06-initial-vision.md)
+- [Architectural Direction Source](../sources/2026-12-06-architecture-direction.md)
 - [ADR-0001](../decisions/ADR-0001-rust-implementation-and-access-profiles.md) · [ADR-0002](../decisions/ADR-0002-efi-only-grubless-os-agnostic-boot-and-lvm.md)
 - [Ecosystem Analysis](../development/2026-12-06-ecosystem-analysis.md)
 - [Overview](../overview.md) · [Goals](../goals.md) · [Status](../status.md)

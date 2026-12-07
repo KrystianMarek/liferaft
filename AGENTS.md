@@ -293,8 +293,8 @@ This project **embraces git worktrees** to enable parallel agent work on indepen
 ## Development Conventions
 
 - **Commits:** Conventional Commits (`feat:`, `fix:`, `docs:`, `chore:`, `spike:`), optional scope.
-- **Git remote:** `origin` is `ssh://git@git.gocy.org/internal/soft-bmc.git` (Forgejo `internal` org, public). Main-first workflow; use `bd worktree create` for parallel agent sessions on independent tickets.
-- **Issue tracker (`bd`):** Prefix `soft-bmc-` (e.g., `soft-bmc-arch-kexec`). Dolt remote `origin` points to `git+ssh://git@git.gocy.org/internal/soft-bmc.git` (`refs/dolt/data`). Run `bd dolt push` after every write.
+- **Git workflow:** Main-first workflow; use `bd worktree create` for parallel agent sessions on independent tickets.
+- **Issue tracker (`bd`):** Prefix `soft-bmc-` (e.g., `soft-bmc-arch-kexec`). Run `bd dolt push` after every write when a Dolt remote is configured.
 - **Quality gates:** Pre-commit hooks (`.pre-commit-config.yaml`) enforce whitespace, EOF, merge conflicts, YAML, `markdownlint`, and `shellcheck`. Add language-specific linters once the implementation stack is decided in Phase 0.
 - **Shell scripts:** `#!/usr/bin/env bash`, `set -euo pipefail`, non-interactive flags.
 - **Documentation & plans:** All docs live under `doc/` and follow the LLM Wiki rules above. Save implementation plans to `doc/plans/YYYY-MM-DD-<feature>.md` and get user approval before writing implementation code.

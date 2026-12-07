@@ -95,8 +95,8 @@ four tight engineering constraints:
 
 ## References
 
-- [Krystian's Architectural Direction](../sources/2026-12-06-krystian-architecture-direction.md)
-- [Clarification: REST API + Dedicated CLI Client](../sources/2026-12-06-krystian-rest-api-cli-clarification.md)
+- [Architectural Direction](../sources/2026-12-06-architecture-direction.md)
+- [Clarification: REST API + Dedicated CLI Client](../sources/2026-12-06-rest-api-cli-clarification.md)
 - [Control Plane Architecture](../architecture/control-plane.md)
 - [System Architecture Overview](../architecture/system-overview.md)
 - [Ecosystem Analysis](../development/2026-12-06-ecosystem-analysis.md)

@@ -90,7 +90,7 @@ orchestration open. As the design matured, three clarifying requirements emerged
 
 ## References
 
-- [Krystian's Architectural Direction](../sources/2026-12-06-krystian-architecture-direction.md)
+- [Architectural Direction](../sources/2026-12-06-architecture-direction.md)
 - [Ecosystem Analysis](../development/2026-12-06-ecosystem-analysis.md)
 - [Considerations: Boot, Crash Kernel, and CAPI Risks](../considerations/boot-crash-and-capi-risks.md)
 - `bd` tasks: `soft-bmc-arch-kexec`, `soft-bmc-arch-lvm`, `soft-bmc-arch-arm64`

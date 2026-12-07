@@ -20,9 +20,9 @@ Status: ✅ live · 🚧 stub / planned
 
 | Page | Summary | Status |
 |---|---|---|
-| [sources/2026-12-06-krystian-initial-vision.md](sources/2026-12-06-krystian-initial-vision.md) | Immutable raw brief: UKI initial boot + iPXE + kexec + crash kernel + RPi + self-managed CAPI/Tinkerbell/Talos | ✅ |
-| [sources/2026-12-06-krystian-architecture-direction.md](sources/2026-12-06-krystian-architecture-direction.md) | Immutable raw brief: OS-agnostic Linux iPXE fronting, EFI-only GRUB-less, generic LVM template, dev/prod profiles, Rust | ✅ |
-| [sources/2026-12-06-krystian-rest-api-cli-clarification.md](sources/2026-12-06-krystian-rest-api-cli-clarification.md) | Immutable raw clarification: no web app — production REST API + dedicated CLI client only | ✅ |
+| [sources/2026-12-06-initial-vision.md](sources/2026-12-06-initial-vision.md) | Founding brief: UKI initial boot + iPXE + kexec + crash kernel + amd64/arm64 + self-managed CAPI/Tinkerbell/Talos | ✅ |
+| [sources/2026-12-06-architecture-direction.md](sources/2026-12-06-architecture-direction.md) | Architectural direction: OS-agnostic Linux iPXE fronting, EFI-only GRUB-less, generic LVM template, dev/prod profiles, Rust | ✅ |
+| [sources/2026-12-06-rest-api-cli-clarification.md](sources/2026-12-06-rest-api-cli-clarification.md) | Clarification: no web app — production REST API + dedicated CLI client only | ✅ |
 | [decisions/ADR-0001-rust-implementation-and-access-profiles.md](decisions/ADR-0001-rust-implementation-and-access-profiles.md) | Proposed ADR: Rust implementation and dev-SSH vs prod no-SSH REST API + CLI client access profiles | ✅ |
 | [decisions/ADR-0002-efi-only-grubless-os-agnostic-boot-and-lvm.md](decisions/ADR-0002-efi-only-grubless-os-agnostic-boot-and-lvm.md) | Proposed ADR: EFI-only GRUB-less boot paths, OS-agnostic Linux iPXE fronting, and generic LVM storage template | ✅ |
 | [architecture/system-overview.md](architecture/system-overview.md) | End-to-end `soft-bmc` system architecture with Mermaid topology, state machine, sequence, and disk layout diagrams | ✅ |

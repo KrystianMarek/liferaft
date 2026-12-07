@@ -30,7 +30,7 @@ code yet. Its architectural direction defines six pillars:
    control to `soft-bmc` on a main-OS kernel panic.
 6. **Self-managing bare-metal Kubernetes** using CAPI + Tinkerbell (`CAPT`) +
    Talos Linux (`CABPT`/`CACPPT`), with Rufio BMC control bridged to `soft-bmc`
-   and out-of-band power hardware (GL.iNet Comet X / UniFi PoE / WoL).
+   and external out-of-band power hardware (ATX relay / managed PoE / smart PDU / WoL).
 
 No single existing project implements all six pillars together, and most
 reference implementations in this space are written in Go. Their wire protocols,
@@ -187,6 +187,6 @@ Phase 0 EFI-only QEMU/OVMF spikes (`soft-bmc-arch-kexec` and
 - [Overview](../overview.md)
 - [ADR-0001](../decisions/ADR-0001-rust-implementation-and-access-profiles.md) · [ADR-0002](../decisions/ADR-0002-efi-only-grubless-os-agnostic-boot-and-lvm.md)
 - [Considerations: Boot, Crash Kernel, and CAPI Risks](../considerations/boot-crash-and-capi-risks.md)
-- [Initial Vision Source](../sources/2026-12-06-krystian-initial-vision.md)
-- [Architectural Direction Source](../sources/2026-12-06-krystian-architecture-direction.md)
+- [Initial Vision Source](../sources/2026-12-06-initial-vision.md)
+- [Architectural Direction Source](../sources/2026-12-06-architecture-direction.md)
 - [Goals](../goals.md) · [Status](../status.md) · [Index](../index.md) · [Log](../log.md)

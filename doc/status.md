@@ -48,12 +48,12 @@ _Last updated: 2026-12-07_
   workspace, dev SSH vs prod REST API + `soft-bmc-ctl`, zero-dependency mTLS,
   UKI build pipeline, and crash-kernel RAM budget.
 
-- Bootstrapped `internal/soft-bmc` on `git.gocy.org` and initialized local repo
-  from `ai-assisted-development` (pre-commit hooks, `bd` + Dolt sync, LLM Wiki).
-- Ingested Krystian's initial vision into
-  [doc/sources/2026-12-06-krystian-initial-vision.md](sources/2026-12-06-krystian-initial-vision.md)
-  and architectural direction into
-  [doc/sources/2026-12-06-krystian-architecture-direction.md](sources/2026-12-06-krystian-architecture-direction.md).
+- Bootstrapped the `soft-bmc` repository (pre-commit hooks, `bd` issue
+  tracking, LLM Wiki).
+- Captured the founding vision in
+  [doc/sources/2026-12-06-initial-vision.md](sources/2026-12-06-initial-vision.md)
+  and architectural direction in
+  [doc/sources/2026-12-06-architecture-direction.md](sources/2026-12-06-architecture-direction.md).
 - Cloned and `codegraph`-indexed 10 similar open-source projects in gitignored
   `external/` and published code-verified findings in
   [doc/development/2026-12-06-ecosystem-analysis.md](development/2026-12-06-ecosystem-analysis.md).

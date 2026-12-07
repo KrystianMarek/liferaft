@@ -6,10 +6,10 @@ spikes land and decisions are promoted to ADRs.
 ## What This Is
 
 **soft-bmc** is a **Rust**-implemented, Unified Kernel Image (UKI) based
-software BMC subsystem for bare-metal **`amd64` (`x86_64`)** and **`arm64`
-(`aarch64`)** UEFI hardware that lacks uniform IPMI/Redfish BMCs. It generalizes
-the self-contained UKI pre-OS management pattern for heterogeneous bare-metal
-fleets:
+software BMC subsystem targeting **consumer-grade `amd64` (`x86_64`) and
+`arm64` (`aarch64`) bare-metal hardware shipped without a BMC** — including
+devices that lack native iPXE capability in BIOS/UEFI. It delivers a modern
+**EFI + iPXE only** (GRUB-less) boot and recovery layer:
 
 - **EFI-only, GRUB-less initial boot target:** Every node boots directly via
   UEFI into the `soft-bmc` UKI (no legacy BIOS, no GRUB), providing a uniform,

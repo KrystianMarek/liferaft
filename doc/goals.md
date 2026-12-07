@@ -54,9 +54,8 @@ Epic: `soft-bmc-arch`
 
 ## Achieved
 
-- **2026-12-06:** Created `internal/soft-bmc` on `git.gocy.org`, initialized
-  the repository from `ai-assisted-development` (`pre-commit`, `bd`/Dolt, LLM
-  Wiki), and ingested the initial vision.
+- **2026-12-06:** Bootstrapped the `soft-bmc` repository (`pre-commit`,
+  `bd`/Dolt, LLM Wiki) and captured the founding vision.
 - **2026-12-06:** Cloned and `codegraph`-indexed 10 related open-source
   projects in `external/`, published
   [Ecosystem Analysis](development/2026-12-06-ecosystem-analysis.md), and
@@ -66,6 +65,6 @@ Epic: `soft-bmc-arch`
 
 - [Overview](overview.md) · [Status](status.md)
 - [Considerations: Boot, Crash Kernel, and CAPI Risks](considerations/boot-crash-and-capi-risks.md)
-- [Initial Vision Source](sources/2026-12-06-krystian-initial-vision.md)
-- [Architectural Direction Source](sources/2026-12-06-krystian-architecture-direction.md)
+- [Initial Vision Source](sources/2026-12-06-initial-vision.md)
+- [Architectural Direction Source](sources/2026-12-06-architecture-direction.md)
 - [Decisions](decisions/README.md) · [Vision](vision/README.md) · [Plans](plans/README.md)
