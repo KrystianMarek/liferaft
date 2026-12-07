@@ -9,9 +9,8 @@ compatible Linux** served by the iPXE server (**Talos Linux** by default for
 our cluster), and registers itself as the Linux **crash kernel** (`kexec -p`)
 so that a main-OS kernel panic returns control directly to `soft-bmc`.
 
-Following Talos Linux's security model, **dev builds** include SSH access while
-**production builds** omit SSH and any web UI in favor of an authenticated
-**REST API** operated via a **dedicated CLI client**.
+We use **SSH** in dev mode by default and an authenticated **REST API** (with a
+dedicated CLI client) in production by default, following the Talos pattern.
 
 The long-term goal is a **self-managing bare-metal Kubernetes cluster** driven
 by **Cluster API (CAPI)** with the **Tinkerbell** infrastructure provider
