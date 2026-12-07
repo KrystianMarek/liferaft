@@ -14,6 +14,7 @@ This directory contains implementation plans, feature roadmaps, and design docum
 | Plan | Description | Status | Date |
 |------|-------------|--------|------|
 | [2026-12-06-qemu-kexec-spike.md](2026-12-06-qemu-kexec-spike.md) | QEMU UEFI virtual target (first test target) & EFI-only iPXE/`kexec` spike (`soft-bmc-arch-kexec`) | Complete | 2026-12-06 |
+| [2026-12-07-crashkernel-spike.md](2026-12-07-crashkernel-spike.md) | UKI as Linux crash kernel (`crashkernel=` + `kexec_file_load`) spike on generic Linux & Talos (`soft-bmc-arch-crashkernel`) | Planning | 2026-12-07 |
 
 Status vocabulary: `Planning` → `Approved` → `Active` → `Complete` / `Superseded` / `Parked` / `Disabled`.
 

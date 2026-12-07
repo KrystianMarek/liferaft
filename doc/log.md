@@ -13,6 +13,11 @@ Timeline: `grep "^## \[" doc/log.md | head`.
 
 ---
 
+## [2026-12-07] progress | Drafted crash-kernel recovery spike plan (`soft-bmc-arch-crashkernel`)
+
+- Verified Talos v1.9.5 (`arm64` + `amd64`) and Debian `amd64` kernel configs directly (`CONFIG_CRASH_RESERVE=y`, `CONFIG_CRASH_DUMP=y`, `CONFIG_PROC_VMCORE=y`, `CONFIG_KEXEC_FILE=y`; legacy `CONFIG_KEXEC` disabled on Talos).
+- Claimed `soft-bmc-arch-crashkernel` and saved implementation plan to [doc/plans/2026-12-07-crashkernel-spike.md](plans/2026-12-07-crashkernel-spike.md) awaiting user approval.
+
 ## [2026-12-06] progress | Completed QEMU UEFI virtual target & EFI-only iPXE/`kexec` spike (`soft-bmc-arch-kexec`)
 
 - Implemented initial Rust workspace (`crates/soft-bmc-core`, `crates/soft-bmc-agent`), containerized `ukify` + GPT ESP builder, and reusable QEMU UEFI virtual target harness (`scripts/qemu-run.sh`, `tools/qemu/mock-smee.py`, `scripts/test-qemu-kexec.sh`, `Makefile`).

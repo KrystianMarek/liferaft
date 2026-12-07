@@ -9,6 +9,7 @@ _Last updated: 2026-12-06_
 ## In Progress
 
 - `soft-bmc-arch` (P1 epic) — Phase 0 architecture design & spikes active (2/6 child tasks complete).
+- `soft-bmc-arch-crashkernel` (P1, claimed) — Implementation plan saved to [doc/plans/2026-12-07-crashkernel-spike.md](plans/2026-12-07-crashkernel-spike.md); awaiting approval before writing implementation code.
 
 ## Done Recently
 
