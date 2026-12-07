@@ -9,6 +9,7 @@ _Last updated: 2026-12-07_
 ## In Progress
 
 - `soft-bmc-arch` (P1 epic) — Phase 0 architecture design & spikes active (3/6 child tasks complete).
+- `soft-bmc-arch-lvm` (P1, claimed) — Implementation plan saved to [doc/plans/2026-12-07-lvm-storage-spike.md](plans/2026-12-07-lvm-storage-spike.md); awaiting approval before writing implementation code.
 
 ## Done Recently
 

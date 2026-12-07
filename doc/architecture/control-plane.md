@@ -49,10 +49,10 @@ flowchart TB
 | Crate | Runs Where | Key Dependencies (Target) | Responsibility |
 |---|---|---|---|
 | `soft-bmc-proto` | Shared lib | `serde`, `serde_json`, `schemars` | Typed REST API payloads, error envelopes, boot status, crash report, and generic LVM template schema — compile-time parity between daemon and CLI |
-| `soft-bmc-core` | UKI + crashloader | `rustix` / `libc`, `goblin`, `zstd`, `gptman`, `rtnetlink`, `reqwest` (`rustls`) | `memfd_create` + `SYS_kexec_file_load` (normal & `ON_CRASH`), LA57 (`no5lvl`) check, PE/COFF UKI + arm64 `EFI_ZBOOT` extraction, Smee-compatible iPXE subset evaluator, network config, GPT/LVM orchestration |
+| `soft-bmc-core` | UKI + crashloader | `libc`, `flate2`, `ruzstd`, `thiserror` (zero-dep PE/COFF, `cpio`, GPT) | `memfd_create` + `SYS_kexec_file_load` (normal & `ON_CRASH`), LA57 (`no5lvl`) check, PE/COFF UKI + arm64 `EFI_ZBOOT` extraction, `newc` `cpio` overlay builder, GPT ESP discovery, Smee-compatible iPXE subset evaluator, LVM orchestration |
 | `soft-bmc-agent` | UKI initramfs | `tokio`, `axum`, `rustls`, `tokio-rustls`, `tracing` | Minimal init/supervisor inside UKI, DHCP + static fallback networking, HTTPS mTLS REST API, optional Redfish surface, crash-mode detector, serial status beacon |
 | `soft-bmc-ctl` | Operator workstation / CI | `clap`, `reqwest` (`rustls`), `serde_yaml` | Dedicated CLI client (`talosctl`-style node contexts, mTLS certs, human & `--json` output, streaming logs/dmesg, boot/iPXE/LVM/power control) |
-| `soft-bmc-crashloader` | Running target OS (Talos ext / systemd) | `soft-bmc-core` only | Reads `soft-bmc` UKI from ESP, extracts `.linux`/`.initrd`/`.cmdline`, optionally appends node recovery `cpio.gz` overlay, and arms `kexec_file_load(..., KEXEC_FILE_ON_CRASH)` |
+| `soft-bmc-crashloader` | Injected PID 1 `rdinit=/soft-bmc-preinit` (or standalone systemd unit) | `soft-bmc-core` + `libc` (`580-597 KiB` static `musl`) | Arms `SYS_kexec_file_load(..., KEXEC_FILE_ON_CRASH)` before target `/init` drops `CAP_SYS_BOOT` (Talos-safe, OS-agnostic), appends dynamic `/etc/soft-bmc/crash-context.json` `cpio` overlay, reclaims overlay RAM, and hands PID 1 to `/init` |
 
 ## Dev vs Production Build Profiles & UKI Assembly Pipeline
 
@@ -188,7 +188,7 @@ the initramfs directly affects the contiguous RAM reserved on the host:
 | NIC + NVMe firmware (`/lib/firmware` filtered) | ~8-18 MiB | ~15-30 MiB | Only fleet NIC/NVMe firmware (no GPU/Wi-Fi blobs) |
 | `dev` profile overlay (`dropbear` + `busybox`) | +1-2 MiB | +3-4 MiB | **0 MiB in `prod` profile** |
 | Kernel + userspace runtime heap & page tables | — | ~48-64 MiB | Bounded; `memfd` streaming freed before `kexec` |
-| **Estimated Total** | **~28-49 MiB** | **~110-165 MiB** | **Target reservation: `crashkernel=256M` (stretch: `192M`)** |
+| **Estimated Total** | **~28-49 MiB** | **~110-165 MiB** | **Empirically verified (dev UKI): `128M` on `x86_64`, `192M` floor / `256M` default on `aarch64`** ([spike report](../development/2026-12-07-crashkernel-spike.md)) |
 
 *Optimization valve:* If any low-RAM host (e.g., 4-8 GiB RPi 5) needs a smaller
 crash reservation, `soft-bmc-crashloader` can arm a crash-only kernel cmdline

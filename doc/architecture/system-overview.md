@@ -58,8 +58,8 @@ flowchart TB
         UEFI -. fallback .-> UKI_B
         UKI_A --> AGENT
         AGENT -- "partition / resize" --> LVM
-        AGENT -- "kexec_file_load" --> TARGET
-        TARGET -- "arm kexec -p" --> CRASH
+        AGENT -- "kexec_file_load + preinit overlay" --> TARGET
+        TARGET -- "PID 1 preinit arms KEXEC_FILE_ON_CRASH" --> CRASH
         TARGET -. "kernel panic" .-> CRASH
         CRASH -. "boot crash UKI" .-> AGENT
     end
@@ -119,9 +119,9 @@ sequenceDiagram
     Smee-->>UKI: #!ipxe script (kernel, initrd, bootstrap, cmdline)
     UKI->>UKI: Optional LVM template apply / resize
     UKI->>Smee: Stream kernel + initrd(s) into memfd
-    UKI->>OS: kexec_file_load + reboot(KEXEC)
-    OS->>OS: Boot complete; crashloader reads ESP UKI
-    OS->>OS: kexec_file_load(..., KEXEC_FILE_ON_CRASH)
+    UKI->>OS: kexec_file_load (+ /soft-bmc-preinit & ESP UKI overlay)
+    OS->>OS: PID 1 preinit arms KEXEC_FILE_ON_CRASH, frees overlay, execv(/init)
+    OS->>OS: Main OS boots (Talos machined drops CAP_SYS_BOOT, locking crash kernel)
 
     Note over UKI,CLI: Flow B — Main-OS Kernel Panic Recovery
     OS--xUKI: Kernel panic jumps into reserved crashkernel= RAM
@@ -178,9 +178,9 @@ Key invariants enforced across all templates:
 
 | Subsystem | Owner / Location | Primary Responsibility | Phase 0 Ticket |
 |---|---|---|---|
-| Control Plane & Profiles | [control-plane.md](control-plane.md) | Rust workspace, dev SSH vs prod REST API + `soft-bmc-ctl`, mTLS, UKI build, RAM budget | `soft-bmc-arch-control` |
-| iPXE Fronting & `kexec` | `soft-bmc-core` (`ipxe`, `kexec`) | Smee-compatible iPXE subset evaluator, `memfd_create` + `kexec_file_load`, `no5lvl` guard | `soft-bmc-arch-kexec` |
-| Crash-Kernel Loop | `soft-bmc-crashloader` + `soft-bmc-agent` | PE/UKI & `EFI_ZBOOT` extraction, `KEXEC_FILE_ON_CRASH`, crash diagnostics capture | `soft-bmc-arch-crashkernel` |
+| Control Plane & Profiles | [control-plane.md](control-plane.md) | Rust workspace, dev SSH vs prod REST API + `soft-bmc-ctl`, mTLS, UKI build, RAM budget | `soft-bmc-arch-control` (done) |
+| iPXE Fronting & `kexec` | `soft-bmc-core` (`ipxe`, `kexec`) | Smee-compatible iPXE subset evaluator, `memfd_create` + `kexec_file_load`, `no5lvl` guard | `soft-bmc-arch-kexec` (done — [report](../development/2026-12-06-qemu-kexec-spike.md)) |
+| Crash-Kernel Loop | `soft-bmc-crashloader` + `soft-bmc-agent` | PE/UKI & `EFI_ZBOOT` extraction, PID 1 `rdinit` pre-init `KEXEC_FILE_ON_CRASH`, crash diagnostics | `soft-bmc-arch-crashkernel` (done — [report](../development/2026-12-07-crashkernel-spike.md)) |
 | Storage & LVM Engine | `soft-bmc-core` (`storage`) | Generic LVM template parser, ESP protection, PV/VG/LV creation, resize, OS positioning | `soft-bmc-arch-lvm` |
 | Multi-Arch UEFI | Build pipeline + kernel config | `x86_64` UEFI, `arm64` DGX Spark (GB10), RPi 5 UEFI (`rpi5-uefi` / U-Boot UEFI) | `soft-bmc-arch-arm64` |
 | CAPI / Tinkerbell Bridge | Redfish shim or Rufio `rpc` adapter | Translates Rufio BMC operations to `soft-bmc` REST API + out-of-band power fallback | `soft-bmc-arch-capi` |

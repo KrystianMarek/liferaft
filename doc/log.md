@@ -13,6 +13,16 @@ Timeline: `grep "^## \[" doc/log.md | head`.
 
 ---
 
+## [2026-12-07] progress | Drafted generic LVM partitioning & OS positioning spike plan (`soft-bmc-arch-lvm`)
+
+- Verified `BLK_DEV_DM`, `DM_SNAPSHOT`, `EXT4`, and `XFS` kernel support across both `aarch64` (`6.12.18-talos`, built-in) and `x86_64` (`6.12.118-deb13-cloud`, modules) plus Debian Trixie `lvm2`/`e2fsprogs`/`xfsprogs`/`gdisk` footprint (~3-4 MiB compressed).
+- Claimed `soft-bmc-arch-lvm` and saved implementation plan to [doc/plans/2026-12-07-lvm-storage-spike.md](plans/2026-12-07-lvm-storage-spike.md) covering ESP preservation, declarative full-LVM and Talos hybrid GPT+LVM profiles, safe grow/shrink resizing, and QEMU UEFI E2E verification.
+
+## [2026-12-07] lint | Wiki sync audit after crash-kernel spike
+
+- Audited all 32 markdown docs under `doc/`, `README.md`, and `AGENTS.md`: 0 broken links, 0 orphan pages.
+- Synchronized [doc/architecture/system-overview.md](architecture/system-overview.md), [doc/architecture/control-plane.md](architecture/control-plane.md), [doc/considerations/boot-crash-and-capi-risks.md](considerations/boot-crash-and-capi-risks.md), and [README.md](../README.md) with empirical `kexec` and `rdinit=/soft-bmc-preinit` crash-kernel results.
+
 ## [2026-12-07] progress | Completed UKI crash-kernel recovery spike (`soft-bmc-arch-crashkernel`)
 
 - Implemented pure-Rust PE/COFF Type #2 UKI extractor (`uki.rs`), `newc` `cpio` overlay writer (`cpio.rs`), GPT ESP discovery (`esp.rs`), `KEXEC_FILE_ON_CRASH` (`kexec.rs`), `soft-bmc-crashloader` (`580-597 KiB` static `musl`), and crash-mode diagnostics (`GET /v1/diagnostics/crash`) in `soft-bmc-agent`.

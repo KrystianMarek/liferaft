@@ -23,7 +23,15 @@ spikes (`soft-bmc-arch`) before committing to Phase 1 implementation.
 
 ## Key Technical Unknowns & Options
 
-### 1. UKI as Crash Kernel (`crashkernel=` + `kexec -p`) under Talos and Generic Linux
+### 1. UKI as Crash Kernel (`crashkernel=` + `KEXEC_FILE_ON_CRASH`) — Resolved in Phase 0
+
+> **Status: Resolved** in `soft-bmc-arch-crashkernel` — see [Crash-Kernel Recovery Spike Report](../development/2026-12-07-crashkernel-spike.md).
+>
+> - **Talos `CAP_SYS_BOOT` drop solved OS-agnostically:** Talos `machined` drops `CAP_SYS_BOOT` for all `ExtensionService` containers (causing `EPERM` on `kexec_file_load`) and `amd64` Talos builds `virtio_blk` as a module. `soft-bmc-agent` now injects `rdinit=/soft-bmc-preinit` + embedded ESP UKI at `kexec` time so PID 1 arms `KEXEC_FILE_ON_CRASH` before `/init`, reclaims the overlay RAM, and lets Talos lock down `CAP_SYS_BOOT` afterwards.
+> - **Verified RAM floors:** Full dev UKI recovers cleanly inside `crashkernel=128M` on `x86_64` (generic & Talos v1.9.5) and `crashkernel=192M` floor / `256M` default on `aarch64` (using stock 77.1 MiB uncompressed Talos `arm64` kernel).
+> - **Remaining hardware validation:** Real PCIe/NVMe/GPU DMA reset (`reset_devices`) after panic on physical DGX Spark / mini-PC / RPi 5 hardware.
+
+Original pre-spike notes retained for context:
 
 - **Mechanism:** Linux `kdump` requires (a) reserving contiguous RAM at boot via
   `crashkernel=<size>` on the target OS kernel command line, and (b) userspace
@@ -56,7 +64,11 @@ spikes (`soft-bmc-arch`) before committing to Phase 1 implementation.
     NICs, GPUs) may be in dirty DMA states; `reset_devices` and driver reset
     behavior inside the crash kernel must be tested on real hardware.
 
-### 2. OS-Agnostic iPXE Fronting & `kexec` (EFI-Only, GRUB-less)
+### 2. OS-Agnostic iPXE Fronting & `kexec` (EFI-Only, GRUB-less) — Resolved in Phase 0
+
+> **Status: Resolved** in `soft-bmc-arch-kexec` — see [QEMU Virtual Target & `kexec` Spike Report](../development/2026-12-06-qemu-kexec-spike.md). Option B (direct pure-Rust Smee-compatible iPXE evaluator + `memfd_create` + `SYS_kexec_file_load`) passed E2E on both `aarch64` AAVMF (with `EFI_ZBOOT` normalization) and `x86_64` OVMF (with `no5lvl`) for both generic Linux and Talos Linux v1.9.5. Physical DGX Spark / RPi 5 / GPU passthrough validation remains in `soft-bmc-arch-arm64` and hardware bring-up.
+
+Original pre-spike notes retained for context:
 
 - **Option A — UKI fronts `ipxe.efi` via UEFI `BootNext`:** `soft-bmc` writes
   a one-shot UEFI `BootNext` entry pointing to a uniform `ipxe.efi` on the ESP
@@ -186,15 +198,14 @@ spikes (`soft-bmc-arch`) before committing to Phase 1 implementation.
 
 ## Open Questions
 
-- Which UKI build toolchain pairs best with cross-compiled static Rust binaries
-  across `x86_64` + `arm64` (Yocto `uki.bbclass` as in `claras-laptop`, vs
-  `ukify` + Nix/Buildroot/Alpine minimal initramfs)?
 - How should the generic LVM template express both full-LVM generic Linux
   layouts and Talos Linux's fixed GPT partitions (`STATE`/`EPHEMERAL`) cleanly?
-- Does Talos Linux allow loading an arbitrary crash kernel via a System
-  Extension calling `kexec_file_load` without weakening its security posture?
+  *(In progress in `soft-bmc-arch-lvm`.)*
 - Can `rpi5-uefi` (EDK2) or U-Boot UEFI reliably run EFI-only `soft-bmc` +
-  `kexec` + `crashkernel=` on Raspberry Pi 5 with NVMe?
+  `kexec` + `crashkernel=` on Raspberry Pi 5 with NVMe, and what kernel
+  drivers/firmware are needed for DGX Spark (GB10)? *(Queued in `soft-bmc-arch-arm64`.)*
+- Should the Tinkerbell Rufio bridge expose a portable Redfish shim or Rufio's
+  native HMAC-signed `rpc` webhook? *(Queued in `soft-bmc-arch-capi`.)*
 
 ## Related
 
