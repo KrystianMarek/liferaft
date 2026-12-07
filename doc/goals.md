@@ -43,8 +43,8 @@ Epic: `soft-bmc-arch`
   [control-plane.md](architecture/control-plane.md) and
   [system-overview.md](architecture/system-overview.md)).
 - [ ] Assess `arm64` UEFI platforms — including Raspberry Pi 5 as our initial
-  `arm64` SBC test target (`rpi5-uefi` EDK2 vs U-Boot UEFI) — for EFI-only
-  UKI + `kexec`/crash-kernel feasibility (`soft-bmc-arch-arm64`).
+  `arm64` SBC test target (active EDK2 `rpi5-uefi` forks vs U-Boot UEFI) — for
+  EFI-only UKI + `kexec`/crash-kernel feasibility (`soft-bmc-arch-arm64`).
 - [ ] Design the CAPI + Tinkerbell (`CAPT`) + Talos (`CABPT`/`CACPPT`)
   self-management architecture, Rufio BMC bridge (Redfish shim vs native Rufio
   `rpc` webhook), and cold-start recovery story (`soft-bmc-arch-capi`).

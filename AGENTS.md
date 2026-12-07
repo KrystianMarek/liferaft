@@ -24,8 +24,8 @@ panics switch back into the UKI. A primary reference use case is a
 Tinkerbell (`CAPT`) + Talos Linux where CAPI resources live on the cluster
 itself. See [doc/overview.md](doc/overview.md).
 
-**Primary language / runtime:** **Rust** (static `musl` UKI daemon/REST API + dedicated CLI client), Linux UKI build tooling (TBD in Phase 0: Yocto/BitBake vs `ukify`/initramfs), Bash, Kubernetes CAPI + Tinkerbell manifests.
-**Package manager:** `cargo` (Rust), `uv` (Python scripts if needed), `kas` (if Yocto is chosen).
+**Primary language / runtime:** **Rust** (static `musl` UKI daemon/REST API + dedicated CLI client), containerized Linux UKI build tooling (`ukify` + initramfs), Bash, Kubernetes CAPI + Tinkerbell manifests.
+**Package manager:** `cargo` (Rust), `uv` (Python scripts if needed).
 
 ## Documentation Structure
 

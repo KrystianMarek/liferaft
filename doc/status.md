@@ -70,7 +70,7 @@ _Last updated: 2026-12-07_
 
 ## Next Up
 
-1. `soft-bmc-arch-arm64` (P2) — Research generic `arm64` UEFI UKI + `kexec`/crashkernel feasibility, optimizing for Raspberry Pi 5 (`rpi5-uefi` vs U-Boot UEFI) as the initial `arm64` SBC test target.
+1. `soft-bmc-arch-arm64` (P2) — Research generic `arm64` UEFI UKI + `kexec`/crashkernel feasibility, optimizing for Raspberry Pi 5 (active EDK2 `rpi5-uefi` forks vs U-Boot UEFI) as the initial `arm64` SBC test target.
 2. `soft-bmc-arch-capi` (P2) — Design CAPI + Tinkerbell (`CAPT`) + Talos self-management and Rufio BMC bridge (Redfish shim vs native Rufio `rpc`).
 
 ## Related

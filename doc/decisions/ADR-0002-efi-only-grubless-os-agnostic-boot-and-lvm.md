@@ -57,25 +57,29 @@ orchestration open. As the design matured, three clarifying requirements emerged
 
 - **Non-UEFI `arm64` SBC impact (e.g., Raspberry Pi 5):** Enforcing EFI-only
   requires running UEFI firmware on boards like Raspberry Pi 5 (our current
-  initial `arm64` SBC test target, using `rpi5-uefi` EDK2 or U-Boot UEFI)
-  rather than vendor-specific boot configs; NVMe/PCIe/Device Tree and OS
-  compatibility are evaluated in `soft-bmc-arch-arm64`.
+  initial `arm64` SBC test target, using an active EDK2 `rpi5-uefi` fork such
+  as `farjanatech/rpi5-uefi` or U-Boot UEFI) rather than vendor-specific boot
+  configs; NVMe/PCIe/Device Tree, BCM2712 C1/D0 silicon, and OS compatibility
+  are evaluated in `soft-bmc-arch-arm64`.
 - **Initramfs storage tooling:** Including LVM/device-mapper support (`dm-mod`,
-  `lvm2` or native `dm-ioctl`/GPT/filesystem resize tools) increases UKI size
-  and must be budgeted carefully against `crashkernel=` RAM limits.
+  `lvm2`, `sgdisk`, and filesystem resize tools) increases UKI size and must
+  be budgeted carefully against `crashkernel=` RAM limits.
 
 ### Risks
 
-- **Talos Linux + LVM interaction:** Talos Linux natively expects fixed GPT
-  partitions (`EFI`, `BIOS`, `BOOT`, `META`, `STATE`, `EPHEMERAL`) and does not
-  mount its own system partitions from LVM out of the box. Phase 0
-  (`soft-bmc-arch-lvm`) must define how the generic LVM template handles both
-  LVM-native Linux OSes and Talos Linux (for example: reserving the ESP +
-  optional Talos raw/GPT region or exposing an LVM-backed secondary/data VG
-  while supporting full LVM root/var/data layouts for generic Linux).
-- **LA57 / 5-level paging:** `kexec`ing from `soft-bmc` into Talos on amd64
-  requires disabling `CONFIG_X86_5LEVEL` / passing `no5lvl` (discovered in
-  `boot-to-talos`).
+- **Talos Linux + LVM interaction:** Talos Linux keeps its own system
+  partitions (`EFI`, `BIOS`, `BOOT`, `META`, `STATE`, `EPHEMERAL`) on fixed
+  GPT partitions; Talos `v1.14+` adds declarative `LVMVolumeGroupConfig` and
+  `LVMLogicalVolumeConfig` for user/data volumes, but its reconciliation is
+  additive-only (shrinking errors out). The generic LVM template handles both
+  full-LVM layouts for generic Linux and hybrid GPT + LVM layouts for Talos
+  (preserving the ESP, bounding Talos GPT system partitions, and provisioning
+  or resizing LVM data VGs that Talos can consume via `UserVolumeConfig`).
+- **LA57 / 5-level paging:** `kexec`ing from an `amd64` host running 5-level
+  paging into a 4-level-paging target kernel (such as Talos `<= v1.11` on Linux
+  6.12 or custom 4-level kernels; Talos `v1.12+` on Linux 6.18 enables
+  `CONFIG_PGTABLE_LEVELS=5`) triple-faults, so `soft-bmc`'s `x86_64` UKI
+  passes `no5lvl`.
 
 ## Alternatives Considered
 
@@ -83,10 +87,10 @@ orchestration open. As the design matured, three clarifying requirements emerged
   generic Linux workloads, rescue systems, or other Kubernetes/bare-metal OSes.
 - **GRUB / BIOS fallback support:** Broader legacy hardware support, but adds
   fragile bootloader state that contradicts the uniform UKI design.
-- **Delegate all disk partitioning to Tinkerbell HookOS actions:** Works for
-  initial provisioning, but requires booting a heavy Docker-based HookOS image
-  and does not give `soft-bmc` self-contained ESP preservation or in-place
-  resize capabilities.
+- **Delegate all disk partitioning to Tinkerbell workflow OS actions (HookOS /
+  Captain):** Works for initial provisioning, but requires booting a separate
+  workflow image and does not give `soft-bmc` self-contained ESP preservation
+  or in-place resize capabilities.
 
 ## References
 

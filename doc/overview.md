@@ -73,9 +73,9 @@ support**. It delivers a modern
 | Target Class | Architecture | Firmware | Notes |
 |---|---|---|---|
 | **QEMU virtual target** *(first test target)* | `aarch64` & `x86_64` | EDK2 UEFI (AAVMF/OVMF) | Primary dev/CI test target in our automated verification pipeline |
-| **Generic `amd64` UEFI nodes** | `x86_64` | UEFI | Commodity servers, workstations, mini-PCs, and PCIe/GPU passthrough hosts (note LA57/`no5lvl` for Talos `kexec`) |
+| **Generic `amd64` UEFI nodes** | `x86_64` | UEFI | Commodity servers, workstations, mini-PCs, and PCIe/GPU passthrough hosts (`no5lvl` for 4-level target kernels such as Talos `<= v1.11`) |
 | **Generic `arm64` UEFI nodes** | `aarch64` | UEFI | Standard `arm64` UEFI servers, workstations, and edge appliances |
-| **Raspberry Pi 5** *(initial `arm64` SBC test target)* | `aarch64` | UEFI (`rpi5-uefi` / U-Boot UEFI) | Actively tested and optimized for as our current `arm64` SBC reference board; Phase 0 spike evaluates UEFI firmware options |
+| **Raspberry Pi 5** *(initial `arm64` SBC test target)* | `aarch64` | UEFI (active EDK2 `rpi5-uefi` forks / U-Boot UEFI) | Actively tested and optimized for as our current `arm64` SBC reference board; Phase 0 spike evaluates active UEFI firmware options |
 
 ## Current Boundaries
 

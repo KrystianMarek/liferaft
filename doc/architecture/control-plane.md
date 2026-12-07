@@ -59,7 +59,7 @@ flowchart TB
 ```mermaid
 flowchart LR
     subgraph BUILD["Containerized Multi-Arch Build (x86_64 & aarch64)"]
-        K["Linux Kernel\n(CONFIG_X86_5LEVEL=n,\nKEXEC_FILE, CRASH_DUMP,\nDM_MOD, EFIVAR_FS,\nGPU drivers blacklisted)"]
+        K["Linux Kernel\n(no5lvl, 48-bit VA arm64,\nKEXEC_FILE, CRASH_DUMP,\nDM_MOD, EFIVAR_FS,\nGPU drivers blacklisted)"]
         RUST["Cargo Static musl\n(soft-bmc-agent)"]
         BASE["Base Initramfs\n(lvm2, sgdisk, fs resize,\nNIC firmware, CA cert)"]
 
@@ -91,7 +91,7 @@ flowchart LR
 | `soft-bmc-ctl` CLI compatibility | Full | Full |
 | SSH server (`dropbear`) | Enabled (`authorized_keys` baked in) | **Omitted from initramfs** |
 | Interactive shell (`/bin/sh`, BusyBox) | Included | **Omitted from initramfs** |
-| Kernel lockdown / Secure Boot signing | Optional (QEMU/dev iteration) | Signed with cluster UEFI DB key |
+| Kernel lockdown / Secure Boot signing | Optional (QEMU/dev iteration) | Signed with cluster UEFI DB key (under lockdown, `kexec_file_load` targets must also be signed; TPM-sealed volumes require cold UEFI reboot instead of `kexec`) |
 | Serial console output | Verbose logs + shell on ttyS0/tty0 | Structured read-only status banner + kernel logs (no getty) |
 
 ### UKI Build Toolchain Choice

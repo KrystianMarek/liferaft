@@ -13,6 +13,11 @@ Timeline: `grep "^## \[" doc/log.md | head`.
 
 ---
 
+## [2026-12-07] lint | Audited technical claims against upstream primary sources
+
+- Verified technical claims across wiki docs against current upstream sources (`siderolabs/pkgs`, Talos `v1.12`–`v1.14`, `worproject/rpi5-uefi` / `farjanatech/rpi5-uefi`, U-Boot `v2026.07`, `tinkerbell/hook` / `tinkerbell/captain`, LKML, and `systemd.io`).
+- Updated existing statements in place across [AGENTS.md](../AGENTS.md), [doc/overview.md](overview.md), [doc/goals.md](goals.md), [doc/status.md](status.md), [ADR-0002](decisions/ADR-0002-efi-only-grubless-os-agnostic-boot-and-lvm.md), [control-plane.md](architecture/control-plane.md), [boot-crash-and-capi-risks.md](considerations/boot-crash-and-capi-risks.md), and [2026-12-06-ecosystem-analysis.md](development/2026-12-06-ecosystem-analysis.md) covering Talos `v1.12+` 5-level paging, Talos `v1.14+` additive LVM configs, archived `worproject/rpi5-uefi` and U-Boot NVMe DMA limits, `tinkerbell/captain` + `hook#334` root cause, and UEFI Secure Boot + `kexec` / TPM PCR behavior.
+
 ## [2026-12-07] lint | Anonymized and generalized documentation for public GitHub publication
 
 - Anonymized all documentation and source briefs (removing private hostnames, local paths, and internal server URLs) across `README.md`, `AGENTS.md`, `doc/sources/`, and all wiki pages.

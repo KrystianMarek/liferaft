@@ -13,8 +13,8 @@ and
 
 ## Current Project Assessment (`soft-bmc`)
 
-`soft-bmc` is currently at **Phase 0 (Design & Spikes)** with no implementation
-code yet. Its architectural direction defines six pillars:
+`soft-bmc` is in **Phase 0 (Design & Spikes)**. Its architectural direction
+defines six pillars:
 
 1. **EFI-only, GRUB-less initial boot target UKI** implemented in **Rust** for
    generic `amd64` and `arm64` UEFI bare-metal hardware (with Raspberry Pi 5 as
@@ -45,7 +45,7 @@ All repositories live under `external/` with local `.codegraph/` indexes:
 | `external/u-root` | `github.com/u-root/u-root` | 1,336 files / 20,075 nodes / 42,540 edges | Go LinuxBoot userland, `kexec_file_load`, arm64 PE/ZBOOT UKI extraction (`pkg/boot/pez`), `ipxe` parser |
 | `external/stboot` | `git.glasklar.is/system-transparency/core/stboot` | 48 files / 774 nodes / 1,874 edges | Production UKI initial-boot bootloader (`u-root`-based) doing network setup, HTTPS fetch, verification, and `kexec` |
 | `external/tinkerbell` | `github.com/tinkerbell/tinkerbell` | 485 files / 8,994 nodes / 25,757 edges | Unified Smee + Tink + Rufio + Tootles monorepo; exact iPXE templates and Rufio `bmclib` providers |
-| `external/tinkerbell-hook` | `github.com/tinkerbell/hook` | 11 files / 63 nodes / 79 edges | Tinkerbell HookOS in-memory installation OS (`hook-bootkit`, `hook-docker`, LinuxKit templates) |
+| `external/tinkerbell-hook` | `github.com/tinkerbell/hook` | 11 files / 63 nodes / 79 edges | Tinkerbell HookOS in-memory installation OS (`hook-bootkit`, `hook-docker`, LinuxKit templates; upstream is transitioning to `tinkerbell/captain`) |
 | `external/cluster-api-provider-tinkerbell` | `github.com/tinkerbell/cluster-api-provider-tinkerbell` | 76 files / 654 nodes / 1,762 edges | `CAPT` CAPI provider: `TinkerbellMachine` -> `Hardware` / `Template` / `Workflow` / BMC orchestration |
 | `external/boot-to-talos` | `github.com/cozystack/boot-to-talos` | 41 files / 740 nodes / 1,645 edges | Direct `kexec_file_load` into Talos Linux, PE UKI `.linux`/`.initrd`/`.cmdline` extractor, LA57/5-level paging check |
 | `external/bmc-shim` | `github.com/ArthurVardevanyan/bmc-shim` | 13 files / 122 nodes / 272 edges | Minimal Redfish BMC server (`Systems`, `Managers`, `Reset`, boot override `PATCH`) with pluggable power backends |
@@ -55,17 +55,19 @@ All repositories live under `external/` with local `.codegraph/` indexes:
 
 ## High-Impact Technical Findings (Code-Verified)
 
-### 1. Critical Talos `kexec` Landmine: 5-Level Paging (LA57)
+### 1. `x86_64` `kexec` Landmine: 5-Level Paging (LA57)
 
 In `external/boot-to-talos/internal/boot/boot.go` (`RunBootMode`) and
 `internal/boot/no5lvl.go`:
 
-- Talos Linux kernels are compiled **without `CONFIG_X86_5LEVEL`**.
-- `kexec`ing into Talos from an amd64 host kernel running with 5-level paging
-  active causes a **triple-fault** during the paging transition.
-- **Implication for `soft-bmc`:** Even though `soft-bmc` is OS-agnostic, to
-  stay compatible with Talos Linux its x86_64 UKI kernel MUST either be
-  compiled with `CONFIG_X86_5LEVEL=n` or carry `no5lvl` in its embedded
+- `kexec`ing from an `amd64` host running 5-level paging into a 4-level-paging
+  target kernel causes a **triple-fault** during the paging transition.
+- Talos `<= v1.11` (Linux 6.12) builds with `CONFIG_PGTABLE_LEVELS=4`
+  (`# CONFIG_X86_5LEVEL is not set`), whereas Talos `v1.12+` (Linux 6.18)
+  enables `CONFIG_PGTABLE_LEVELS=5`.
+- **Implication for `soft-bmc`:** To stay OS-agnostic across both 4-level and
+  5-level `x86_64` target kernels (including Talos `<= v1.11` and custom
+  kernels), `soft-bmc`'s `x86_64` UKI carries `no5lvl` in its embedded
   `.cmdline`.
 
 ### 2. UKI Extraction & Zero-Disk `memfd_create` + `kexec_file_load` (Portable to Rust)
@@ -165,11 +167,13 @@ Phase 0 EFI-only QEMU/OVMF spikes (`soft-bmc-arch-kexec` and
   retries/deadlines, signature verification, `kexec`, and an explicit recovery
   fallback when normal boot fails.
 - By contrast, `external/tinkerbell-hook` (`images/hook-bootkit`,
-  `images/hook-docker`) runs a full Docker daemon inside LinuxKit to execute
-  containerized Tinkerbell actions. Building `soft-bmc` as a static Rust binary
-  keeps the UKI small enough to serve as a `crashkernel=` image with its
-  production REST API and LVM tooling (no web UI or container runtime needed),
-  runtime, while still allowing `kexec` into HookOS when needed.
+  `images/hook-docker`, now being succeeded upstream by
+  `github.com/tinkerbell/captain`) runs a container runtime inside an in-memory
+  installation OS to execute Tinkerbell actions. Building `soft-bmc` as a
+  static Rust binary keeps the UKI small enough to serve as a `crashkernel=`
+  image with its production REST API and LVM tooling (no web UI or container
+  runtime needed), while still allowing `kexec` into HookOS or Captain when
+  needed.
 
 ## Recommended Next Actions for Phase 0 Spikes
 
@@ -179,7 +183,7 @@ Phase 0 EFI-only QEMU/OVMF spikes (`soft-bmc-arch-kexec` and
 | `soft-bmc-arch-crashkernel` | Prototype extracting `.linux`/`.initrd`/`.cmdline` from the ESP UKI in Rust (`boot-to-talos/internal/uki` + `u-root/pkg/boot/pez` patterns), appending dynamic recovery `cpio` (`emergency-kexec` pattern), and invoking `kexec_file_load(..., KEXEC_FILE_ON_CRASH)`. |
 | `soft-bmc-arch-lvm` | Design the generic LVM partitioning template (ESP preservation, PV/VG/LV sizing, resizing, OS positioning) and validate both generic Linux LVM root and Talos GPT-vs-LVM coexistence in QEMU/OVMF. |
 | `soft-bmc-arch-control` | Design the Rust workspace, dev-SSH vs prod-no-SSH build profiles, REST API + dedicated CLI client auth/TLS model, and UKI memory footprint budget. |
-| `soft-bmc-arch-arm64` | Validate generic `arm64` UEFI + `EFI_ZBOOT` extraction + `kexec_file_load`, including Raspberry Pi 5 (`rpi5-uefi` EDK2 vs U-Boot UEFI) as initial `arm64` SBC test hardware. |
+| `soft-bmc-arch-arm64` | Validate generic `arm64` UEFI + `EFI_ZBOOT` extraction + `kexec_file_load`, including Raspberry Pi 5 (active EDK2 `rpi5-uefi` forks vs U-Boot UEFI) as initial `arm64` SBC test hardware. |
 | `soft-bmc-arch-capi` | Decide between a portable Redfish shim (`bmc-shim`/`qemu-bmc` pattern) vs Rufio's native `rpc` webhook provider, and define the CAPT `TemplateOverride` for Talos + `soft-bmc`. |
 
 ## Related

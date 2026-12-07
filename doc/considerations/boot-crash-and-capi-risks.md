@@ -89,15 +89,30 @@ Original pre-spike notes retained for context:
     multi-`initrd` concatenation (OS initramfs + per-host `BootstrapURL`). A
     naive `kernel`/`initrd`/`boot`-only parser (like `u-root/pkg/boot/netboot/ipxe`)
     is insufficient; our Rust evaluator must support this subset.
-  - **LA57 / 5-level paging landmine for Talos:** `external/boot-to-talos`
-    revealed that Talos kernels are compiled **without `CONFIG_X86_5LEVEL`**.
-    `kexec`ing into Talos from an amd64 kernel running with 5-level paging
-    causes a triple-fault. `soft-bmc`'s x86_64 UKI kernel must compile with
-    `CONFIG_X86_5LEVEL=n` or pass `no5lvl`.
-  - **arm64 `kexec`:** Upstream Tinkerbell HookOS documented arm64 `kexec`
-    panics ([hook#334](https://github.com/tinkerbell/hook/issues/334)). Must be
-    validated on `arm64` QEMU/AAVMF and physical `arm64` UEFI targets (starting
-    with Raspberry Pi 5).
+  - **LA57 / 5-level paging compatibility:** `kexec`ing from an `amd64` host
+    running 5-level paging into a 4-level-paging target kernel causes a
+    triple-fault. Talos `<= v1.11` (Linux 6.12) builds with
+    `CONFIG_PGTABLE_LEVELS=4` (`# CONFIG_X86_5LEVEL is not set`), while Talos
+    `v1.12+` (Linux 6.18) enables `CONFIG_PGTABLE_LEVELS=5`. Passing
+    `no5lvl` in `soft-bmc`'s `x86_64` UKI keeps `kexec` compatible with both
+    4-level and 5-level target kernels.
+  - **arm64 `kexec` hazards:** Two upstream `arm64` issues guide kernel
+    selection: (1) [tinkerbell/hook#334](https://github.com/tinkerbell/hook/issues/334)
+    hit panics `kexec`ing from HookOS (now succeeded by
+    [tinkerbell/captain](https://github.com/tinkerbell/captain)) into Ubuntu
+    arm64 due to a missing `/chosen/linux,uefi-secure-boot` DT property
+    (Debian's kernel stub patch already populates it); and (2)
+    `CONFIG_ARM64_VA_BITS_52` kernels on `!FEAT_LPA2` hosts fail `kexec`
+    page-table setup, so `soft-bmc` stays on 48-bit VA `arm64` kernels (matching
+    Talos's `CONFIG_ARM64_VA_BITS_48=y`).
+  - **UEFI Secure Boot, kernel lockdown, and TPM-sealed volumes:** With Secure
+    Boot enabled, Linux activates kernel lockdown
+    (`CONFIG_LOCK_DOWN_IN_EFI_SECURE_BOOT=y`) and requires signed
+    `kexec_file_load` images trusted by the platform/MOK keyring. In addition,
+    `kexec` does not reset TPM PCRs, so Secure Boot + TPM-sealed Talos
+    installations cannot unlock sealed volumes across a `kexec` reboot
+    ([siderolabs/talos#14680](https://github.com/siderolabs/talos/issues/14680))
+    and require cold UEFI reboots when PCR state changes.
   - **GPU passthrough hosts:** Bare-metal nodes dedicated to VFIO/KubeVirt GPU
     passthrough rely on clean `NO-INIT` PCIe state; `soft-bmc` should
     blacklist discrete GPU drivers (`modprobe.blacklist=nouveau,nvidia,amdgpu`).
@@ -123,13 +138,15 @@ Original pre-spike notes retained for context:
     layout, LV definitions (fixed size, percentage, `%FREE`, thin vs linear),
     filesystem types (`ext4`/`xfs`/`raw`), resize policies (grow/shrink safety
     checks), and OS image/UKI placement?
-  - **Talos Linux vs LVM compatibility:** Talos Linux natively expects fixed
-    GPT partitions (`EFI`, `BIOS`, `BOOT`, `META`, `STATE`, `EPHEMERAL`) rather
-    than LVM for its system partitions, whereas generic Linux distros (Debian,
-    NixOS, Ubuntu, Fedora) boot cleanly from LVM root/var/data LVs. How should
-    the generic template accommodate both — e.g., supporting hybrid GPT + LVM
-    profiles (ESP + optional dedicated OS GPT partitions + LVM VG for data/LV
-    workloads) alongside full-LVM root profiles for generic Linux?
+  - **Talos Linux vs LVM compatibility:** Talos Linux keeps its system
+    partitions (`EFI`, `BIOS`, `BOOT`, `META`, `STATE`, `EPHEMERAL`) on fixed
+    GPT partitions; Talos `v1.14+` adds declarative `LVMVolumeGroupConfig` /
+    `LVMLogicalVolumeConfig` for user/data volumes, but its reconciliation is
+    additive-only (shrinking errors out). Generic Linux distros (Debian, NixOS,
+    Ubuntu, Fedora) boot cleanly from LVM root/var/data LVs. Supporting both
+    hybrid GPT + LVM profiles (ESP + Talos GPT system partitions + LVM data VG
+    consumable via Talos `UserVolumeConfig`) and full-LVM root profiles covers
+    both cases while letting `soft-bmc` own ESP preservation and shrinking.
   - **GRUB-less EFI boot entries:** When `soft-bmc` positions a new OS on disk,
     how does it register/switch UEFI boot targets without GRUB (directly
     `kexec`ing the installed OS UKI/kernel from `soft-bmc`, or updating
@@ -166,10 +183,18 @@ Original pre-spike notes retained for context:
   `arm64` test and optimization target) boot natively via EEPROM +
   `config.txt` rather than UEFI.
 - To preserve strict EFI-only uniformity on Raspberry Pi 5, the board requires
-  UEFI firmware (`rpi5-uefi` EDK2 or U-Boot UEFI) on its boot media/EEPROM.
-- `soft-bmc-arch-arm64` must validate whether `rpi5-uefi` / U-Boot UEFI
-  preserves NVMe, PCIe, Ethernet, Device Tree / ACPI, multicore `kexec`, and
-  `kexec -p` crash kernels cleanly under generic Linux and Talos — or document
+  UEFI firmware on its boot media/EEPROM. Upstream `worproject/rpi5-uefi` was
+  archived in February 2025 (tested only on early BCM2712 C1 boards, with known
+  issues on D0 silicon and newer EEPROM firmware), so active evaluation targets
+  maintained EDK2 forks (such as `farjanatech/rpi5-uefi` with BCM2712 D0 and
+  CM5 support) alongside U-Boot UEFI. Note that upstream U-Boot through
+  `v2026.07` enables PCIe enumeration in `rpi_arm64_defconfig` but lacks
+  `CONFIG_NVME_PCI` and Pi 5 inbound PCIe DMA translation for native NVMe boot
+  without patches (microSD-staged UEFI + NVMe root/LVM or patched U-Boot is
+  required).
+- `soft-bmc-arch-arm64` must validate which firmware path preserves NVMe, PCIe,
+  Ethernet, Device Tree / ACPI, multicore `kexec`, and `kexec -p` crash
+  kernels cleanly across C1/D0 boards under generic Linux and Talos — or document
   any board-specific caveats.
 
 ### 6. Self-Managing CAPI + Tinkerbell (`CAPT`) + Talos
@@ -204,16 +229,16 @@ Original pre-spike notes retained for context:
 - **Boot & storage model:** EFI-only, GRUB-less, OS-agnostic iPXE fronting +
   generic LVM partitioning template (proposed in
   [ADR-0002](../decisions/ADR-0002-efi-only-grubless-os-agnostic-boot-and-lvm.md)).
-- **Open empirical choices:** UKI build pipeline (Yocto vs `ukify` +
-  minimal Rust initramfs), Rufio Redfish shim vs native `rpc` webhook, Talos
-  hybrid GPT+LVM template handling, and RPi 5 UEFI firmware viability — all
-  queued in `soft-bmc-arch`.
+- **Open empirical choices:** Rufio Redfish shim vs native `rpc` webhook
+  (`soft-bmc-arch-capi`) and RPi 5 UEFI firmware viability across BCM2712
+  C1/D0 boards (`soft-bmc-arch-arm64`).
 
 ## Open Questions
 
-- Can `rpi5-uefi` (EDK2) or U-Boot UEFI reliably run EFI-only `soft-bmc` +
-  `kexec` + `crashkernel=` on Raspberry Pi 5 with NVMe, and what generic
-  `arm64` kernel config / firmware defaults should ship out of the box?
+- Can maintained EDK2 `rpi5-uefi` forks (e.g., `farjanatech/rpi5-uefi`) or
+  U-Boot UEFI reliably run EFI-only `soft-bmc` + `kexec` + `crashkernel=` on
+  Raspberry Pi 5 (C1 and D0 silicon) with NVMe, and what generic `arm64` kernel
+  config / firmware defaults should ship out of the box?
   *(Queued in `soft-bmc-arch-arm64`.)*
 - Should the Tinkerbell Rufio bridge expose a portable Redfish shim or Rufio's
   native HMAC-signed `rpc` webhook? *(Queued in `soft-bmc-arch-capi`.)*
