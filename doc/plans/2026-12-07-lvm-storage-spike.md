@@ -211,29 +211,29 @@ spec:
 
 ## Tasks
 
-- [ ] **M1 — Declarative Schema & Pure Planner (`crates/soft-bmc-core/src/storage/`):**
+- [x] **M1 — Declarative Schema & Pure Planner (`crates/soft-bmc-core/src/storage/`):**
   - Implement `schema.rs`, `inspect.rs`, `plan.rs`, `apply.rs`.
   - Add thorough unit tests for schema parsing, ESP protection, idempotent
     re-apply, disk/PV expansion, LV grow/shrink ordering, and XFS shrink refusal.
-- [ ] **M2 — Storage Endpoints in `soft-bmc-agent`:**
+- [x] **M2 — Storage Endpoints in `soft-bmc-agent`:**
   - Expose `GET /v1/storage/inspect`, `POST /v1/storage/plan`, and
     `POST /v1/storage/apply` on `:8443` (plus optional `softbmc.storage_wait=1`
     / boot integration).
-- [ ] **M3 — Bundle LVM & Filesystem Tools into `soft-bmc` UKI:**
+- [x] **M3 — Bundle LVM & Filesystem Tools into `soft-bmc` UKI:**
   - Add `lvm2`, `e2fsprogs`, `xfsprogs` to `tools/builder/Dockerfile` and copy
     minimal storage binaries + `dm_mod`/`xfs` modules in `scripts/build-uki.sh`.
   - Measure exact UKI size delta and verify `dm_mod` + `lvm` run cleanly inside
     the initramfs (`lvm.conf` with `use_lvmetad = 0`, `udev_sync = 0`,
     `udev_rules = 0`).
-- [ ] **M4 — QEMU E2E: Full-LVM Provisioning, OS Positioning & Resize (`aarch64` & `x86_64`):**
+- [x] **M4 — QEMU E2E: Full-LVM Provisioning, OS Positioning & Resize (`aarch64` & `x86_64`):**
   - Create `scripts/test-qemu-lvm.sh` and `make test-qemu-lvm` proving apply,
     idempotent re-apply, OS positioning onto `/dev/vg_sys/root` + `kexec` mount,
     LV grow & safe `ext4` shrink, XFS shrink rejection, and ESP preservation.
-- [ ] **M5 — QEMU E2E: Talos Hybrid GPT + LVM Compatibility & Crash-Kernel Regression:**
+- [x] **M5 — QEMU E2E: Talos Hybrid GPT + LVM Compatibility & Crash-Kernel Regression:**
   - Prove Talos v1.9.5 boots onto a `talos-hybrid` disk without disturbing
     `SOFTBMCESP` or `vg_data`, and re-verify `crashkernel=` recovery fits within
     budget after adding LVM tooling.
-- [ ] **M6 — Spike Report, Wiki Sync & Ticket Closure:**
+- [x] **M6 — Spike Report, Wiki Sync & Ticket Closure:**
   - Write `doc/development/2026-12-07-lvm-storage-spike.md` documenting the
     template schema, Talos hybrid GPT+LVM pattern, UKI size/RAM delta, and E2E
     results.

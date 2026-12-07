@@ -8,10 +8,21 @@ _Last updated: 2026-12-07_
 
 ## In Progress
 
-- `soft-bmc-arch` (P1 epic) — Phase 0 architecture design & spikes active (3/6 child tasks complete).
-- `soft-bmc-arch-lvm` (P1, claimed) — Implementation plan saved to [doc/plans/2026-12-07-lvm-storage-spike.md](plans/2026-12-07-lvm-storage-spike.md); awaiting approval before writing implementation code.
+- `soft-bmc-arch` (P1 epic) — Phase 0 architecture design & spikes active (4/6 child tasks complete).
 
 ## Done Recently
+
+- Completed `soft-bmc-arch-lvm`: implemented declarative YAML/JSON
+  `StorageTemplate` engine (`soft-bmc-core::storage`), live GPT/LVM/FS
+  inspector, pure reconciliation planner (ESP preservation, idempotency,
+  shrink-before-extend ordering, XFS shrink rejection), and REST endpoints
+  (`GET /v1/storage/inspect`, `POST /v1/storage/{plan,apply}`,
+  `POST /v1/boot/kexec`) with LVM2/e2fsprogs/xfsprogs bundled into the UKI
+  (`+3.6 MiB` `aarch64`, `+5.1 MiB` `x86_64`). Passed full QEMU UEFI E2E on
+  both `aarch64` and `x86_64` for full-LVM generic Linux + OS positioning +
+  resize/disk expansion, Talos v1.9.5 hybrid GPT+LVM compatibility, and
+  crash-kernel RAM regression (see
+  [doc/development/2026-12-07-lvm-storage-spike.md](development/2026-12-07-lvm-storage-spike.md)).
 
 - Completed `soft-bmc-arch-crashkernel`: built pure-Rust UKI PE/COFF extractor,
   `newc` `cpio` overlay builder, GPT ESP discovery, `soft-bmc-crashloader`
@@ -59,9 +70,8 @@ _Last updated: 2026-12-07_
 
 ## Next Up
 
-1. `soft-bmc-arch-lvm` (P1) — Design & spike generic LVM partitioning template, OS positioning, partition/LV resizing, and Talos GPT-vs-LVM compatibility.
-2. `soft-bmc-arch-arm64` (P2) — Research RPi 5 EFI-only (`rpi5-uefi` vs U-Boot UEFI) and DGX Spark arm64 UKI + `kexec`/crashkernel feasibility.
-3. `soft-bmc-arch-capi` (P2) — Design CAPI + Tinkerbell (`CAPT`) + Talos self-management and Rufio BMC bridge (Redfish shim vs native Rufio `rpc`).
+1. `soft-bmc-arch-arm64` (P2) — Research RPi 5 EFI-only (`rpi5-uefi` vs U-Boot UEFI) and DGX Spark arm64 UKI + `kexec`/crashkernel feasibility.
+2. `soft-bmc-arch-capi` (P2) — Design CAPI + Tinkerbell (`CAPT`) + Talos self-management and Rufio BMC bridge (Redfish shim vs native Rufio `rpc`).
 
 ## Related
 

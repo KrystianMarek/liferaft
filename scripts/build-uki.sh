@@ -105,7 +105,7 @@ docker run --rm \
 
     cp -f /bin/busybox "${ROOTFS}/bin/busybox"
     chmod 0755 "${ROOTFS}/bin/busybox"
-    for applet in sh ip udhcpc modprobe insmod lsmod uname cat dmesg sleep mkdir mount umount poweroff reboot; do
+    for applet in sh ip udhcpc modprobe insmod lsmod uname cat dmesg sleep mkdir mount umount poweroff reboot grep ls sync blkid sha256sum dd df find tr cut head; do
       ln -sf busybox "${ROOTFS}/bin/${applet}"
     done
 
@@ -138,6 +138,7 @@ PASSWD
     cat > "${ROOTFS}/etc/group" <<'"'"'GROUP'"'"'
 root:x:0:
 GROUP
+    ln -sf /proc/mounts "${ROOTFS}/etc/mtab"
     mkdir -p "${ROOTFS}/root"
 
     copy_libs() {
@@ -153,7 +154,38 @@ GROUP
       copy_libs /usr/sbin/dropbear
     fi
 
-    # Copy kmod (modprobe) + shared libs + virtio/networking kernel modules
+    # Minimal LVM2 configuration for non-udev initramfs operation
+    mkdir -p "${ROOTFS}/etc/lvm" "${ROOTFS}/run/lvm" "${ROOTFS}/run/lock/lvm" "${ROOTFS}/mnt"
+    cat > "${ROOTFS}/etc/lvm/lvm.conf" <<'"'"'LVMCONF'"'"'
+global {
+    locking_type = 1
+    use_lvmetad = 0
+    use_lvmpolld = 0
+    system_id_source = "none"
+    obtain_device_list_from_udev = 0
+}
+activation {
+    udev_sync = 0
+    udev_rules = 0
+    verify_udev_operations = 0
+    checks = 0
+}
+devices {
+    obtain_device_list_from_udev = 0
+    scan_lvs = 0
+    use_devicesfile = 0
+}
+LVMCONF
+
+    # Copy storage management binaries (GPT, LVM2, ext4, xfs) + shared libs
+    for tool in lvm sgdisk mke2fs e2fsck resize2fs dumpe2fs mkfs.xfs xfs_growfs; do
+      src="$(command -v "${tool}")"
+      cp -fL "${src}" "${ROOTFS}/sbin/${tool}"
+      chmod 0755 "${ROOTFS}/sbin/${tool}"
+      copy_libs "${src}"
+    done
+
+    # Copy kmod (modprobe) + shared libs + virtio/networking/storage kernel modules
     cp -f /usr/bin/kmod "${ROOTFS}/usr/bin/kmod"
     ln -sf /usr/bin/kmod "${ROOTFS}/sbin/modprobe"
     copy_libs /usr/bin/kmod
@@ -166,7 +198,7 @@ GROUP
         [ -f "${MOD_SRC}/${f}" ] && cp -f "${MOD_SRC}/${f}" "${MOD_DST}/${f}"
       done
 
-      for mod in virtio virtio_ring virtio_pci virtio_pci_modern_dev virtio_pci_legacy_dev virtio_mmio virtio_net virtio_blk virtio_rng failover net_failover efivarfs vfat fat nls_cp437 nls_ascii nls_iso8859_1 nls_utf8; do
+      for mod in virtio virtio_ring virtio_pci virtio_pci_modern_dev virtio_pci_legacy_dev virtio_mmio virtio_net virtio_blk virtio_rng failover net_failover efivarfs vfat fat nls_cp437 nls_ascii nls_iso8859_1 nls_utf8 dm_mod dm_snapshot ext4 xfs crc32c_generic libcrc32c; do
         for dep in $(modprobe -S "${KVER}" --show-depends "${mod}" 2>/dev/null | awk "/^insmod / {print \$2}"); do
           rel="${dep#*/lib/modules/${KVER}/}"
           mkdir -p "${MOD_DST}/$(dirname "${rel}")"
@@ -178,7 +210,7 @@ GROUP
 
     cat > "${ROOTFS}/sbin/init-modules.sh" <<'"'"'MODSH'"'"'
 #!/bin/busybox sh
-for m in virtio_pci virtio_mmio virtio_net virtio_blk virtio_rng efivarfs vfat nls_cp437 nls_ascii; do
+for m in virtio_pci virtio_mmio virtio_net virtio_blk virtio_rng efivarfs vfat nls_cp437 nls_ascii dm_mod crc32c_generic ext4 xfs; do
   /sbin/modprobe "$m" 2>/dev/null || true
 done
 MODSH
@@ -219,7 +251,18 @@ PRETTY_NAME=soft-bmc (${PROFILE} ${ARCH})" \
     cp -f "${CRASHLOADER_BIN}" "${GENFS}/sbin/soft-bmc-crashloader"
     chmod 0755 "${GENFS}/sbin/soft-bmc-crashloader"
 
-    # Include kmod + block/vfat modules for modular generic kernels (e.g. Debian amd64)
+    # Copy lvm + lvm.conf into generic-Linux target so kexec-onto-LVM-root tests can activate VGs
+    mkdir -p "${GENFS}/etc/lvm" "${GENFS}/run/lvm" "${GENFS}/run/lock/lvm" "${GENFS}/mnt/root"
+    cp -f "${ROOTFS}/etc/lvm/lvm.conf" "${GENFS}/etc/lvm/lvm.conf"
+    LVM_SRC="$(command -v lvm)"
+    cp -fL "${LVM_SRC}" "${GENFS}/sbin/lvm"
+    chmod 0755 "${GENFS}/sbin/lvm"
+    for lib in $(ldd "${LVM_SRC}" | awk "/=> \// {print \$3} /^[[:space:]]*\/lib/ {print \$1}"); do
+      mkdir -p "${GENFS}$(dirname "${lib}")"
+      cp -fL "${lib}" "${GENFS}${lib}"
+    done
+
+    # Include kmod + block/vfat/dm/fs modules for modular generic kernels (e.g. Debian amd64)
     if [ "${ARCH}" = "x86_64" ] && [ -d "/lib/modules/${DEB_KVER}" ]; then
       cp -f /usr/bin/kmod "${GENFS}/usr/bin/kmod"
       ln -sf /usr/bin/kmod "${GENFS}/sbin/modprobe"
@@ -231,7 +274,7 @@ PRETTY_NAME=soft-bmc (${PROFILE} ${ARCH})" \
       for f in modules.order modules.builtin modules.builtin.modinfo; do
         [ -f "/lib/modules/${DEB_KVER}/${f}" ] && cp -f "/lib/modules/${DEB_KVER}/${f}" "${GENFS}/lib/modules/${DEB_KVER}/${f}"
       done
-      for mod in virtio virtio_ring virtio_pci virtio_pci_modern_dev virtio_pci_legacy_dev virtio_mmio virtio_blk vfat fat nls_cp437 nls_ascii nls_iso8859_1 nls_utf8; do
+      for mod in virtio virtio_ring virtio_pci virtio_pci_modern_dev virtio_pci_legacy_dev virtio_mmio virtio_blk vfat fat nls_cp437 nls_ascii nls_iso8859_1 nls_utf8 dm_mod dm_snapshot ext4 xfs crc32c_generic libcrc32c; do
         for dep in $(modprobe -S "${DEB_KVER}" --show-depends "${mod}" 2>/dev/null | awk "/^insmod / {print \$2}"); do
           rel="${dep#*/lib/modules/${DEB_KVER}/}"
           mkdir -p "${GENFS}/lib/modules/${DEB_KVER}/$(dirname "${rel}")"
@@ -247,11 +290,34 @@ PRETTY_NAME=soft-bmc (${PROFILE} ${ARCH})" \
 /bin/busybox mount -t sysfs sysfs /sys
 /bin/busybox mount -t devtmpfs devtmpfs /dev
 /bin/busybox mount -t tmpfs tmpfs /run
+/bin/busybox mkdir -p /run/lvm /run/lock/lvm /mnt/root
 echo "========================================"
 echo "[GENERIC-LINUX] KEXEC_BOOT_SUCCESS"
 echo "[GENERIC-LINUX] UNAME=$(/bin/busybox uname -a)"
 echo "[GENERIC-LINUX] CMDLINE=$(/bin/busybox cat /proc/cmdline)"
 echo "========================================"
+LVM_ROOT="$(/bin/busybox tr " " "\n" < /proc/cmdline | /bin/busybox grep "^softbmc.lvm_root=" | /bin/busybox head -n 1 | /bin/busybox cut -d= -f2-)"
+if [ -n "${LVM_ROOT}" ]; then
+  if [ -x /sbin/modprobe ]; then
+    for m in virtio_pci virtio_mmio virtio_blk dm_mod crc32c_generic ext4 xfs; do
+      /sbin/modprobe "$m" 2>/dev/null || true
+    done
+  fi
+  /bin/busybox sleep 1
+  /sbin/lvm vgscan --mknodes >/dev/null 2>&1 || true
+  /sbin/lvm vgchange -ay >/dev/null 2>&1 || true
+  /sbin/lvm vgmknodes >/dev/null 2>&1 || true
+  echo "[GENERIC-LINUX] LVM_LVS=$(/sbin/lvm lvs --noheadings -o vg_name,lv_name,lv_size --units m 2>&1 | /bin/busybox tr "\n" ";")"
+  if /bin/busybox mount "${LVM_ROOT}" /mnt/root; then
+    echo "[GENERIC-LINUX] LVM_ROOT_MOUNT_SUCCESS dev=${LVM_ROOT}"
+    if [ -f /mnt/root/etc/soft-bmc-os-release ]; then
+      echo "[GENERIC-LINUX] LVM_ROOT_MARKER=$(/bin/busybox cat /mnt/root/etc/soft-bmc-os-release)"
+    fi
+    /bin/busybox umount /mnt/root || true
+  else
+    echo "[GENERIC-LINUX] LVM_ROOT_MOUNT_FAILED dev=${LVM_ROOT}"
+  fi
+fi
 if /bin/busybox grep -q "softbmc.crash_test=1" /proc/cmdline; then
   if [ -x /sbin/modprobe ]; then
     for m in virtio_pci virtio_mmio virtio_blk vfat nls_cp437 nls_ascii; do

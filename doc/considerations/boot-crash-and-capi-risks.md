@@ -98,7 +98,15 @@ Original pre-spike notes retained for context:
     on `NO-INIT` PCIe state for KubeVirt passthrough; `soft-bmc` must blacklist
     GPU drivers (`vfio-pci` / `modprobe.blacklist=nouveau,nvidia`).
 
-### 3. Generic LVM Partitioning Template, OS Positioning, and Resizing
+### 3. Generic LVM Partitioning Template, OS Positioning, and Resizing — Resolved in Phase 0
+
+> **Status: Resolved** in `soft-bmc-arch-lvm` — see [LVM Storage Template Spike Report](../development/2026-12-07-lvm-storage-spike.md).
+>
+> - **Declarative YAML/JSON engine:** `soft-bmc-core::storage` enforces ESP non-destruction on Partition 1, idempotent reconciliation, shrink-before-extend phase ordering, `e2fsck` + `resize2fs` headroom checks, and HTTP `422` refusal for XFS shrinks.
+> - **Full-LVM & Talos hybrid GPT+LVM verified E2E:** Both profiles passed on `aarch64` AAVMF and `x86_64` OVMF with bit-for-bit ESP SHA-256 preservation, generic Linux `kexec` mounting `/dev/vg_sys/root`, `2 GiB -> 3 GiB` disk/`pvresize` expansion, and Talos v1.9.5 booting cleanly alongside `vg_data/k8s_pvs`.
+> - **Zero crash-kernel regression:** Bundling `lvm2`/`sgdisk`/`e2fsprogs`/`xfsprogs` added `+3.6 MiB` (`aarch64`) / `+5.1 MiB` (`x86_64`) while keeping `crashkernel=128M`/`192M` (`x86_64`) and `256M` (`aarch64`) green.
+
+Original pre-spike notes retained for context:
 
 - **Requirement:** `soft-bmc` owns local disk partitioning into LVM,
   positioning the main OS, and resizing partitions/LVs as needed via a generic
@@ -198,9 +206,6 @@ Original pre-spike notes retained for context:
 
 ## Open Questions
 
-- How should the generic LVM template express both full-LVM generic Linux
-  layouts and Talos Linux's fixed GPT partitions (`STATE`/`EPHEMERAL`) cleanly?
-  *(In progress in `soft-bmc-arch-lvm`.)*
 - Can `rpi5-uefi` (EDK2) or U-Boot UEFI reliably run EFI-only `soft-bmc` +
   `kexec` + `crashkernel=` on Raspberry Pi 5 with NVMe, and what kernel
   drivers/firmware are needed for DGX Spark (GB10)? *(Queued in `soft-bmc-arch-arm64`.)*

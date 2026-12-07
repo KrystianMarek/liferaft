@@ -181,7 +181,7 @@ Key invariants enforced across all templates:
 | Control Plane & Profiles | [control-plane.md](control-plane.md) | Rust workspace, dev SSH vs prod REST API + `soft-bmc-ctl`, mTLS, UKI build, RAM budget | `soft-bmc-arch-control` (done) |
 | iPXE Fronting & `kexec` | `soft-bmc-core` (`ipxe`, `kexec`) | Smee-compatible iPXE subset evaluator, `memfd_create` + `kexec_file_load`, `no5lvl` guard | `soft-bmc-arch-kexec` (done — [report](../development/2026-12-06-qemu-kexec-spike.md)) |
 | Crash-Kernel Loop | `soft-bmc-crashloader` + `soft-bmc-agent` | PE/UKI & `EFI_ZBOOT` extraction, PID 1 `rdinit` pre-init `KEXEC_FILE_ON_CRASH`, crash diagnostics | `soft-bmc-arch-crashkernel` (done — [report](../development/2026-12-07-crashkernel-spike.md)) |
-| Storage & LVM Engine | `soft-bmc-core` (`storage`) | Generic LVM template parser, ESP protection, PV/VG/LV creation, resize, OS positioning | `soft-bmc-arch-lvm` |
+| Storage & LVM Engine | `soft-bmc-core` (`storage`) | Generic LVM template parser, ESP protection, PV/VG/LV creation, resize, OS positioning, Talos hybrid GPT+LVM | `soft-bmc-arch-lvm` (done — [report](../development/2026-12-07-lvm-storage-spike.md)) |
 | Multi-Arch UEFI | Build pipeline + kernel config | `x86_64` UEFI, `arm64` DGX Spark (GB10), RPi 5 UEFI (`rpi5-uefi` / U-Boot UEFI) | `soft-bmc-arch-arm64` |
 | CAPI / Tinkerbell Bridge | Redfish shim or Rufio `rpc` adapter | Translates Rufio BMC operations to `soft-bmc` REST API + out-of-band power fallback | `soft-bmc-arch-capi` |
 

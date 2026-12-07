@@ -52,6 +52,10 @@ make test-qemu-talos   ARCH=aarch64
 # E2E panic-to-soft-bmc crash-kernel recovery (aarch64 or x86_64)
 make test-qemu-crash-generic ARCH=aarch64 CRASHKERNEL=256M
 make test-qemu-crash-talos   ARCH=x86_64  CRASHKERNEL=128M
+
+# E2E generic LVM provisioning, OS positioning, resize & Talos hybrid GPT+LVM
+make test-qemu-lvm ARCH=aarch64
+make test-qemu-lvm ARCH=x86_64
 ```
 
 ## Documentation
@@ -67,5 +71,6 @@ LLM Wiki under [`doc/`](doc/index.md):
 - [System Architecture](doc/architecture/system-overview.md) & [Control Plane](doc/architecture/control-plane.md) — topology, Rust crates, dev/prod profiles, REST API + `soft-bmc-ctl`
 - [QEMU UEFI & `kexec` Spike](doc/development/2026-12-06-qemu-kexec-spike.md) — E2E EFI-only iPXE/`kexec` results (`aarch64` & `x86_64`)
 - [Crash-Kernel Recovery Spike](doc/development/2026-12-07-crashkernel-spike.md) — `rdinit` pre-init `KEXEC_FILE_ON_CRASH` and `crashkernel=` RAM sweep
+- [LVM Storage Template Spike](doc/development/2026-12-07-lvm-storage-spike.md) — declarative LVM engine, OS positioning, safe resize & Talos hybrid GPT+LVM
 - [Ecosystem Analysis](doc/development/2026-12-06-ecosystem-analysis.md) — code-level review of 10 related open-source projects
 - [AGENTS.md](AGENTS.md) — workflow, issue tracking (`bd`), and wiki conventions

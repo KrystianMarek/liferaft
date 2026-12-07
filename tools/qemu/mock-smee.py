@@ -22,6 +22,8 @@ def make_handler(
     crashkernel: Optional[str],
     crash_test: bool,
     initrd_override: Optional[str],
+    hold: bool,
+    lvm_root: Optional[str],
 ):
     console = (
         "ttyAMA0,115200 earlycon=pl011,0x09000000"
@@ -32,6 +34,8 @@ def make_handler(
     extra_args = []
     if crashkernel:
         extra_args.append(f"crashkernel={crashkernel}")
+    if lvm_root and target == "generic":
+        extra_args.append(f"softbmc.lvm_root={lvm_root}")
     if crash_test and target == "generic":
         extra_args.append("softbmc.crash_test=1")
     if crash_test and target == "talos":
@@ -53,11 +57,14 @@ def make_handler(
             base = f"http://10.0.2.2:{bind_port}"
 
             if clean == "/auto.ipxe":
-                body = (
-                    "#!ipxe\n"
-                    "echo Chaining from Smee entry script...\n"
-                    f"chain --autofree {base}/${{mac}}/hook.ipxe\n"
-                )
+                if hold:
+                    body = "#!ipxe\necho Holding in soft-bmc management mode...\nexit\n"
+                else:
+                    body = (
+                        "#!ipxe\n"
+                        "echo Chaining from Smee entry script...\n"
+                        f"chain --autofree {base}/${{mac}}/hook.ipxe\n"
+                    )
                 self._send_text(body)
                 return
 
@@ -138,6 +145,8 @@ def main() -> None:
     parser.add_argument("--crashkernel", default=None)
     parser.add_argument("--crash-test", action="store_true")
     parser.add_argument("--initrd-override", default=None)
+    parser.add_argument("--hold", action="store_true")
+    parser.add_argument("--lvm-root", default=None)
     args = parser.parse_args()
 
     socketserver.TCPServer.allow_reuse_address = True
@@ -149,6 +158,8 @@ def main() -> None:
         args.crashkernel,
         args.crash_test,
         args.initrd_override,
+        args.hold,
+        args.lvm_root,
     )
     with socketserver.TCPServer(("127.0.0.1", args.port), handler) as httpd:
         sys.stderr.write(

@@ -1,7 +1,7 @@
 ARCH ?= aarch64
 PROFILE ?= dev
 
-.PHONY: help lint test-unit build-uki build-disk qemu-boot test-qemu-generic test-qemu-talos test-qemu-crash-generic test-qemu-crash-talos clean
+.PHONY: help lint test-unit build-uki build-disk qemu-boot test-qemu-generic test-qemu-talos test-qemu-crash-generic test-qemu-crash-talos test-qemu-lvm clean
 
 help:
 	@echo "soft-bmc development & QEMU virtual target pipeline"
@@ -13,6 +13,7 @@ help:
 	@echo "  make test-qemu-talos ARCH=...      E2E QEMU test: UKI -> iPXE -> kexec Talos Linux"
 	@echo "  make test-qemu-crash-generic ...   E2E QEMU test: Generic Linux panic -> soft-bmc crash UKI"
 	@echo "  make test-qemu-crash-talos ...     E2E QEMU test: Talos Linux panic -> soft-bmc crash UKI"
+	@echo "  make test-qemu-lvm ARCH=...        E2E QEMU test: LVM partitioning, OS positioning, resize & Talos hybrid"
 
 lint:
 	cargo fmt --all -- --check
@@ -44,6 +45,10 @@ test-qemu-crash-generic: build-disk
 test-qemu-crash-talos: build-disk
 	./scripts/build-talos-crash-initrd.sh $(ARCH)
 	./scripts/test-qemu-crashkernel.sh talos $(ARCH) $(CRASHKERNEL)
+
+LVM_MODE ?= all
+test-qemu-lvm: build-disk
+	./scripts/test-qemu-lvm.sh $(LVM_MODE) $(ARCH)
 
 clean:
 	rm -rf build/

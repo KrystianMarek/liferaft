@@ -47,7 +47,7 @@ RUN set -eux; \
 
 RUN set -eux; \
     apt-get update; \
-    apt-get install -y --no-install-recommends squashfs-tools; \
+    apt-get install -y --no-install-recommends squashfs-tools lvm2 e2fsprogs xfsprogs; \
     rm -rf /var/lib/apt/lists/*
 
 WORKDIR /workspace

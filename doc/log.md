@@ -13,6 +13,13 @@ Timeline: `grep "^## \[" doc/log.md | head`.
 
 ---
 
+## [2026-12-07] progress | Completed generic LVM storage, OS positioning & Talos hybrid spike (`soft-bmc-arch-lvm`)
+
+- Implemented `soft-bmc-core::storage` (`schema.rs`, `inspect.rs`, `plan.rs`, `apply.rs`) with 22 passing workspace unit tests and exposed `GET /v1/storage/inspect`, `POST /v1/storage/{plan,apply}`, and `POST /v1/boot/kexec` in `soft-bmc-agent`.
+- Bundled `lvm2`, `sgdisk`, `e2fsprogs`, `xfsprogs`, minimal non-udev `/etc/lvm/lvm.conf`, and modular `dm_mod`/`xfs`/`ext4` drivers into the `soft-bmc` UKI (`31.6 MiB` `aarch64`, `22.1 MiB` `x86_64`).
+- Passed automated QEMU UEFI E2E (`scripts/test-qemu-lvm.sh`) on both `aarch64` and `x86_64` across full-LVM generic Linux + OS positioning + safe `ext4` shrink + XFS shrink refusal + `2 GiB -> 3 GiB` disk expansion, Talos v1.9.5 hybrid GPT+LVM coexistence, bit-for-bit ESP SHA-256 preservation, and all 5 `crashkernel=` regression runs (`128M`/`192M` `x86_64`, `256M` `aarch64`).
+- Published empirical findings in [doc/development/2026-12-07-lvm-storage-spike.md](development/2026-12-07-lvm-storage-spike.md) and closed `soft-bmc-arch-lvm` in `bd`.
+
 ## [2026-12-07] progress | Drafted generic LVM partitioning & OS positioning spike plan (`soft-bmc-arch-lvm`)
 
 - Verified `BLK_DEV_DM`, `DM_SNAPSHOT`, `EXT4`, and `XFS` kernel support across both `aarch64` (`6.12.18-talos`, built-in) and `x86_64` (`6.12.118-deb13-cloud`, modules) plus Debian Trixie `lvm2`/`e2fsprogs`/`xfsprogs`/`gdisk` footprint (~3-4 MiB compressed).
