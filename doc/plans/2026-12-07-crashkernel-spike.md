@@ -115,7 +115,7 @@ sequenceDiagram
 
 ## Tasks
 
-- [ ] **M1 — Pure-Rust UKI Extractor, Dynamic `cpio` Overlay & `KEXEC_FILE_ON_CRASH` (`soft-bmc-core`):**
+- [x] **M1 — Pure-Rust UKI Extractor, Dynamic `cpio` Overlay & `KEXEC_FILE_ON_CRASH` (`soft-bmc-core`):**
   - Implement `crates/soft-bmc-core/src/uki.rs` (PE/COFF `.linux`, `.initrd`,
     `.cmdline` extraction) and `crates/soft-bmc-core/src/cpio.rs` (`newc`
     overlay writer).
@@ -123,23 +123,23 @@ sequenceDiagram
     crash cmdline builder, and `/sys/kernel/kexec_crash_*` readers.
   - Add unit tests covering PE UKI parsing, `newc` `cpio` alignment/trailer,
     and crash cmdline rewriting.
-- [ ] **M2 — `soft-bmc-crashloader` Static `musl` Crate:**
+- [x] **M2 — `soft-bmc-crashloader` Static `musl` Crate:**
   - Add `crates/soft-bmc-crashloader` to workspace `Cargo.toml`.
   - Implement ESP discovery/mount, UKI extraction, dynamic recovery overlay
     generation, `KEXEC_FILE_ON_CRASH` arming, and verification logging.
-- [ ] **M3 — Crash-Mode Detection & Diagnostics Endpoint (`soft-bmc-agent`):**
+- [x] **M3 — Crash-Mode Detection & Diagnostics Endpoint (`soft-bmc-agent`):**
   - Detect `/proc/vmcore` or `softbmc.mode=crash`, suppress auto-iPXE, capture
     `CrashReport` (`vmcore` metadata, `pstore`, dynamic `crash-context.json`,
     `dmesg` tail), and serve `GET /v1/diagnostics/crash` + updated
     `GET /v1/status` on `:8443`.
-- [ ] **M4 — Generic Linux Panic-to-`soft-bmc` E2E Test (`aarch64` & `x86_64`):**
+- [x] **M4 — Generic Linux Panic-to-`soft-bmc` E2E Test (`aarch64` & `x86_64`):**
   - Bake `soft-bmc-crashloader` into `generic-initrd.img`, add `--crash-test`
     to `tools/qemu/mock-smee.py`, and implement `scripts/test-qemu-crashkernel.sh`.
   - Prove full cycle on `aarch64` (HVF) and `x86_64` (OVMF + `no5lvl`): boot
     `soft-bmc` -> `kexec` generic Linux (`crashkernel=...`) -> arm
     `soft-bmc` UKI -> `sysrq c` panic -> boot `soft-bmc` in crash mode ->
     verify `/proc/vmcore`, `GET /v1/diagnostics/crash`, and `crash-context.json`.
-- [ ] **M5 — Talos Linux v1.9.5 Crash-Kernel E2E Test & RAM Footprint Sweep:**
+- [x] **M5 — Talos Linux v1.9.5 Crash-Kernel E2E Test & RAM Footprint Sweep:**
   - Layer `soft-bmc-crashloader` as a Talos `ExtensionService` in a test Talos
     initramfs overlay (`squashfs-tools` in `tools/builder/Dockerfile`).
   - Prove Talos v1.9.5 (`aarch64` + `x86_64` OVMF) reserves `crashkernel=`,
@@ -147,7 +147,7 @@ sequenceDiagram
     recovers cleanly into `soft-bmc` on kernel panic (`sysrq` `c`).
   - Sweep `crashkernel=256M`, `192M`, and `128M` (plus `prod` vs `dev` UKI
     footprint) on both architectures to measure the empirical minimum RAM floor.
-- [ ] **M6 — Spike Report, Wiki Sync & Ticket Closure:**
+- [x] **M6 — Spike Report, Wiki Sync & Ticket Closure:**
   - Write `doc/development/2026-12-07-crashkernel-spike.md` with RAM footprint
     measurements, panic-to-ready timings, Talos `ExtensionService` findings,
     and `CONFIG_KEXEC_SIG` notes.

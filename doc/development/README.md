@@ -20,6 +20,7 @@ Descriptive kebab-case filenames (e.g., `test-strategy.md`, `dependency-upgrade-
 |----------|-------------|
 | [2026-12-06-ecosystem-analysis.md](2026-12-06-ecosystem-analysis.md) | Code-level analysis of 10 similar open-source projects cloned in `external/` and indexed with `codegraph` |
 | [2026-12-06-qemu-kexec-spike.md](2026-12-06-qemu-kexec-spike.md) | QEMU UEFI virtual target setup, E2E `kexec` benchmark/results, and kernel findings (`soft-bmc-arch-kexec`) |
+| [2026-12-07-crashkernel-spike.md](2026-12-07-crashkernel-spike.md) | UKI crash-kernel recovery E2E results, `rdinit` pre-init arming design, and `crashkernel=` RAM sweep (`soft-bmc-arch-crashkernel`) |
 
 ## Bugs & Post-Mortems
 

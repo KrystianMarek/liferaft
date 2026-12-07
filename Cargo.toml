@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/soft-bmc-core",
     "crates/soft-bmc-agent",
+    "crates/soft-bmc-crashloader",
 ]
 
 [workspace.package]

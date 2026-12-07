@@ -1,13 +1,27 @@
 use serde::Serialize;
+use soft_bmc_core::cpio::{build_newc_archive, CpioFile};
+use soft_bmc_core::esp::read_local_esp_uki;
 use soft_bmc_core::ipxe::{evaluate, BootSpec, EvalContext, IpxeAction};
 use soft_bmc_core::kexec::kexec_file_load_and_boot;
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::TcpListener;
+use std::path::Path;
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
+
+#[derive(Debug, Clone, Serialize)]
+struct CrashReport {
+    vmcore_present: bool,
+    vmcore_bytes: u64,
+    vmcore_elf_valid: bool,
+    pstore_files: Vec<String>,
+    crash_context: Option<serde_json::Value>,
+    cmdline: String,
+    dmesg_tail: Vec<String>,
+}
 
 #[derive(Debug, Clone, Serialize)]
 struct AgentStatus {
@@ -15,8 +29,11 @@ struct AgentStatus {
     version: &'static str,
     arch: &'static str,
     profile: String,
+    boot_mode: String,
     ipxe_url: Option<String>,
     state: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    crash_report: Option<CrashReport>,
 }
 
 fn main() {
@@ -29,15 +46,24 @@ fn main() {
         .unwrap_or_else(|| "dev".to_string());
     let ipxe_url = params.get("softbmc.ipxe_url").cloned();
     let ip_cfg = params.get("softbmc.ip").cloned();
-    let wait_only = params
-        .get("softbmc.wait")
-        .map(|v| v == "1")
-        .unwrap_or(false);
+
+    let crash_mode = Path::new("/proc/vmcore").exists()
+        || params
+            .get("softbmc.mode")
+            .map(|v| v == "crash")
+            .unwrap_or(false);
+    let boot_mode = if crash_mode { "crash" } else { "normal" }.to_string();
+    let wait_only = crash_mode
+        || params
+            .get("softbmc.wait")
+            .map(|v| v == "1")
+            .unwrap_or(false);
 
     println!(
-        "[SOFT-BMC] READY arch={} profile={} ipxe_url={}",
+        "[SOFT-BMC] READY arch={} profile={} mode={} ipxe_url={}",
         std::env::consts::ARCH,
         profile,
+        boot_mode,
         ipxe_url.as_deref().unwrap_or("none")
     );
 
@@ -47,18 +73,41 @@ fn main() {
         start_dropbear_if_present();
     }
 
+    let crash_report = if crash_mode {
+        let report = collect_crash_report();
+        println!(
+            "[SOFT-BMC] CRASH_MODE_DETECTED vmcore_present={} vmcore_bytes={} vmcore_elf_valid={} pstore_count={} context_present={}",
+            report.vmcore_present,
+            report.vmcore_bytes,
+            report.vmcore_elf_valid,
+            report.pstore_files.len(),
+            report.crash_context.is_some()
+        );
+        Some(report)
+    } else {
+        None
+    };
+
     let status = Arc::new(Mutex::new(AgentStatus {
         name: "soft-bmc-agent",
         version: env!("CARGO_PKG_VERSION"),
         arch: std::env::consts::ARCH,
         profile: profile.clone(),
+        boot_mode: boot_mode.clone(),
         ipxe_url: ipxe_url.clone(),
-        state: "ready".to_string(),
+        state: if crash_mode {
+            "crash-recovery".to_string()
+        } else {
+            "ready".to_string()
+        },
+        crash_report,
     }));
 
     start_status_server(Arc::clone(&status));
 
-    if !wait_only {
+    if crash_mode {
+        println!("[SOFT-BMC] CRASH_RECOVERY_READY addr=0.0.0.0:8443");
+    } else if !wait_only {
         if let Some(url) = ipxe_url {
             {
                 let mut s = status.lock().unwrap();
@@ -80,6 +129,64 @@ fn main() {
     println!("[SOFT-BMC] CONTROL_LOOP_ACTIVE (awaiting SSH/HTTP)");
     loop {
         thread::sleep(Duration::from_secs(60));
+    }
+}
+
+fn collect_crash_report() -> CrashReport {
+    let vmcore_path = Path::new("/proc/vmcore");
+    let vmcore_present = vmcore_path.exists();
+    let vmcore_bytes = std::fs::metadata(vmcore_path).map(|m| m.len()).unwrap_or(0);
+    let vmcore_elf_valid = if vmcore_present {
+        std::fs::File::open(vmcore_path)
+            .and_then(|mut f| {
+                let mut magic = [0u8; 4];
+                f.read_exact(&mut magic)?;
+                Ok(magic == [0x7f, b'E', b'L', b'F'])
+            })
+            .unwrap_or(false)
+    } else {
+        false
+    };
+
+    let mut pstore_files = Vec::new();
+    if let Ok(entries) = std::fs::read_dir("/sys/fs/pstore") {
+        for entry in entries.flatten() {
+            if let Ok(name) = entry.file_name().into_string() {
+                pstore_files.push(name);
+            }
+        }
+        pstore_files.sort();
+    }
+
+    let crash_context = std::fs::read_to_string("/etc/soft-bmc/crash-context.json")
+        .ok()
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok());
+
+    let cmdline = std::fs::read_to_string("/proc/cmdline")
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+
+    let dmesg_tail = Command::new("/bin/busybox")
+        .arg("dmesg")
+        .output()
+        .ok()
+        .map(|o| {
+            let text = String::from_utf8_lossy(&o.stdout);
+            let lines: Vec<String> = text.lines().map(ToString::to_string).collect();
+            let start = lines.len().saturating_sub(30);
+            lines[start..].to_vec()
+        })
+        .unwrap_or_default();
+
+    CrashReport {
+        vmcore_present,
+        vmcore_bytes,
+        vmcore_elf_valid,
+        pstore_files,
+        crash_context,
+        cmdline,
+        dmesg_tail,
     }
 }
 
@@ -131,14 +238,65 @@ fn run_ipxe_and_kexec(initial_url: &str) -> Result<(), String> {
         initrds.push(blob);
     }
 
+    let mut final_cmdline = boot_spec.cmdline.clone();
+    let has_crashkernel = final_cmdline
+        .split_whitespace()
+        .any(|t| t.starts_with("crashkernel="));
+    let has_rdinit = final_cmdline
+        .split_whitespace()
+        .any(|t| t.starts_with("rdinit="));
+    let is_generic_test = final_cmdline
+        .split_whitespace()
+        .any(|t| t == "softbmc.target=generic-linux");
+
+    if has_crashkernel && !has_rdinit && !is_generic_test {
+        if let Ok(loader_bin) = std::fs::read("/sbin/soft-bmc-crashloader") {
+            let mut files = vec![CpioFile {
+                path: "soft-bmc-preinit",
+                mode: 0o755,
+                data: &loader_bin,
+            }];
+            let uki_bytes = match read_local_esp_uki(Path::new("/run/soft-bmc-esp")) {
+                Ok((p, bytes)) => {
+                    println!(
+                        "[SOFT-BMC] EMBED_CRASH_UKI path={} bytes={}",
+                        p.display(),
+                        bytes.len()
+                    );
+                    Some(bytes)
+                }
+                Err(e) => {
+                    eprintln!(
+                        "[SOFT-BMC] WARN could not read local ESP UKI for preinit overlay: {e}"
+                    );
+                    None
+                }
+            };
+            if let Some(ref uki) = uki_bytes {
+                files.push(CpioFile {
+                    path: "soft-bmc-crash.efi",
+                    mode: 0o644,
+                    data: uki,
+                });
+            }
+            let overlay = build_newc_archive(&files);
+            println!(
+                "[SOFT-BMC] INJECT_PREINIT rdinit=/soft-bmc-preinit overlay_bytes={}",
+                overlay.len()
+            );
+            initrds.push(overlay);
+            final_cmdline.push_str(" rdinit=/soft-bmc-preinit");
+        }
+    }
+
     println!(
         "[SOFT-BMC] KEXEC_LOAD kernel_bytes={} initrd_count={} cmdline={}",
         kernel_bytes.len(),
         initrds.len(),
-        boot_spec.cmdline
+        final_cmdline
     );
 
-    kexec_file_load_and_boot(kernel_bytes, &initrds, &boot_spec.cmdline)
+    kexec_file_load_and_boot(kernel_bytes, &initrds, &final_cmdline)
         .map_err(|e| format!("kexec failed: {e}"))
 }
 
@@ -178,14 +336,44 @@ fn start_status_server(status: Arc<Mutex<AgentStatus>>) {
         println!("[SOFT-BMC] HTTP_STATUS_LISTENING addr=0.0.0.0:8443");
         for stream in listener.incoming().flatten() {
             let mut stream = stream;
-            let mut req_buf = [0u8; 512];
-            let _ = stream.read(&mut req_buf);
-            let body = {
+            let mut req_buf = [0u8; 1024];
+            let n = stream.read(&mut req_buf).unwrap_or(0);
+            let req_line = std::str::from_utf8(&req_buf[..n])
+                .unwrap_or("")
+                .lines()
+                .next()
+                .unwrap_or("");
+            let path = req_line
+                .split_whitespace()
+                .nth(1)
+                .unwrap_or("/")
+                .split('?')
+                .next()
+                .unwrap_or("/");
+
+            let (status_line, body) = {
                 let s = status.lock().unwrap();
-                serde_json::to_string_pretty(&*s).unwrap_or_else(|_| "{}".to_string())
+                match path {
+                    "/v1/diagnostics/crash" => match &s.crash_report {
+                        Some(report) => (
+                            "HTTP/1.1 200 OK",
+                            serde_json::to_string_pretty(report)
+                                .unwrap_or_else(|_| "{}".to_string()),
+                        ),
+                        None => (
+                            "HTTP/1.1 404 Not Found",
+                            r#"{"error":"node is not in crash recovery mode"}"#.to_string(),
+                        ),
+                    },
+                    _ => (
+                        "HTTP/1.1 200 OK",
+                        serde_json::to_string_pretty(&*s).unwrap_or_else(|_| "{}".to_string()),
+                    ),
+                }
             };
+
             let resp = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                "{status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                 body.len(),
                 body
             );
@@ -242,7 +430,6 @@ fn configure_network(static_ip: Option<&str>) {
         .args(["ip", "link", "set", "lo", "up"])
         .status();
 
-    // Wait briefly for physical/virtio NIC PCI probe
     let mut iface = None;
     for _ in 0..25 {
         if let Some(first) = list_physical_ifaces().into_iter().next() {
@@ -261,8 +448,6 @@ fn configure_network(static_ip: Option<&str>) {
         .args(["ip", "link", "set", &iface, "up"])
         .status();
 
-    // Default to QEMU SLIRP static config if explicitly provided, otherwise try
-    // udhcpc and fall back to QEMU user-net 10.0.2.15/24 gw 10.0.2.2.
     if let Some(ip_cidr) = static_ip {
         let _ = Command::new("/bin/busybox")
             .args(["ip", "addr", "add", ip_cidr, "dev", &iface])
@@ -323,7 +508,16 @@ fn init_early_linux() {
     {
         use std::ffi::CString;
 
-        let dirs = ["/proc", "/sys", "/dev", "/dev/pts", "/run", "/tmp", "/etc"];
+        let dirs = [
+            "/proc",
+            "/sys",
+            "/sys/fs/pstore",
+            "/dev",
+            "/dev/pts",
+            "/run",
+            "/tmp",
+            "/etc",
+        ];
         for d in dirs {
             let _ = std::fs::create_dir_all(d);
         }
@@ -335,6 +529,7 @@ fn init_early_linux() {
             ("devpts", "/dev/pts", "devpts"),
             ("tmpfs", "/run", "tmpfs"),
             ("tmpfs", "/tmp", "tmpfs"),
+            ("pstore", "/sys/fs/pstore", "pstore"),
         ];
         for (src, dst, fstype) in mounts {
             let c_src = CString::new(src).unwrap();
@@ -351,7 +546,6 @@ fn init_early_linux() {
             }
         }
 
-        // Load virtio kernel modules if kernel is modular (e.g. Alpine virt kernel)
         if std::path::Path::new("/sbin/init-modules.sh").exists() {
             let _ = Command::new("/bin/busybox")
                 .args(["sh", "/sbin/init-modules.sh"])

@@ -45,4 +45,9 @@ RUN set -eux; \
     curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable; \
     rustup target add "$musl_target"
 
+RUN set -eux; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends squashfs-tools; \
+    rm -rf /var/lib/apt/lists/*
+
 WORKDIR /workspace

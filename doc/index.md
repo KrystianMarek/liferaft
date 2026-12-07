@@ -28,10 +28,11 @@ Status: ✅ live · 🚧 stub / planned
 | [architecture/system-overview.md](architecture/system-overview.md) | End-to-end `soft-bmc` system architecture with Mermaid topology, state machine, sequence, and disk layout diagrams | ✅ |
 | [architecture/control-plane.md](architecture/control-plane.md) | Rust UKI control plane design (`soft-bmc-arch-control`): crates, dev/prod profiles, REST API + `soft-bmc-ctl`, mTLS, and RAM budget | ✅ |
 | [plans/2026-12-06-qemu-kexec-spike.md](plans/2026-12-06-qemu-kexec-spike.md) | Implementation plan for QEMU UEFI virtual target (first test target) & EFI-only iPXE/`kexec` spike (`soft-bmc-arch-kexec`) | ✅ |
-| [plans/2026-12-07-crashkernel-spike.md](plans/2026-12-07-crashkernel-spike.md) | Implementation plan for UKI crash-kernel recovery (`crashkernel=` + `KEXEC_FILE_ON_CRASH`) spike (`soft-bmc-arch-crashkernel`) | 🚧 |
+| [plans/2026-12-07-crashkernel-spike.md](plans/2026-12-07-crashkernel-spike.md) | Implementation plan for UKI crash-kernel recovery (`crashkernel=` + `KEXEC_FILE_ON_CRASH`) spike (`soft-bmc-arch-crashkernel`) | ✅ |
 | [considerations/boot-crash-and-capi-risks.md](considerations/boot-crash-and-capi-risks.md) | Open technical unknowns and Phase 0 spikes across crashkernel, kexec, LVM, control plane, RPi 5/arm64, and CAPI/Tinkerbell | ✅ |
 | [development/2026-12-06-ecosystem-analysis.md](development/2026-12-06-ecosystem-analysis.md) | Code-level analysis of 10 similar open-source projects (`u-root`, `stboot`, `tinkerbell`, `boot-to-talos`, `bmc-shim`, `qemu-bmc`, etc.) | ✅ |
 | [development/2026-12-06-qemu-kexec-spike.md](development/2026-12-06-qemu-kexec-spike.md) | QEMU UEFI virtual target quick start, measured UKI sizes & E2E `kexec` results, and 6 kernel/platform findings (`soft-bmc-arch-kexec`) | ✅ |
+| [development/2026-12-07-crashkernel-spike.md](development/2026-12-07-crashkernel-spike.md) | UKI crash-kernel recovery spike report: `rdinit` pre-init arming, Talos `CAP_SYS_BOOT` findings, and `crashkernel=` RAM sweep (`soft-bmc-arch-crashkernel`) | ✅ |
 
 ## Raw sources (immutable)
 

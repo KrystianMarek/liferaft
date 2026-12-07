@@ -74,9 +74,12 @@ docker run --rm \
     export CC_aarch64_unknown_linux_musl=musl-gcc
     export CC_x86_64_unknown_linux_musl=musl-gcc
 
-    cargo build --release --target "${RUST_TARGET}" -p soft-bmc-agent
+    cargo build --release --target "${RUST_TARGET}" -p soft-bmc-agent -p soft-bmc-crashloader
 
     AGENT_BIN="${CARGO_TARGET_DIR}/${RUST_TARGET}/release/soft-bmc-agent"
+    CRASHLOADER_BIN="${CARGO_TARGET_DIR}/${RUST_TARGET}/release/soft-bmc-crashloader"
+    cp -f "${CRASHLOADER_BIN}" "${OUT_DIR}/soft-bmc-crashloader"
+    chmod 0755 "${OUT_DIR}/soft-bmc-crashloader"
     DEB_KERNEL="$(ls -1 /boot/vmlinuz-* | sort -V | tail -n 1)"
     DEB_KVER="$(basename "${DEB_KERNEL}" | sed "s/^vmlinuz-//")"
     if [ -n "${SOFT_BMC_KERNEL:-}" ] && [ -f "${SOFT_BMC_KERNEL}" ]; then
@@ -97,6 +100,8 @@ docker run --rm \
 
     cp -f "${AGENT_BIN}" "${ROOTFS}/init"
     chmod 0755 "${ROOTFS}/init"
+    cp -f "${CRASHLOADER_BIN}" "${ROOTFS}/sbin/soft-bmc-crashloader"
+    chmod 0755 "${ROOTFS}/sbin/soft-bmc-crashloader"
 
     cp -f /bin/busybox "${ROOTFS}/bin/busybox"
     chmod 0755 "${ROOTFS}/bin/busybox"
@@ -161,7 +166,7 @@ GROUP
         [ -f "${MOD_SRC}/${f}" ] && cp -f "${MOD_SRC}/${f}" "${MOD_DST}/${f}"
       done
 
-      for mod in virtio virtio_ring virtio_pci virtio_pci_modern_dev virtio_pci_legacy_dev virtio_mmio virtio_net virtio_blk virtio_rng failover net_failover efivarfs; do
+      for mod in virtio virtio_ring virtio_pci virtio_pci_modern_dev virtio_pci_legacy_dev virtio_mmio virtio_net virtio_blk virtio_rng failover net_failover efivarfs vfat fat nls_cp437 nls_ascii nls_iso8859_1 nls_utf8; do
         for dep in $(modprobe -S "${KVER}" --show-depends "${mod}" 2>/dev/null | awk "/^insmod / {print \$2}"); do
           rel="${dep#*/lib/modules/${KVER}/}"
           mkdir -p "${MOD_DST}/$(dirname "${rel}")"
@@ -173,7 +178,7 @@ GROUP
 
     cat > "${ROOTFS}/sbin/init-modules.sh" <<'"'"'MODSH'"'"'
 #!/bin/busybox sh
-for m in virtio_pci virtio_mmio virtio_net virtio_blk virtio_rng efivarfs; do
+for m in virtio_pci virtio_mmio virtio_net virtio_blk virtio_rng efivarfs vfat nls_cp437 nls_ascii; do
   /sbin/modprobe "$m" 2>/dev/null || true
 done
 MODSH
@@ -208,19 +213,64 @@ PRETTY_NAME=soft-bmc (${PROFILE} ${ARCH})" \
       cp -f "${DEB_KERNEL}" "${OUT_DIR}/generic-vmlinuz"
     fi
     GENFS="${WORK}/generic-rootfs"
-    mkdir -p "${GENFS}"/{bin,proc,sys,dev}
+    mkdir -p "${GENFS}"/{bin,sbin,usr/bin,proc,sys,dev,run,etc}
     cp -f /bin/busybox "${GENFS}/bin/busybox"
     chmod 0755 "${GENFS}/bin/busybox"
+    cp -f "${CRASHLOADER_BIN}" "${GENFS}/sbin/soft-bmc-crashloader"
+    chmod 0755 "${GENFS}/sbin/soft-bmc-crashloader"
+
+    # Include kmod + block/vfat modules for modular generic kernels (e.g. Debian amd64)
+    if [ "${ARCH}" = "x86_64" ] && [ -d "/lib/modules/${DEB_KVER}" ]; then
+      cp -f /usr/bin/kmod "${GENFS}/usr/bin/kmod"
+      ln -sf /usr/bin/kmod "${GENFS}/sbin/modprobe"
+      for lib in $(ldd /usr/bin/kmod | awk "/=> \// {print \$3} /^[[:space:]]*\/lib/ {print \$1}"); do
+        mkdir -p "${GENFS}$(dirname "${lib}")"
+        cp -fL "${lib}" "${GENFS}${lib}"
+      done
+      mkdir -p "${GENFS}/lib/modules/${DEB_KVER}"
+      for f in modules.order modules.builtin modules.builtin.modinfo; do
+        [ -f "/lib/modules/${DEB_KVER}/${f}" ] && cp -f "/lib/modules/${DEB_KVER}/${f}" "${GENFS}/lib/modules/${DEB_KVER}/${f}"
+      done
+      for mod in virtio virtio_ring virtio_pci virtio_pci_modern_dev virtio_pci_legacy_dev virtio_mmio virtio_blk vfat fat nls_cp437 nls_ascii nls_iso8859_1 nls_utf8; do
+        for dep in $(modprobe -S "${DEB_KVER}" --show-depends "${mod}" 2>/dev/null | awk "/^insmod / {print \$2}"); do
+          rel="${dep#*/lib/modules/${DEB_KVER}/}"
+          mkdir -p "${GENFS}/lib/modules/${DEB_KVER}/$(dirname "${rel}")"
+          cp -f "${dep}" "${GENFS}/lib/modules/${DEB_KVER}/${rel}"
+        done
+      done
+      depmod -b "${GENFS}" "${DEB_KVER}"
+    fi
+
     cat > "${GENFS}/init" <<'"'"'GENINIT'"'"'
 #!/bin/busybox sh
 /bin/busybox mount -t proc proc /proc
 /bin/busybox mount -t sysfs sysfs /sys
 /bin/busybox mount -t devtmpfs devtmpfs /dev
+/bin/busybox mount -t tmpfs tmpfs /run
 echo "========================================"
 echo "[GENERIC-LINUX] KEXEC_BOOT_SUCCESS"
 echo "[GENERIC-LINUX] UNAME=$(/bin/busybox uname -a)"
 echo "[GENERIC-LINUX] CMDLINE=$(/bin/busybox cat /proc/cmdline)"
 echo "========================================"
+if /bin/busybox grep -q "softbmc.crash_test=1" /proc/cmdline; then
+  if [ -x /sbin/modprobe ]; then
+    for m in virtio_pci virtio_mmio virtio_blk vfat nls_cp437 nls_ascii; do
+      /sbin/modprobe "$m" 2>/dev/null || true
+    done
+  fi
+  /bin/busybox sleep 1
+  echo "[GENERIC-LINUX] Running /sbin/soft-bmc-crashloader..."
+  if /sbin/soft-bmc-crashloader; then
+    echo "[GENERIC-LINUX] TRIGGERING_KERNEL_PANIC (sysrq c)"
+    echo 1 > /proc/sys/kernel/sysrq
+    /bin/busybox sync
+    echo c > /proc/sysrq-trigger
+  else
+    echo "[SOFT-BMC-CRASHLOADER] ERROR failed inside generic init"
+  fi
+  /bin/busybox sleep 5
+  /bin/busybox poweroff -f
+fi
 /bin/busybox sleep 2
 /bin/busybox poweroff -f
 GENINIT

@@ -13,6 +13,13 @@ Timeline: `grep "^## \[" doc/log.md | head`.
 
 ---
 
+## [2026-12-07] progress | Completed UKI crash-kernel recovery spike (`soft-bmc-arch-crashkernel`)
+
+- Implemented pure-Rust PE/COFF Type #2 UKI extractor (`uki.rs`), `newc` `cpio` overlay writer (`cpio.rs`), GPT ESP discovery (`esp.rs`), `KEXEC_FILE_ON_CRASH` (`kexec.rs`), `soft-bmc-crashloader` (`580-597 KiB` static `musl`), and crash-mode diagnostics (`GET /v1/diagnostics/crash`) in `soft-bmc-agent`.
+- Discovered that Talos `machined` drops `CAP_SYS_BOOT` for all `ExtensionService` containers and `amd64` Talos builds `virtio_blk` as a module; solved both cleanly and OS-agnostically by having `soft-bmc-agent` inject `rdinit=/soft-bmc-preinit` + embedded ESP UKI at `kexec` time, arming `KEXEC_FILE_ON_CRASH` before `/init` and reclaiming initramfs RAM immediately before `execv("/init")`.
+- Passed automated E2E panic-to-`soft-bmc` recovery on generic Linux and Talos Linux v1.9.5 across `aarch64` (`256M`/`192M`, 15-17s) and `x86_64` OVMF (`256M`/`128M`, 20-43s) with valid ELF `/proc/vmcore`, `crash-context.json`, `:8443` diagnostics API, and dev SSH.
+- Published empirical findings and RAM sweep in [doc/development/2026-12-07-crashkernel-spike.md](development/2026-12-07-crashkernel-spike.md) and closed `soft-bmc-arch-crashkernel` in `bd`.
+
 ## [2026-12-07] progress | Drafted crash-kernel recovery spike plan (`soft-bmc-arch-crashkernel`)
 
 - Verified Talos v1.9.5 (`arm64` + `amd64`) and Debian `amd64` kernel configs directly (`CONFIG_CRASH_RESERVE=y`, `CONFIG_CRASH_DUMP=y`, `CONFIG_PROC_VMCORE=y`, `CONFIG_KEXEC_FILE=y`; legacy `CONFIG_KEXEC` disabled on Talos).

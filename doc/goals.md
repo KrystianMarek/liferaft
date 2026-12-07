@@ -25,10 +25,11 @@ Epic: `soft-bmc-arch`
   boot, OS-agnostic iPXE fronting, and `kexec` into any compatible Linux
   (validated with Talos + a generic Linux) (`soft-bmc-arch-kexec` — results:
   [2026-12-06-qemu-kexec-spike.md](development/2026-12-06-qemu-kexec-spike.md)).
-- [ ] Prove loading the `soft-bmc` UKI (or Rust-extracted `.linux`, `.initrd`,
-  and `.cmdline`) as the Linux crash kernel (`crashkernel=` + `kexec -p`) from
+- [x] Prove loading the `soft-bmc` UKI (or Rust-extracted `.linux`, `.initrd`,
+  and `.cmdline`) as the Linux crash kernel (`crashkernel=` + `kexec_file_load`) from
   Talos and generic Linux, returning to `soft-bmc` on panic
-  (`soft-bmc-arch-crashkernel`).
+  (`soft-bmc-arch-crashkernel` — results:
+  [2026-12-07-crashkernel-spike.md](development/2026-12-07-crashkernel-spike.md)).
 - [ ] Design and spike the generic LVM partitioning template, ESP preservation,
   main-OS positioning, partition/LV resizing, and Talos GPT-vs-LVM
   compatibility (`soft-bmc-arch-lvm`).

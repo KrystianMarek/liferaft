@@ -410,6 +410,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "soft-bmc-crashloader"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+ "soft-bmc-core",
+]
+
+[[package]]
 name = "stable_deref_trait"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

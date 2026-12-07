@@ -2,10 +2,17 @@ use flate2::read::GzDecoder;
 use std::io::Read;
 use thiserror::Error;
 
+/// Linux `kexec_file_load(2)` flags (`include/uapi/linux/kexec.h`).
+pub const KEXEC_FILE_UNLOAD: u64 = 0x0000_0001;
+pub const KEXEC_FILE_ON_CRASH: u64 = 0x0000_0002;
+pub const KEXEC_FILE_NO_INITRAMFS: u64 = 0x0000_0004;
+
 #[derive(Debug, Error)]
 pub enum KexecError {
     #[error("x86_64 5-level paging (LA57) is active in this kernel; boot soft-bmc with `no5lvl` or `CONFIG_X86_5LEVEL=n` to safely kexec into Talos/4-level kernels")]
     La57Active,
+    #[error("no crashkernel memory reserved (/sys/kernel/kexec_crash_size == 0); boot target kernel with `crashkernel=256M`")]
+    NoCrashMemoryReserved,
     #[error("failed to decompress kernel image: {0}")]
     Decompress(String),
     #[error("I/O error: {0}")]
@@ -19,10 +26,10 @@ pub enum KexecError {
 /// Normalize kernel bytes before passing them to `SYS_kexec_file_load`.
 ///
 /// - On `aarch64`, kernels served over iPXE (including Talos `vmlinuz-arm64`)
-///   are frequently gzip-compressed `Image.gz`, whereas Linux `arm64`'s
-///   `kexec_file_load` requires an uncompressed ARM64 `Image` (or EFI zboot).
-/// - Transparently gunzips gzip-framed kernel payloads while leaving x86_64
-///   `bzImage` and raw ARM64 `Image` binaries untouched.
+///   are frequently gzip-compressed `Image.gz` or `EFI_ZBOOT` (`MZ` + `zimg`
+///   with `gzip`/`zstd`), whereas Linux `arm64`'s `kexec_file_load` requires
+///   an uncompressed ARM64 `Image`.
+/// - Leaves x86_64 `bzImage` and raw ARM64 `Image` binaries untouched.
 pub fn normalize_kernel_image(raw: Vec<u8>) -> Result<Vec<u8>, KexecError> {
     if raw.len() >= 2 && raw[0] == 0x1f && raw[1] == 0x8b {
         let mut decoder = GzDecoder::new(&raw[..]);
@@ -83,6 +90,52 @@ pub fn combine_initrds(initrds: &[Vec<u8>]) -> Vec<u8> {
     combined
 }
 
+/// Build the kernel command line for `soft-bmc` when armed as a Linux crash
+/// kernel. Preserves console and platform flags (such as `no5lvl` on `x86_64`),
+/// removes conflicting normal-boot parameters, and appends standard kdump flags.
+pub fn build_crash_cmdline(base_cmdline: &str, extra_args: &[&str]) -> String {
+    let mut tokens: Vec<String> = base_cmdline
+        .split_whitespace()
+        .filter(|tok| {
+            !tok.starts_with("softbmc.mode=")
+                && !tok.starts_with("softbmc.wait=")
+                && !tok.starts_with("crashkernel=")
+                && !tok.starts_with("nr_cpus=")
+                && !tok.starts_with("maxcpus=")
+                && *tok != "reset_devices"
+                && *tok != "quiet"
+        })
+        .map(ToString::to_string)
+        .collect();
+
+    tokens.push("softbmc.mode=crash".to_string());
+    tokens.push("softbmc.wait=1".to_string());
+    tokens.push("nr_cpus=1".to_string());
+    tokens.push("reset_devices".to_string());
+
+    for arg in extra_args {
+        for tok in arg.split_whitespace() {
+            tokens.push(tok.to_string());
+        }
+    }
+
+    tokens.join(" ")
+}
+
+/// Read `/sys/kernel/kexec_crash_loaded` (`true` when `"1"`).
+pub fn is_crash_kernel_loaded() -> Result<bool, std::io::Error> {
+    let raw = std::fs::read_to_string("/sys/kernel/kexec_crash_loaded")?;
+    Ok(raw.trim() == "1")
+}
+
+/// Read `/sys/kernel/kexec_crash_size` (bytes reserved by `crashkernel=`).
+pub fn crash_reserved_bytes() -> Result<u64, std::io::Error> {
+    let raw = std::fs::read_to_string("/sys/kernel/kexec_crash_size")?;
+    raw.trim()
+        .parse::<u64>()
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+}
+
 /// Inspect `/proc/cpuinfo` and `/proc/cmdline` text to detect whether 5-level
 /// paging (`la57`) is likely active without `no5lvl` on `x86_64`.
 pub fn check_la57_risk(cpuinfo: &str, cmdline: &str) -> bool {
@@ -99,8 +152,6 @@ pub fn preflight_x86_la57_check() -> Result<(), KexecError> {
     {
         let cpuinfo = std::fs::read_to_string("/proc/cpuinfo").unwrap_or_default();
         let cmdline = std::fs::read_to_string("/proc/cmdline").unwrap_or_default();
-        // Only warn/fail if /proc/cpuinfo reports active address sizes > 48 bits
-        // or la57 flag without no5lvl.
         let active_57bit_va = cpuinfo
             .lines()
             .any(|l| l.starts_with("address sizes") && l.contains("57 bits virtual"));
@@ -119,18 +170,66 @@ pub fn kexec_file_load_and_boot(
     initrd_blobs: &[Vec<u8>],
     cmdline: &str,
 ) -> Result<(), KexecError> {
-    use std::ffi::CString;
     use std::io::Write;
-    use std::os::fd::FromRawFd;
 
     preflight_x86_la57_check()?;
+    let normalized_len = kexec_file_load_raw(kernel_bytes, initrd_blobs, cmdline, 0)?;
+
+    println!(
+        "[SOFT-BMC] KEXEC_FILE_LOAD_OK normalized_kernel_bytes={} invoking reboot(KEXEC)...",
+        normalized_len
+    );
+    let _ = std::io::stdout().flush();
+    let _ = std::io::stderr().flush();
+    unsafe {
+        libc::sync();
+        let r = libc::reboot(libc::LINUX_REBOOT_CMD_KEXEC);
+        if r != 0 {
+            let err = std::io::Error::last_os_error();
+            return Err(KexecError::Syscall(format!(
+                "reboot(LINUX_REBOOT_CMD_KEXEC) failed: {err}"
+            )));
+        }
+    }
+
+    Ok(())
+}
+
+/// Arm a crash kernel into the reserved `crashkernel=` region using
+/// `memfd_create` + `SYS_kexec_file_load(..., KEXEC_FILE_ON_CRASH)`.
+///
+/// Returns the normalized (decompressed if needed) kernel image length in bytes.
+#[cfg(target_os = "linux")]
+pub fn kexec_file_load_crash(
+    kernel_bytes: Vec<u8>,
+    initrd_blobs: &[Vec<u8>],
+    cmdline: &str,
+) -> Result<usize, KexecError> {
+    if let Ok(reserved) = crash_reserved_bytes() {
+        if reserved == 0 {
+            return Err(KexecError::NoCrashMemoryReserved);
+        }
+    }
+    kexec_file_load_raw(kernel_bytes, initrd_blobs, cmdline, KEXEC_FILE_ON_CRASH)
+}
+
+#[cfg(target_os = "linux")]
+fn kexec_file_load_raw(
+    kernel_bytes: Vec<u8>,
+    initrd_blobs: &[Vec<u8>],
+    cmdline: &str,
+    base_flags: u64,
+) -> Result<usize, KexecError> {
+    use std::ffi::CString;
+    use std::os::fd::FromRawFd;
 
     let kernel = normalize_kernel_image(kernel_bytes)?;
+    let kernel_len = kernel.len();
     let kernel_fd = create_memfd("soft-bmc-kernel", &kernel)?;
 
-    let mut flags: libc::c_ulong = 0;
+    let mut flags: libc::c_ulong = base_flags as libc::c_ulong;
     let initrd_fd = if initrd_blobs.is_empty() {
-        flags |= 0x0000_0004; // KEXEC_FILE_NO_INITRAMFS
+        flags |= KEXEC_FILE_NO_INITRAMFS as libc::c_ulong;
         -1
     } else {
         let combined = combine_initrds(initrd_blobs);
@@ -166,7 +265,6 @@ pub fn kexec_file_load_and_boot(
         )
     };
 
-    // Keep memfds alive until kexec_file_load returns, then close them.
     unsafe {
         let _ = std::fs::File::from_raw_fd(kernel_fd);
         if initrd_fd >= 0 {
@@ -177,29 +275,11 @@ pub fn kexec_file_load_and_boot(
     if rc != 0 {
         let err = std::io::Error::last_os_error();
         return Err(KexecError::Syscall(format!(
-            "SYS_kexec_file_load returned {rc}: {err}"
+            "SYS_kexec_file_load(flags=0x{flags:x}) returned {rc}: {err}"
         )));
     }
 
-    println!(
-        "[SOFT-BMC] KEXEC_FILE_LOAD_OK normalized_kernel_bytes={} invoking reboot(KEXEC)...",
-        kernel.len()
-    );
-    let _ = std::io::stdout().flush();
-    let _ = std::io::stderr().flush();
-    unsafe {
-        libc::sync();
-        // LINUX_REBOOT_CMD_KEXEC = 0x45584543
-        let r = libc::reboot(libc::LINUX_REBOOT_CMD_KEXEC);
-        if r != 0 {
-            let err = std::io::Error::last_os_error();
-            return Err(KexecError::Syscall(format!(
-                "reboot(LINUX_REBOOT_CMD_KEXEC) failed: {err}"
-            )));
-        }
-    }
-
-    Ok(())
+    Ok(kernel_len)
 }
 
 #[cfg(target_os = "linux")]
@@ -225,6 +305,15 @@ pub fn kexec_file_load_and_boot(
     _initrd_blobs: &[Vec<u8>],
     _cmdline: &str,
 ) -> Result<(), KexecError> {
+    Err(KexecError::UnsupportedOs)
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn kexec_file_load_crash(
+    _kernel_bytes: Vec<u8>,
+    _initrd_blobs: &[Vec<u8>],
+    _cmdline: &str,
+) -> Result<usize, KexecError> {
     Err(KexecError::UnsupportedOs)
 }
 
@@ -263,5 +352,21 @@ mod tests {
         let cpuinfo = "flags\t\t: fpu vme la57 avx2\n";
         assert!(check_la57_risk(cpuinfo, "console=ttyS0"));
         assert!(!check_la57_risk(cpuinfo, "console=ttyS0 no5lvl"));
+    }
+
+    #[test]
+    fn builds_crash_cmdline_preserving_platform_flags() {
+        let base = "console=ttyS0,115200 no5lvl quiet loglevel=4 softbmc.profile=dev softbmc.ipxe_url=http://10.0.2.2:18080/auto.ipxe softbmc.wait=0 crashkernel=256M";
+        let crash = build_crash_cmdline(base, &["earlycon=uart8250,io,0x3f8,115200n8"]);
+        assert!(crash.contains("console=ttyS0,115200"));
+        assert!(crash.contains("no5lvl"));
+        assert!(crash.contains("softbmc.mode=crash"));
+        assert!(crash.contains("softbmc.wait=1"));
+        assert!(crash.contains("nr_cpus=1"));
+        assert!(crash.contains("reset_devices"));
+        assert!(crash.contains("earlycon=uart8250,io,0x3f8,115200n8"));
+        assert!(!crash.contains("softbmc.wait=0"));
+        assert!(!crash.contains("crashkernel=256M"));
+        assert!(!crash.contains(" quiet"));
     }
 }
