@@ -13,6 +13,10 @@ Timeline: `grep "^## \[" doc/log.md | head`.
 
 ---
 
+## [2026-12-08] progress | Drafted bare-metal USB bootstrap image plan (`soft-bmc-usb-bootstrap`)
+
+- Saved implementation plan to [doc/plans/2026-12-08-bare-metal-usb-bootstrap-image.md](plans/2026-12-08-bare-metal-usb-bootstrap-image.md) covering bare-metal kernel/NIC/NVMe/USB/framebuffer drivers, multi-NIC carrier-aware DHCP, editable FAT32 `/soft-bmc/config.env` + key-only `authorized_keys`, 512 MiB 4 KiB-cluster ESP GPT USB image for `dd`, booted-USB wipe protection, and QEMU USB+NVMe E2E verification.
+
 ## [2026-12-07] lint | Audited technical claims against upstream primary sources
 
 - Verified technical claims across wiki docs against current upstream sources (`siderolabs/pkgs`, Talos `v1.12`–`v1.14`, `worproject/rpi5-uefi` / `farjanatech/rpi5-uefi`, U-Boot `v2026.07`, `tinkerbell/hook` / `tinkerbell/captain`, LKML, and `systemd.io`).
