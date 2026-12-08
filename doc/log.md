@@ -13,6 +13,10 @@ Timeline: `grep "^## \[" doc/log.md | head`.
 
 ---
 
+## [2026-12-08] progress | Drafted verified boot target, USB-to-NVMe self-install & API contract plan
+
+- Saved implementation plan to [doc/plans/2026-12-08-boot-target-usb-install-and-api-contract.md](plans/2026-12-08-boot-target-usb-install-and-api-contract.md) covering `soft-bmc-boot-target` (P1), `soft-bmc-usb-install` (P1), and `soft-bmc-api-contract` (P2) in dependency order, plus `x86_64` OVMF QEMU UEFI E2E verification.
+
 ## [2026-12-08] progress | Completed P1 storage safety & API mTLS hardening
 
 - Completed all five P1 audit tickets in dependency order:
