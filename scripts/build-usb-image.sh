@@ -21,6 +21,9 @@ set -euo pipefail
 #   SOFT_BMC_GATEWAY              Optional IPv4 default gateway
 #   SOFT_BMC_DNS                  Optional IPv4 DNS server
 #   SOFT_BMC_SSH_AUTHORIZED_KEYS  Optional path to SSH public key(s) file
+#   SOFT_BMC_WIFI_FILE            Optional path to gitignored Wi-Fi credentials file
+#                                 (NETWORK=... / NETWORK_KEY=... or SOFTBMC_WIFI_*)
+#   SOFT_BMC_WPA_SUPPLICANT_CONF  Optional path to raw wpa_supplicant.conf
 
 ARCH="${1:-x86_64}"
 PROFILE="${SOFT_BMC_PROFILE:-dev}"
@@ -32,6 +35,8 @@ STATIC_IP="${SOFT_BMC_STATIC_IP:-}"
 GATEWAY="${SOFT_BMC_GATEWAY:-}"
 DNS="${SOFT_BMC_DNS:-}"
 SSH_KEYS_FILE="${SOFT_BMC_SSH_AUTHORIZED_KEYS:-}"
+WIFI_FILE="${SOFT_BMC_WIFI_FILE:-}"
+WPA_CONF_FILE="${SOFT_BMC_WPA_SUPPLICANT_CONF:-}"
 
 case "${ARCH}" in
   aarch64)
@@ -116,10 +121,32 @@ if [ -n "${SSH_KEYS_FILE}" ]; then
   HAS_KEYS=1
 fi
 
+HAS_WIFI=0
+if [ -n "${WIFI_FILE}" ]; then
+  if [ ! -r "${WIFI_FILE}" ]; then
+    echo "SOFT_BMC_WIFI_FILE is not readable: ${WIFI_FILE}" >&2
+    exit 1
+  fi
+  cp -f "${WIFI_FILE}" "${STAGE_DIR}/wifi.env"
+  chmod 0600 "${STAGE_DIR}/wifi.env"
+  HAS_WIFI=1
+fi
+
+HAS_WPA_CONF=0
+if [ -n "${WPA_CONF_FILE}" ]; then
+  if [ ! -r "${WPA_CONF_FILE}" ]; then
+    echo "SOFT_BMC_WPA_SUPPLICANT_CONF is not readable: ${WPA_CONF_FILE}" >&2
+    exit 1
+  fi
+  cp -f "${WPA_CONF_FILE}" "${STAGE_DIR}/wpa_supplicant.conf"
+  chmod 0600 "${STAGE_DIR}/wpa_supplicant.conf"
+  HAS_WPA_CONF=1
+fi
+
 STAGE_REL="${STAGE_DIR#"${REPO_ROOT}/"}"
 USB_IMG_REL="${OUT_DIR}/soft-bmc-usb-${PROFILE}.img"
 
-echo "==> Building dd-able bare-metal USB bootstrap image (${USB_IMG_REL})..."
+echo "==> Building dd-able bare-metal USB bootstrap image (${USB_IMG_REL}, keys=${HAS_KEYS}, wifi=${HAS_WIFI}, wpa_conf=${HAS_WPA_CONF})..."
 docker run --rm \
   --platform "${DOCKER_PLATFORM}" \
   -v "${REPO_ROOT}:/workspace" \
@@ -131,6 +158,8 @@ docker run --rm \
   -e "ESP_SIZE_MIB=${ESP_SIZE_MIB}" \
   -e "STAGE_REL=${STAGE_REL}" \
   -e "HAS_KEYS=${HAS_KEYS}" \
+  -e "HAS_WIFI=${HAS_WIFI}" \
+  -e "HAS_WPA_CONF=${HAS_WPA_CONF}" \
   -e "USB_IMG_REL=${USB_IMG_REL}" \
   "${BUILDER_IMAGE}" \
   bash -euxo pipefail -c '
@@ -150,6 +179,12 @@ docker run --rm \
     mcopy -i "${ESP_IMG}" "${STAGE_REL}/config.env" ::/soft-bmc/config.env
     if [ "${HAS_KEYS}" = "1" ]; then
       mcopy -i "${ESP_IMG}" "${STAGE_REL}/authorized_keys" ::/soft-bmc/authorized_keys
+    fi
+    if [ "${HAS_WIFI}" = "1" ]; then
+      mcopy -i "${ESP_IMG}" "${STAGE_REL}/wifi.env" ::/soft-bmc/wifi.env
+    fi
+    if [ "${HAS_WPA_CONF}" = "1" ]; then
+      mcopy -i "${ESP_IMG}" "${STAGE_REL}/wpa_supplicant.conf" ::/soft-bmc/wpa_supplicant.conf
     fi
 
     LOADER_CONF="${STAGE_REL}/loader.conf"

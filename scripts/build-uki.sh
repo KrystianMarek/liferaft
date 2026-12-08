@@ -195,6 +195,16 @@ GROUP
       copy_libs /usr/sbin/dropbear
     fi
 
+    if [ "${TARGET}" = "baremetal" ]; then
+      for wbin in /usr/sbin/wpa_supplicant /usr/sbin/rfkill; do
+        if [ -x "${wbin}" ]; then
+          cp -fL "${wbin}" "${ROOTFS}${wbin}"
+          chmod 0755 "${ROOTFS}${wbin}"
+          copy_libs "${wbin}"
+        fi
+      done
+    fi
+
     # Minimal LVM2 configuration for non-udev initramfs operation
     mkdir -p "${ROOTFS}/etc/lvm" "${ROOTFS}/run/lvm" "${ROOTFS}/run/lock/lvm" "${ROOTFS}/mnt"
     cat > "${ROOTFS}/etc/lvm/lvm.conf" <<'"'"'LVMCONF'"'"'
@@ -241,7 +251,7 @@ LVMCONF
 
       BASE_MODS="virtio virtio_ring virtio_pci virtio_pci_modern_dev virtio_pci_legacy_dev virtio_mmio virtio_net virtio_blk virtio_scsi virtio_rng failover net_failover efivarfs vfat fat nls_cp437 nls_ascii nls_iso8859_1 nls_utf8 dm_mod dm_snapshot ext4 xfs crc32c_generic libcrc32c"
       if [ "${TARGET}" = "baremetal" ]; then
-        BM_MODS="nvme nvme_core ahci libahci sd_mod sr_mod usb_storage uas xhci_pci xhci_hcd ehci_pci ehci_hcd ohci_pci uhci_hcd usbhid hid_generic hid_multitouch e1000e e1000 igb igc ixgbe r8169 r8152 cdc_ether cdc_ncm ax88179_178a asix aqc111 smsc95xx alx tg3 bnx2 simpledrm efifb fbcon atkbd i8042 psmouse crc32c_intel"
+        BM_MODS="nvme nvme_core ahci libahci sd_mod sr_mod usb_storage uas xhci_pci xhci_hcd ehci_pci ehci_hcd ohci_pci uhci_hcd usbhid hid_generic hid_multitouch e1000e e1000 igb igc ixgbe r8169 r8152 cdc_ether cdc_ncm ax88179_178a asix aqc111 smsc95xx alx tg3 bnx2 simpledrm efifb fbcon atkbd i8042 psmouse crc32c_intel rfkill cfg80211 mac80211 iwlwifi iwlmvm iwldvm ath9k ath10k_pci ath11k_pci rtw88_pci rtw88_8822ce brcmfmac mt7921e"
         ALL_MODS="${BASE_MODS} ${BM_MODS}"
       else
         ALL_MODS="${BASE_MODS}"
@@ -258,9 +268,35 @@ LVMCONF
     fi
 
     if [ "${TARGET}" = "baremetal" ]; then
+      mkdir -p "${ROOTFS}/lib/firmware"
+      for reg in /lib/firmware/regulatory.db /lib/firmware/regulatory.db.p7s; do
+        [ -e "${reg}" ] && cp -fL "${reg}" "${ROOTFS}/lib/firmware/$(basename "${reg}")"
+      done
+
+      # Bundle latest API revision per modern Intel Wi-Fi family (AX200/AX201/AX210/AX211/BE200/9260/8265/7265D)
+      for fam in cc-a0 Qu- QuZ- ty-a0 so-a0 ma-b0 bz-b0 9000 9260 8265 7265D; do
+        for pnvm in /lib/firmware/iwlwifi-"${fam}"*.pnvm; do
+          [ -e "${pnvm}" ] && cp -fL "${pnvm}" "${ROOTFS}/lib/firmware/"
+        done
+        prefixes="$(find /lib/firmware -maxdepth 1 -name "iwlwifi-${fam}*.ucode" -printf "%f\n" 2>/dev/null | sed -E "s/-[0-9]+\.ucode$//" | sort -u || true)"
+        for prefix in ${prefixes}; do
+          latest="$(find /lib/firmware -maxdepth 1 -name "${prefix}-*.ucode" 2>/dev/null | sort -V | tail -n 1 || true)"
+          [ -n "${latest}" ] && cp -fL "${latest}" "${ROOTFS}/lib/firmware/"
+        done
+      done
+
+      if [ "${ARCH}" = "aarch64" ] && [ -d /lib/firmware/brcm ]; then
+        mkdir -p "${ROOTFS}/lib/firmware/brcm"
+        for bfw in /lib/firmware/brcm/brcmfmac43455-* /lib/firmware/brcm/brcmfmac43456-*; do
+          [ -e "${bfw}" ] && cp -fL "${bfw}" "${ROOTFS}/lib/firmware/brcm/"
+        done
+      fi
+    fi
+
+    if [ "${TARGET}" = "baremetal" ]; then
       cat > "${ROOTFS}/sbin/init-modules.sh" <<'"'"'MODSH'"'"'
 #!/bin/busybox sh
-for m in xhci_pci ehci_pci usb_storage uas sd_mod nvme ahci virtio_pci virtio_mmio virtio_blk virtio_scsi virtio_rng efivarfs vfat nls_cp437 nls_ascii nls_utf8 dm_mod crc32c_generic ext4 xfs simpledrm efifb fbcon i8042 atkbd usbhid hid_generic e1000e e1000 igb igc ixgbe r8169 r8152 cdc_ether cdc_ncm ax88179_178a asix tg3 virtio_net; do
+for m in xhci_pci ehci_pci usb_storage uas sd_mod nvme ahci virtio_pci virtio_mmio virtio_blk virtio_scsi virtio_rng efivarfs vfat nls_cp437 nls_ascii nls_utf8 dm_mod crc32c_generic ext4 xfs simpledrm efifb fbcon i8042 atkbd usbhid hid_generic e1000e e1000 igb igc ixgbe r8169 r8152 cdc_ether cdc_ncm ax88179_178a asix tg3 virtio_net rfkill cfg80211 mac80211 iwlwifi iwlmvm; do
   /sbin/modprobe -b "$m" 2>/dev/null || true
 done
 for alias in $(/bin/busybox cat /sys/bus/pci/devices/*/modalias 2>/dev/null); do

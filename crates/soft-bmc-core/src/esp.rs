@@ -21,6 +21,23 @@ pub struct BootedEsp {
     pub matched_by: &'static str,
 }
 
+#[derive(Clone, PartialEq, Eq)]
+pub struct WifiConfig {
+    pub ssid: String,
+    pub psk: String,
+    pub country: Option<String>,
+}
+
+impl std::fmt::Debug for WifiConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WifiConfig")
+            .field("ssid", &self.ssid)
+            .field("psk", &"<redacted>")
+            .field("country", &self.country)
+            .finish()
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EspBootstrapConfig {
     pub ipxe_url: Option<String>,
@@ -29,6 +46,8 @@ pub struct EspBootstrapConfig {
     pub gateway: Option<String>,
     pub dns: Option<String>,
     pub authorized_keys: Option<String>,
+    pub wifi: Option<WifiConfig>,
+    pub raw_wpa_supplicant_conf: Option<String>,
 }
 
 struct GptPartEntry {
@@ -370,15 +389,103 @@ pub fn parse_config_env(raw: &str) -> EspBootstrapConfig {
     cfg
 }
 
-/// Mount the given ESP partition read-only, read optional `/soft-bmc/config.env`
-/// and `/soft-bmc/authorized_keys`, and unmount immediately.
+/// Parse `/soft-bmc/wifi.env` supporting both `NETWORK`/`NETWORK_KEY`
+/// (plus `NETOWRK_KEY` typo fallback) and `SOFTBMC_WIFI_SSID`/`SOFTBMC_WIFI_PSK`
+/// plus optional `COUNTRY` / `SOFTBMC_WIFI_COUNTRY`.
+pub fn parse_wifi_env(raw: &str) -> Option<WifiConfig> {
+    let mut ssid: Option<String> = None;
+    let mut psk: Option<String> = None;
+    let mut country: Option<String> = None;
+
+    for raw_line in raw.lines() {
+        let line = raw_line.trim_end_matches('\r').trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((k, v)) = line.split_once('=') else {
+            continue;
+        };
+        let key = k.trim();
+        let val = v.trim();
+        let unquoted = if (val.starts_with('"') && val.ends_with('"') && val.len() >= 2)
+            || (val.starts_with('\'') && val.ends_with('\'') && val.len() >= 2)
+        {
+            &val[1..val.len() - 1]
+        } else {
+            val
+        };
+        if unquoted.is_empty() {
+            continue;
+        }
+        match key {
+            "NETWORK" | "SOFTBMC_WIFI_SSID" => ssid = Some(unquoted.to_string()),
+            "NETWORK_KEY" | "NETOWRK_KEY" | "SOFTBMC_WIFI_PSK" => psk = Some(unquoted.to_string()),
+            "COUNTRY" | "SOFTBMC_WIFI_COUNTRY" => {
+                let cc = unquoted.trim().to_ascii_uppercase();
+                if cc.len() == 2 && cc.bytes().all(|b| b.is_ascii_alphabetic()) {
+                    country = Some(cc);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    Some(WifiConfig {
+        ssid: ssid?,
+        psk: psk?,
+        country,
+    })
+}
+
+fn escape_wpa_quoted(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' | '\r' => {}
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// Render a `wpa_supplicant.conf` for WPA2-PSK / WPA3-SAE transition networks.
+pub fn render_wpa_supplicant_conf(cfg: &WifiConfig) -> String {
+    let mut out = String::from("ctrl_interface=/run/wpa_supplicant\nupdate_config=0\n");
+    if let Some(ref cc) = cfg.country {
+        out.push_str(&format!("country={cc}\n"));
+    }
+    let ssid_esc = escape_wpa_quoted(&cfg.ssid);
+    let is_raw_hex_psk = cfg.psk.len() == 64 && cfg.psk.bytes().all(|b| b.is_ascii_hexdigit());
+    let psk_line = if is_raw_hex_psk {
+        format!("    psk={}\n", cfg.psk)
+    } else {
+        format!("    psk=\"{}\"\n", escape_wpa_quoted(&cfg.psk))
+    };
+    out.push_str("network={\n");
+    out.push_str(&format!("    ssid=\"{ssid_esc}\"\n"));
+    out.push_str(&psk_line);
+    out.push_str("    key_mgmt=WPA-PSK SAE\n");
+    out.push_str("    ieee80211w=1\n");
+    out.push_str("    scan_ssid=1\n");
+    out.push_str("}\n");
+    out
+}
+
+/// Mount the given ESP partition read-only, read optional `/soft-bmc/config.env`,
+/// `/soft-bmc/authorized_keys`, `/soft-bmc/wifi.env`, and
+/// `/soft-bmc/wpa_supplicant.conf`, then unmount immediately.
 pub fn read_esp_bootstrap_config(
     esp_part: &Path,
     mount_point: &Path,
 ) -> Result<EspBootstrapConfig, String> {
     mount_vfat_ro(esp_part, mount_point)?;
-    let cfg_path = mount_point.join("soft-bmc").join("config.env");
-    let keys_path = mount_point.join("soft-bmc").join("authorized_keys");
+    let softbmc_dir = mount_point.join("soft-bmc");
+    let cfg_path = softbmc_dir.join("config.env");
+    let keys_path = softbmc_dir.join("authorized_keys");
+    let wifi_path = softbmc_dir.join("wifi.env");
+    let wpa_path = softbmc_dir.join("wpa_supplicant.conf");
 
     let mut cfg = match std::fs::read_to_string(&cfg_path) {
         Ok(raw) => parse_config_env(&raw),
@@ -393,6 +500,16 @@ pub fn read_esp_bootstrap_config(
             .collect();
         if !cleaned.is_empty() {
             cfg.authorized_keys = Some(format!("{}\n", cleaned.join("\n")));
+        }
+    }
+
+    if let Ok(raw_wifi) = std::fs::read_to_string(&wifi_path) {
+        cfg.wifi = parse_wifi_env(&raw_wifi);
+    }
+
+    if let Ok(raw_wpa) = std::fs::read_to_string(&wpa_path) {
+        if !raw_wpa.trim().is_empty() {
+            cfg.raw_wpa_supplicant_conf = Some(raw_wpa);
         }
     }
 
@@ -532,5 +649,50 @@ IGNORED_KEY=foo
         assert_eq!(cfg.static_ip.as_deref(), Some("192.0.2.50/24"));
         assert_eq!(cfg.gateway.as_deref(), Some("192.0.2.1"));
         assert_eq!(cfg.dns.as_deref(), Some("192.0.2.1"));
+    }
+
+    #[test]
+    fn parses_wifi_env_standard_and_softbmc_formats() {
+        let raw_a = "NETWORK=example-iot\nNETWORK_KEY=\"pass-with-spaces 123\"\n";
+        let cfg_a = parse_wifi_env(raw_a).expect("should parse NETWORK/NETWORK_KEY");
+        assert_eq!(cfg_a.ssid, "example-iot");
+        assert_eq!(cfg_a.psk, "pass-with-spaces 123");
+        assert_eq!(cfg_a.country, None);
+
+        let raw_b = "# comment\nSOFTBMC_WIFI_SSID='lab-wifi'\nSOFTBMC_WIFI_PSK='secret-key'\nSOFTBMC_WIFI_COUNTRY=pl\n";
+        let cfg_b = parse_wifi_env(raw_b).expect("should parse SOFTBMC_WIFI_*");
+        assert_eq!(cfg_b.ssid, "lab-wifi");
+        assert_eq!(cfg_b.psk, "secret-key");
+        assert_eq!(cfg_b.country.as_deref(), Some("PL"));
+    }
+
+    #[test]
+    fn renders_wpa_supplicant_conf_and_redacts_debug_output() {
+        let cfg = WifiConfig {
+            ssid: "my\"net".to_string(),
+            psk: "super-secret-psk".to_string(),
+            country: Some("US".to_string()),
+        };
+        let dbg = format!("{cfg:?}");
+        assert!(dbg.contains("my\"net") || dbg.contains("my"));
+        assert!(
+            !dbg.contains("super-secret-psk"),
+            "Debug output must never leak Wi-Fi PSK: {dbg}"
+        );
+
+        let conf = render_wpa_supplicant_conf(&cfg);
+        assert!(conf.contains("country=US"));
+        assert!(conf.contains("ssid=\"my\\\"net\""));
+        assert!(conf.contains("psk=\"super-secret-psk\""));
+        assert!(conf.contains("key_mgmt=WPA-PSK SAE"));
+        assert!(conf.contains("scan_ssid=1"));
+
+        let hex_cfg = WifiConfig {
+            ssid: "hex-net".to_string(),
+            psk: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".to_string(),
+            country: None,
+        };
+        let hex_conf = render_wpa_supplicant_conf(&hex_cfg);
+        assert!(hex_conf.contains(&format!("psk={}\n", hex_cfg.psk)));
     }
 }

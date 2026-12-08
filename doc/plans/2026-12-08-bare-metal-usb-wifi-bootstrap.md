@@ -89,21 +89,21 @@ Wi-Fi credentials or private SSIDs to Git.
 
 ## Tasks
 
-- [ ] **W1 — Gitignore & bare-metal Wi-Fi builder stack:** Add `.secret/` to
+- [x] **W1 — Gitignore & bare-metal Wi-Fi builder stack:** Add `.secret/` to
   `.gitignore`; update `tools/builder/Dockerfile` (`non-free-firmware`,
   `wpasupplicant`, `rfkill`, `wireless-regdb`, `firmware-iwlwifi`,
   `firmware-brcm80211`) and `scripts/build-uki.sh` (`TARGET=baremetal` Wi-Fi
   modules, firmware, `wpa_supplicant`, `rfkill`, `init-modules.sh`).
-- [ ] **W2 — Wi-Fi config loader & agent bring-up:** Extend
+- [x] **W2 — Wi-Fi config loader & agent bring-up:** Extend
   `soft-bmc-core::esp` (`wifi.env` + `wpa_supplicant.conf` generation + unit
   tests) and `soft-bmc-agent` (wired-first with Wi-Fi fallback, `rfkill
   unblock`, `wpa_supplicant` + `udhcpc`, background retry, `tty0` banner +
   `GET /` status without secret leakage).
-- [ ] **W3 — USB image secret injection:** Add `SOFT_BMC_WIFI_FILE` support to
+- [x] **W3 — USB image secret injection:** Add `SOFT_BMC_WIFI_FILE` support to
   `scripts/build-usb-image.sh` (staging via temporary dir, writing
   `/soft-bmc/wifi.env` onto the FAT32 ESP) and document in
   `doc/runbooks/usb-bootstrap.md`.
-- [ ] **W4 — Verification & local USB rebuild:** Run `make lint`,
+- [x] **W4 — Verification & local USB rebuild:** Run `make lint`,
   `make test-unit`, verify UKI Wi-Fi payload (`wpa_supplicant` + `iwlwifi` +
   `iwlwifi-cc-a0-*` + `regulatory.db`), pass `make test-qemu-usb ARCH=x86_64`
   and `pre-commit`, and build the local USB image with the user's gitignored

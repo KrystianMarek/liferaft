@@ -63,8 +63,11 @@ SMEE_LOG="${LOG_DIR}/usb-bootstrap.smee.log"
 SSH_KEY="${LOG_DIR}/usb-test-id_ed25519"
 VARS_TMP="$(mktemp -t soft-bmc-usb-efivars.XXXXXX.fd)"
 CFG_TMP="${LOG_DIR}/usb-test-config.env"
+WIFI_TMP="${LOG_DIR}/usb-test-wifi.env"
+TEST_WIFI_SSID="test-bootstrap-wifi"
+TEST_WIFI_PSK="test-secret-must-not-leak-98765"
 
-rm -f "${WORK_USB}" "${WORK_NVME}" "${SERIAL_LOG}" "${SMEE_LOG}" "${SSH_KEY}" "${SSH_KEY}.pub" "${CFG_TMP}"
+rm -f "${WORK_USB}" "${WORK_NVME}" "${SERIAL_LOG}" "${SMEE_LOG}" "${SSH_KEY}" "${SSH_KEY}.pub" "${CFG_TMP}" "${WIFI_TMP}"
 
 SMEE_PID=""
 QEMU_PID=""
@@ -77,7 +80,7 @@ cleanup() {
     kill "${SMEE_PID}" 2>/dev/null || true
     wait "${SMEE_PID}" 2>/dev/null || true
   fi
-  rm -f "${VARS_TMP}" "${SSH_KEY}" "${SSH_KEY}.pub" "${CFG_TMP}"
+  rm -f "${VARS_TMP}" "${SSH_KEY}" "${SSH_KEY}.pub" "${CFG_TMP}" "${WIFI_TMP}"
 }
 trap cleanup EXIT
 
@@ -103,8 +106,14 @@ SOFTBMC_WAIT=1
 SOFTBMC_IPXE_URL="http://10.0.2.2:${PORT}/auto.ipxe"
 CFG
 
+cat > "${WIFI_TMP}" <<WIFI
+NETWORK="${TEST_WIFI_SSID}"
+NETWORK_KEY="${TEST_WIFI_PSK}"
+WIFI
+
 WORK_USB_REL="${WORK_USB#"${REPO_ROOT}/"}"
 CFG_REL="${CFG_TMP#"${REPO_ROOT}/"}"
+WIFI_REL="${WIFI_TMP#"${REPO_ROOT}/"}"
 PUB_REL="${SSH_KEY#"${REPO_ROOT}/"}.pub"
 
 docker run --rm \
@@ -114,6 +123,7 @@ docker run --rm \
   "soft-bmc-builder:${ARCH}" \
   bash -euo pipefail -c "
     mcopy -o -i '${WORK_USB_REL}@@1M' '${CFG_REL}' ::/soft-bmc/config.env
+    mcopy -o -i '${WORK_USB_REL}@@1M' '${WIFI_REL}' ::/soft-bmc/wifi.env
     mcopy -o -i '${WORK_USB_REL}@@1M' '${PUB_REL}' ::/soft-bmc/authorized_keys
   "
 
@@ -227,6 +237,35 @@ if ssh -o BatchMode=yes -o IdentitiesOnly=yes -o PubkeyAuthentication=no -o Stri
   exit 1
 fi
 echo "  [OK] Key-only SSH verified (ed25519 login ok -> ${SSH_OUT}; unauthenticated login rejected)"
+
+# 3b) Verify Wi-Fi stack binaries, firmware, modules, and rendered /run/wpa_supplicant.conf inside live UKI
+WIFI_CHECK_CMD='
+  set -e
+  /usr/sbin/wpa_supplicant -v | /bin/busybox head -n 1
+  test -x /usr/sbin/rfkill
+  test -s /lib/firmware/regulatory.db
+  test -s /lib/firmware/regulatory.db.p7s
+  test -s /run/wpa_supplicant.conf
+  /bin/busybox grep -q "key_mgmt=WPA-PSK SAE" /run/wpa_supplicant.conf
+'
+if [ "${ARCH}" = "x86_64" ]; then
+  WIFI_CHECK_CMD="${WIFI_CHECK_CMD}
+  /bin/busybox ls /lib/firmware/iwlwifi-cc-a0-*.ucode >/dev/null
+  /sbin/modprobe --dry-run iwlwifi
+  /sbin/modprobe --dry-run iwlmvm
+"
+fi
+WPA_VER="$(ssh -i "${SSH_KEY}" -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10 -p "${SSH_PORT}" root@127.0.0.1 "${WIFI_CHECK_CMD}" 2>/dev/null)"
+if echo "${STATUS_JSON}" | grep -Fq "${TEST_WIFI_PSK}"; then
+  echo "ERROR: Wi-Fi PSK leaked in GET / JSON!" >&2
+  exit 1
+fi
+if grep -Fq "${TEST_WIFI_PSK}" "${SERIAL_LOG}"; then
+  echo "ERROR: Wi-Fi PSK leaked in serial log!" >&2
+  exit 1
+fi
+grep -Fq "wifi_ssid=${TEST_WIFI_SSID}" "${SERIAL_LOG}"
+echo "  [OK] Wi-Fi stack verified inside live UKI (${WPA_VER}; regulatory.db + iwlwifi/iwlmvm + AX200 firmware present; zero PSK leakage)"
 
 # 4) Verify /v1/storage/inspect sees removable USB disk AND blank /dev/nvme0n1
 INSPECT_JSON="$(curl -fsS "http://127.0.0.1:${API_PORT}/v1/storage/inspect")"

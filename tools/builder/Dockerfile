@@ -63,4 +63,19 @@ RUN set -eux; \
     apt-get install -y --no-install-recommends "$bm_kpkg"; \
     rm -rf /var/lib/apt/lists/*
 
+# Bare-metal Wi-Fi stack (wpa_supplicant, rfkill, regulatory DB, and Wi-Fi
+# firmware for Intel x86_64 and Broadcom/RPi arm64 targets).
+RUN set -eux; \
+    if [ -f /etc/apt/sources.list.d/debian.sources ]; then \
+      sed -i 's/^Components: main$/Components: main non-free-firmware/' /etc/apt/sources.list.d/debian.sources; \
+    fi; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends \
+      wpasupplicant \
+      rfkill \
+      wireless-regdb \
+      firmware-iwlwifi \
+      firmware-brcm80211; \
+    rm -rf /var/lib/apt/lists/*
+
 WORKDIR /workspace

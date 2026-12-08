@@ -16,8 +16,9 @@ internal storage has not yet been provisioned.
 
 - Docker (for the reproducible multi-arch UKI and GPT image builder)
 - A USB flash drive of **>= 1 GiB**
-- Wired Ethernet (onboard NIC or USB-C Ethernet adapter) connected to the
-  target machine
+- Wired Ethernet (onboard NIC or USB-C Ethernet adapter) **or** a Wi-Fi
+  network (WPA2-PSK / WPA3-SAE) with credentials in a gitignored local file
+  (e.g. `.secret/wifi`)
 - Optional: an SSH public key file (e.g. `~/.ssh/id_ed25519.pub`) for key-only
   SSH access in the `dev` profile
 
@@ -28,6 +29,9 @@ internal storage has not yet been provisioned.
 ```bash
 # Optional: embed an SSH public key for key-only Dropbear SSH in dev mode
 export SOFT_BMC_SSH_AUTHORIZED_KEYS="$HOME/.ssh/id_ed25519.pub"
+
+# Optional: inject gitignored Wi-Fi credentials (NETWORK=... / NETWORK_KEY=...)
+# export SOFT_BMC_WIFI_FILE=".secret/wifi"
 
 # Optional: pre-populate an iPXE URL (defaults to wait mode SOFTBMC_WAIT=1)
 # export SOFT_BMC_IPXE_URL="http://192.0.2.10:8080/auto.ipxe"
@@ -94,6 +98,14 @@ Re-mount the `SOFTBMCUSB` FAT32 partition on macOS or Linux and edit:
   - One or more OpenSSH public keys. When present in the `dev` profile,
     Dropbear enforces key-only authentication (`-s -g`) and rejects password
     logins.
+- `/soft-bmc/wifi.env` (optional, for Wi-Fi-only hosts):
+  - Key-value Wi-Fi credentials (`NETWORK=<ssid>` / `NETWORK_KEY=<psk>` or
+    `SOFTBMC_WIFI_SSID=<ssid>` / `SOFTBMC_WIFI_PSK=<psk>`, plus optional
+    `SOFTBMC_WIFI_COUNTRY=<CC>`). Wired Ethernet is always preferred when
+    link carrier is present; when no wired link is available, `soft-bmc`
+    automatically unblocks `rfkill`, associates via `wpa_supplicant`, and runs
+    DHCP (or applies static IP overrides). You may also place a raw
+    `/soft-bmc/wpa_supplicant.conf` for custom networks.
 
 Eject cleanly (`diskutil eject /dev/diskN` on macOS or `sudo sync && sudo
 umount` on Linux).

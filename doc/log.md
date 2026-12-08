@@ -13,6 +13,12 @@ Timeline: `grep "^## \[" doc/log.md | head`.
 
 ---
 
+## [2026-12-08] progress | Completed bare-metal USB Wi-Fi bootstrap stack (`soft-bmc-usb-wifi`)
+
+- Added `.secret/` to `.gitignore`, enabled Debian `non-free-firmware` in `tools/builder/Dockerfile`, and bundled `wpa_supplicant`, `rfkill`, `regulatory.db*`, Wi-Fi kernel modules (`iwlwifi`/`iwlmvm`/etc.), and latest modern Intel/Broadcom Wi-Fi firmware into `TARGET=baremetal` UKIs (`37.4 MiB` `x86_64`).
+- Implemented `WifiConfig` parsing (`/soft-bmc/wifi.env` + `/soft-bmc/wpa_supplicant.conf`), redacted `Debug`, and `wpa_supplicant.conf` rendering in `soft-bmc-core::esp` (28 passing unit tests), wired-first Wi-Fi fallback + background retry in `soft-bmc-agent`, and `SOFT_BMC_WIFI_FILE` injection in `scripts/build-usb-image.sh`.
+- Verified live inside QEMU/OVMF via `make test-qemu-usb ARCH=x86_64` (`wpa_supplicant v2.10`, `rfkill`, `regulatory.db`, `iwlwifi`/`iwlmvm`, `iwlwifi-cc-a0-77.ucode`, rendered `/run/wpa_supplicant.conf`, zero PSK leakage), updated [doc/runbooks/usb-bootstrap.md](runbooks/usb-bootstrap.md), and closed `soft-bmc-usb-wifi` in `bd`.
+
 ## [2026-12-08] progress | Drafted bare-metal USB Wi-Fi bootstrap plan (`soft-bmc-usb-wifi`)
 
 - Created `bd` ticket `soft-bmc-usb-wifi` (P1) and saved implementation plan to [doc/plans/2026-12-08-bare-metal-usb-wifi-bootstrap.md](plans/2026-12-08-bare-metal-usb-wifi-bootstrap.md) covering `wpa_supplicant`, `rfkill`, `wireless-regdb`, Wi-Fi kernel modules and Intel/Broadcom firmware in `TARGET=baremetal`, gitignored `SOFT_BMC_WIFI_FILE` injection into `/soft-bmc/wifi.env`, and wired-first Wi-Fi fallback in `soft-bmc-agent`.

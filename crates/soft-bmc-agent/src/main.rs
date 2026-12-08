@@ -1,8 +1,8 @@
 use serde::{Deserialize, Serialize};
 use soft_bmc_core::cpio::{build_newc_archive, CpioFile};
 use soft_bmc_core::esp::{
-    detect_booted_esp_with_retry, read_esp_bootstrap_config, read_local_esp_uki, BootedEsp,
-    EspBootstrapConfig,
+    detect_booted_esp_with_retry, read_esp_bootstrap_config, read_local_esp_uki,
+    render_wpa_supplicant_conf, BootedEsp, EspBootstrapConfig,
 };
 use soft_bmc_core::ipxe::{evaluate, BootSpec, EvalContext, IpxeAction};
 use soft_bmc_core::kexec::kexec_file_load_and_boot;
@@ -35,6 +35,14 @@ struct NetworkStatus {
     mac: Option<String>,
     ipv4: Option<String>,
     mode: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    wifi_ssid: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+struct PreparedWifi {
+    conf_path: String,
+    ssid_label: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -82,14 +90,20 @@ fn main() {
         .and_then(|esp| {
             match read_esp_bootstrap_config(&esp.part_path, Path::new("/run/soft-bmc-esp")) {
                 Ok(cfg) => {
+                    let wifi_label = cfg
+                        .wifi
+                        .as_ref()
+                        .map(|w| w.ssid.as_str())
+                        .or_else(|| cfg.raw_wpa_supplicant_conf.as_ref().map(|_| "custom-wpa"));
                     println!(
-                        "[SOFT-BMC] ESP_CONFIG_LOADED part={} matched_by={} usb={} ipxe_override={} wait_override={} keys={}",
+                        "[SOFT-BMC] ESP_CONFIG_LOADED part={} matched_by={} usb={} ipxe_override={} wait_override={} keys={} wifi_ssid={}",
                         esp.part_path.display(),
                         esp.matched_by,
                         esp.is_usb_bootstrap,
                         cfg.ipxe_url.as_deref().unwrap_or("none"),
                         cfg.wait.map(|w| if w { "1" } else { "0" }).unwrap_or("none"),
-                        cfg.authorized_keys.is_some()
+                        cfg.authorized_keys.is_some(),
+                        wifi_label.unwrap_or("none"),
                     );
                     Some(cfg)
                 }
@@ -158,11 +172,13 @@ fn main() {
         ipxe_url.as_deref().unwrap_or("none")
     );
 
+    let prepared_wifi = prepare_wifi_config(&esp_cfg);
     let net_status = configure_network(
         ip_cfg.as_deref(),
         gw_cfg.as_deref(),
         dns_cfg.as_deref(),
         is_usb_bootstrap,
+        prepared_wifi.as_ref(),
     );
 
     let ssh_mode = if profile == "dev" {
@@ -216,8 +232,14 @@ fn main() {
     };
     start_status_server(Arc::clone(&status), protected_usb_disk);
 
-    if is_usb_bootstrap && net_status.ipv4.is_none() && ip_cfg.is_none() {
-        spawn_background_dhcp_retry(Arc::clone(&status));
+    if is_usb_bootstrap && net_status.ipv4.is_none() {
+        spawn_background_network_retry(
+            Arc::clone(&status),
+            ip_cfg.clone(),
+            gw_cfg.clone(),
+            dns_cfg.clone(),
+            prepared_wifi.clone(),
+        );
     }
 
     print_console_banner(&status);
@@ -271,6 +293,10 @@ fn print_console_banner(status: &Arc<Mutex<AgentStatus>>) {
         })
         .unwrap_or_else(|_| "unknown".to_string());
 
+    let net_mode_display = match &s.network.wifi_ssid {
+        Some(ssid) => format!("{}, ssid={ssid}", s.network.mode),
+        None => s.network.mode.clone(),
+    };
     let banner = format!(
         concat!(
             "============================================================\n",
@@ -289,7 +315,7 @@ fn print_console_banner(status: &Arc<Mutex<AgentStatus>>) {
         s.network.iface.as_deref().unwrap_or("none"),
         s.network.mac.as_deref().unwrap_or("unknown"),
         s.network.ipv4.as_deref().unwrap_or("pending"),
-        s.network.mode,
+        net_mode_display,
         s.network.ipv4.as_deref().unwrap_or("0.0.0.0"),
         s.ssh_mode,
         s.booted_disk.as_deref().unwrap_or("unknown"),
@@ -815,6 +841,44 @@ fn list_wired_ifaces() -> Vec<String> {
     names
 }
 
+fn list_wireless_ifaces() -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir("/sys/class/net") else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = entries
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| n != "lo" && Path::new(&format!("/sys/class/net/{n}/wireless")).exists())
+        .collect();
+    names.sort();
+    names
+}
+
+fn prepare_wifi_config(esp_cfg: &EspBootstrapConfig) -> Option<PreparedWifi> {
+    let (content, ssid_label) = if let Some(ref raw) = esp_cfg.raw_wpa_supplicant_conf {
+        (raw.clone(), esp_cfg.wifi.as_ref().map(|w| w.ssid.clone()))
+    } else {
+        let wifi = esp_cfg.wifi.as_ref()?;
+        (render_wpa_supplicant_conf(wifi), Some(wifi.ssid.clone()))
+    };
+
+    let _ = std::fs::create_dir_all("/run/wpa_supplicant");
+    let conf_path = "/run/wpa_supplicant.conf";
+    if let Err(e) = std::fs::write(conf_path, content) {
+        eprintln!("[SOFT-BMC] WARN failed to write {conf_path}: {e}");
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(conf_path, std::fs::Permissions::from_mode(0o600));
+    }
+    Some(PreparedWifi {
+        conf_path: conf_path.to_string(),
+        ssid_label,
+    })
+}
+
 fn iface_has_carrier(iface: &str) -> bool {
     if let Ok(c) = std::fs::read_to_string(format!("/sys/class/net/{iface}/carrier")) {
         if c.trim() == "1" {
@@ -859,13 +923,231 @@ fn read_iface_ipv4(iface: &str) -> Option<String> {
 }
 
 fn detect_primary_mac() -> Option<String> {
-    let mut ifaces = list_wired_ifaces();
-    ifaces.sort_by_key(|i| (!iface_has_carrier(i), i.clone()));
-    for iface in ifaces {
+    let mut wired = list_wired_ifaces();
+    wired.sort_by_key(|i| {
+        (
+            read_iface_ipv4(i).is_none(),
+            !iface_has_carrier(i),
+            i.clone(),
+        )
+    });
+    for iface in &wired {
+        if read_iface_ipv4(iface).is_some() || iface_has_carrier(iface) {
+            if let Some(mac) = read_iface_mac(iface) {
+                return Some(mac);
+            }
+        }
+    }
+    let mut wireless = list_wireless_ifaces();
+    wireless.sort_by_key(|i| {
+        (
+            read_iface_ipv4(i).is_none(),
+            !iface_has_carrier(i),
+            i.clone(),
+        )
+    });
+    for iface in &wireless {
+        if read_iface_ipv4(iface).is_some() || iface_has_carrier(iface) {
+            if let Some(mac) = read_iface_mac(iface) {
+                return Some(mac);
+            }
+        }
+    }
+    for iface in wired.into_iter().chain(wireless) {
         if let Some(mac) = read_iface_mac(&iface) {
             return Some(mac);
         }
     }
+    None
+}
+
+fn apply_static_ipv4(
+    iface: &str,
+    ip_cidr: &str,
+    gateway: Option<&str>,
+    dns: Option<&str>,
+    mode: &str,
+    wifi_ssid: Option<String>,
+) -> NetworkStatus {
+    let _ = Command::new("/bin/busybox")
+        .args(["ip", "addr", "flush", "dev", iface])
+        .status();
+    let _ = Command::new("/bin/busybox")
+        .args(["ip", "addr", "add", ip_cidr, "dev", iface])
+        .status();
+    let gw = gateway.or_else(|| {
+        if ip_cidr.starts_with("10.0.2.") {
+            Some("10.0.2.2")
+        } else {
+            None
+        }
+    });
+    if let Some(gw_ip) = gw {
+        let _ = Command::new("/bin/busybox")
+            .args([
+                "ip", "route", "replace", "default", "via", gw_ip, "dev", iface,
+            ])
+            .status();
+    }
+    if let Some(dns_ip) = dns {
+        let _ = std::fs::write("/etc/resolv.conf", format!("nameserver {dns_ip}\n"));
+    }
+    let mac = read_iface_mac(iface);
+    let ipv4 = Some(ip_cidr.split('/').next().unwrap_or(ip_cidr).to_string());
+    println!(
+        "[SOFT-BMC] NET_UP iface={iface} mac={} mode={mode} ip={ip_cidr}",
+        mac.as_deref().unwrap_or("unknown")
+    );
+    NetworkStatus {
+        iface: Some(iface.to_string()),
+        mac,
+        ipv4,
+        mode: mode.to_string(),
+        wifi_ssid,
+    }
+}
+
+fn run_udhcpc(iface: &str, tries: &str, interval: &str) -> bool {
+    Command::new("/bin/busybox")
+        .args([
+            "udhcpc",
+            "-i",
+            iface,
+            "-n",
+            "-q",
+            "-t",
+            tries,
+            "-T",
+            interval,
+            "-s",
+            "/etc/udhcpc.script",
+        ])
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+fn connect_wifi(
+    wifi: &PreparedWifi,
+    static_ip: Option<&str>,
+    gateway: Option<&str>,
+    dns: Option<&str>,
+) -> Option<NetworkStatus> {
+    if !Path::new("/usr/sbin/wpa_supplicant").exists() {
+        eprintln!("[SOFT-BMC] WARN Wi-Fi configured but /usr/sbin/wpa_supplicant is not present");
+        return None;
+    }
+
+    if Path::new("/usr/sbin/rfkill").exists() {
+        let _ = Command::new("/usr/sbin/rfkill")
+            .args(["unblock", "all"])
+            .status();
+    }
+
+    // Wait briefly for async firmware load (e.g. iwlwifi + iwlmvm) to register wlan*
+    let mut wlans = Vec::new();
+    for _ in 0..32 {
+        wlans = list_wireless_ifaces();
+        if !wlans.is_empty() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(250));
+    }
+    if wlans.is_empty() {
+        eprintln!("[SOFT-BMC] WARN Wi-Fi configured but no wireless interface appeared");
+        return None;
+    }
+
+    let iface = wlans[0].clone();
+    println!(
+        "[SOFT-BMC] WIFI_CONNECTING iface={iface} ssid={}",
+        wifi.ssid_label.as_deref().unwrap_or("custom-wpa")
+    );
+    let _ = Command::new("/bin/busybox")
+        .args(["ip", "link", "set", &iface, "up"])
+        .status();
+
+    let pid_file = "/run/wpa_supplicant.pid";
+    if let Ok(old_pid) = std::fs::read_to_string(pid_file) {
+        let trimmed = old_pid.trim();
+        if !trimmed.is_empty() {
+            let _ = Command::new("/bin/busybox")
+                .args(["kill", trimmed])
+                .status();
+            thread::sleep(Duration::from_millis(200));
+        }
+    }
+    let _ = std::fs::remove_file(format!("/run/wpa_supplicant/{iface}"));
+
+    let started = Command::new("/usr/sbin/wpa_supplicant")
+        .args([
+            "-B",
+            "-i",
+            &iface,
+            "-c",
+            &wifi.conf_path,
+            "-D",
+            "nl80211",
+            "-P",
+            pid_file,
+            "-f",
+            "/run/wpa_supplicant.log",
+        ])
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if !started {
+        eprintln!("[SOFT-BMC] WARN wpa_supplicant failed to start on {iface}");
+        return None;
+    }
+
+    let mut associated = false;
+    for _ in 0..50 {
+        if iface_has_carrier(&iface) {
+            associated = true;
+            break;
+        }
+        thread::sleep(Duration::from_millis(500));
+    }
+    if !associated {
+        eprintln!("[SOFT-BMC] WARN Wi-Fi association timed out on {iface}");
+        return None;
+    }
+    println!(
+        "[SOFT-BMC] WIFI_ASSOCIATED iface={iface} ssid={}",
+        wifi.ssid_label.as_deref().unwrap_or("custom-wpa")
+    );
+
+    if let Some(ip_cidr) = static_ip {
+        return Some(apply_static_ipv4(
+            &iface,
+            ip_cidr,
+            gateway,
+            dns,
+            "wifi-static",
+            wifi.ssid_label.clone(),
+        ));
+    }
+
+    if run_udhcpc(&iface, "6", "2") {
+        let mac = read_iface_mac(&iface);
+        let ipv4 = read_iface_ipv4(&iface);
+        println!(
+            "[SOFT-BMC] NET_UP iface={iface} mac={} mode=wifi-dhcp ssid={} ip={}",
+            mac.as_deref().unwrap_or("unknown"),
+            wifi.ssid_label.as_deref().unwrap_or("custom-wpa"),
+            ipv4.as_deref().unwrap_or("unknown")
+        );
+        return Some(NetworkStatus {
+            iface: Some(iface),
+            mac,
+            ipv4,
+            mode: "wifi-dhcp".to_string(),
+            wifi_ssid: wifi.ssid_label.clone(),
+        });
+    }
+
+    eprintln!("[SOFT-BMC] WARN Wi-Fi associated on {iface} but DHCP did not obtain a lease");
     None
 }
 
@@ -874,134 +1156,116 @@ fn configure_network(
     gateway: Option<&str>,
     dns: Option<&str>,
     is_usb_bootstrap: bool,
+    wifi: Option<&PreparedWifi>,
 ) -> NetworkStatus {
     let _ = Command::new("/bin/busybox")
         .args(["ip", "link", "set", "lo", "up"])
         .status();
 
-    let mut ifaces = Vec::new();
-    for _ in 0..25 {
-        ifaces = list_wired_ifaces();
-        if !ifaces.is_empty() {
+    let mut wired = Vec::new();
+    let probe_steps = if wifi.is_some() { 10 } else { 25 };
+    for _ in 0..probe_steps {
+        wired = list_wired_ifaces();
+        if !wired.is_empty() {
             break;
         }
         thread::sleep(Duration::from_millis(200));
     }
 
-    if ifaces.is_empty() {
-        eprintln!("[SOFT-BMC] WARN no wired physical network interface found");
-        return NetworkStatus {
-            mode: "no-nic".to_string(),
-            ..Default::default()
-        };
-    }
-
-    for iface in &ifaces {
+    for iface in &wired {
         let _ = Command::new("/bin/busybox")
             .args(["ip", "link", "set", iface, "up"])
             .status();
     }
 
     // Allow link negotiation / carrier detection across all wired NICs
-    let wait_steps = if is_usb_bootstrap { 20 } else { 10 };
+    let wait_steps = if !wired.is_empty() {
+        if wifi.is_some() {
+            12
+        } else if is_usb_bootstrap {
+            20
+        } else {
+            10
+        }
+    } else {
+        0
+    };
     for _ in 0..wait_steps {
-        if ifaces.iter().any(|i| iface_has_carrier(i)) {
+        if wired.iter().any(|i| iface_has_carrier(i)) {
             break;
         }
         thread::sleep(Duration::from_millis(250));
     }
 
-    ifaces.sort_by_key(|i| (!iface_has_carrier(i), i.clone()));
+    wired.sort_by_key(|i| (!iface_has_carrier(i), i.clone()));
+    let wired_has_carrier = wired.iter().any(|i| iface_has_carrier(i));
 
     if let Some(ip_cidr) = static_ip {
-        let iface = ifaces[0].clone();
-        let _ = Command::new("/bin/busybox")
-            .args(["ip", "addr", "flush", "dev", &iface])
-            .status();
-        let _ = Command::new("/bin/busybox")
-            .args(["ip", "addr", "add", ip_cidr, "dev", &iface])
-            .status();
-        let gw = gateway.or_else(|| {
-            if ip_cidr.starts_with("10.0.2.") {
-                Some("10.0.2.2")
-            } else {
-                None
+        if wired_has_carrier || (wifi.is_none() && !wired.is_empty()) {
+            return apply_static_ipv4(&wired[0], ip_cidr, gateway, dns, "static", None);
+        }
+    }
+
+    if !wired.is_empty() && (wired_has_carrier || wifi.is_none()) {
+        let dhcp_tries = if is_usb_bootstrap { "6" } else { "5" };
+        let dhcp_interval = if is_usb_bootstrap { "2" } else { "1" };
+        for iface in &wired {
+            if wifi.is_some() && !iface_has_carrier(iface) {
+                continue;
             }
-        });
-        if let Some(gw_ip) = gw {
-            let _ = Command::new("/bin/busybox")
-                .args([
-                    "ip", "route", "replace", "default", "via", gw_ip, "dev", &iface,
-                ])
-                .status();
+            if run_udhcpc(iface, dhcp_tries, dhcp_interval) {
+                let mac = read_iface_mac(iface);
+                let ipv4 = read_iface_ipv4(iface);
+                println!(
+                    "[SOFT-BMC] NET_UP iface={iface} mac={} mode=dhcp ip={}",
+                    mac.as_deref().unwrap_or("unknown"),
+                    ipv4.as_deref().unwrap_or("unknown")
+                );
+                return NetworkStatus {
+                    iface: Some(iface.clone()),
+                    mac,
+                    ipv4,
+                    mode: "dhcp".to_string(),
+                    wifi_ssid: None,
+                };
+            }
         }
-        if let Some(dns_ip) = dns {
-            let _ = std::fs::write("/etc/resolv.conf", format!("nameserver {dns_ip}\n"));
+    }
+
+    if let Some(wifi_cfg) = wifi {
+        if let Some(net) = connect_wifi(wifi_cfg, static_ip, gateway, dns) {
+            return net;
         }
-        let mac = read_iface_mac(&iface);
-        let ipv4 = Some(ip_cidr.split('/').next().unwrap_or(ip_cidr).to_string());
-        println!(
-            "[SOFT-BMC] NET_UP iface={iface} mac={} mode=static ip={ip_cidr}",
-            mac.as_deref().unwrap_or("unknown")
-        );
+    }
+
+    let primary = wired
+        .first()
+        .cloned()
+        .or_else(|| list_wireless_ifaces().into_iter().next());
+    let Some(primary) = primary else {
+        eprintln!("[SOFT-BMC] WARN no physical wired or wireless network interface found");
         return NetworkStatus {
-            iface: Some(iface),
-            mac,
-            ipv4,
-            mode: "static".to_string(),
+            mode: "no-nic".to_string(),
+            ..Default::default()
         };
-    }
+    };
 
-    let dhcp_tries = if is_usb_bootstrap { "6" } else { "5" };
-    let dhcp_interval = if is_usb_bootstrap { "2" } else { "1" };
-    for iface in &ifaces {
-        let dhcp_ok = Command::new("/bin/busybox")
-            .args([
-                "udhcpc",
-                "-i",
-                iface,
-                "-n",
-                "-q",
-                "-t",
-                dhcp_tries,
-                "-T",
-                dhcp_interval,
-                "-s",
-                "/etc/udhcpc.script",
-            ])
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
-
-        if dhcp_ok {
-            let mac = read_iface_mac(iface);
-            let ipv4 = read_iface_ipv4(iface);
-            println!(
-                "[SOFT-BMC] NET_UP iface={iface} mac={} mode=dhcp ip={}",
-                mac.as_deref().unwrap_or("unknown"),
-                ipv4.as_deref().unwrap_or("unknown")
-            );
-            return NetworkStatus {
-                iface: Some(iface.clone()),
-                mac,
-                ipv4,
-                mode: "dhcp".to_string(),
-            };
-        }
-    }
-
-    let primary = ifaces[0].clone();
     let mac = read_iface_mac(&primary);
     if is_usb_bootstrap {
+        let pending_mode = if wifi.is_some() {
+            "wifi-pending"
+        } else {
+            "dhcp-pending"
+        };
         eprintln!(
-            "[SOFT-BMC] WARN DHCP did not obtain a lease on {:?}; retrying in background",
-            ifaces
+            "[SOFT-BMC] WARN network not yet ready (mode={pending_mode}); retrying in background"
         );
         NetworkStatus {
             iface: Some(primary),
             mac,
             ipv4: None,
-            mode: "dhcp-pending".to_string(),
+            mode: pending_mode.to_string(),
+            wifi_ssid: wifi.and_then(|w| w.ssid_label.clone()),
         }
     } else {
         let _ = Command::new("/bin/busybox")
@@ -1016,42 +1280,45 @@ fn configure_network(
             mac,
             ipv4: Some("10.0.2.15".to_string()),
             mode: "fallback-slirp".to_string(),
+            wifi_ssid: None,
         }
     }
 }
 
-fn spawn_background_dhcp_retry(status: Arc<Mutex<AgentStatus>>) {
+fn spawn_background_network_retry(
+    status: Arc<Mutex<AgentStatus>>,
+    static_ip: Option<String>,
+    gateway: Option<String>,
+    dns: Option<String>,
+    wifi: Option<PreparedWifi>,
+) {
     thread::spawn(move || loop {
         thread::sleep(Duration::from_secs(15));
-        let mut ifaces = list_wired_ifaces();
-        for iface in &ifaces {
+        let mut wired = list_wired_ifaces();
+        for iface in &wired {
             let _ = Command::new("/bin/busybox")
                 .args(["ip", "link", "set", iface, "up"])
                 .status();
         }
-        ifaces.sort_by_key(|i| (!iface_has_carrier(i), i.clone()));
-        for iface in &ifaces {
+        wired.sort_by_key(|i| (!iface_has_carrier(i), i.clone()));
+        for iface in &wired {
             if !iface_has_carrier(iface) {
                 continue;
             }
-            let ok = Command::new("/bin/busybox")
-                .args([
-                    "udhcpc",
-                    "-i",
+            if let Some(ref ip_cidr) = static_ip {
+                let net = apply_static_ipv4(
                     iface,
-                    "-n",
-                    "-q",
-                    "-t",
-                    "3",
-                    "-T",
-                    "2",
-                    "-s",
-                    "/etc/udhcpc.script",
-                ])
-                .status()
-                .map(|s| s.success())
-                .unwrap_or(false);
-            if ok {
+                    ip_cidr,
+                    gateway.as_deref(),
+                    dns.as_deref(),
+                    "static",
+                    None,
+                );
+                status.lock().unwrap().network = net;
+                print_console_banner(&status);
+                return;
+            }
+            if run_udhcpc(iface, "3", "2") {
                 let mac = read_iface_mac(iface);
                 let ipv4 = read_iface_ipv4(iface);
                 println!(
@@ -1059,15 +1326,25 @@ fn spawn_background_dhcp_retry(status: Arc<Mutex<AgentStatus>>) {
                     mac.as_deref().unwrap_or("unknown"),
                     ipv4.as_deref().unwrap_or("unknown")
                 );
-                {
-                    let mut s = status.lock().unwrap();
-                    s.network = NetworkStatus {
-                        iface: Some(iface.clone()),
-                        mac,
-                        ipv4,
-                        mode: "dhcp".to_string(),
-                    };
-                }
+                status.lock().unwrap().network = NetworkStatus {
+                    iface: Some(iface.clone()),
+                    mac,
+                    ipv4,
+                    mode: "dhcp".to_string(),
+                    wifi_ssid: None,
+                };
+                print_console_banner(&status);
+                return;
+            }
+        }
+        if let Some(ref wifi_cfg) = wifi {
+            if let Some(net) = connect_wifi(
+                wifi_cfg,
+                static_ip.as_deref(),
+                gateway.as_deref(),
+                dns.as_deref(),
+            ) {
+                status.lock().unwrap().network = net;
                 print_console_banner(&status);
                 return;
             }

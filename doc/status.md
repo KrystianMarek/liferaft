@@ -12,6 +12,15 @@ _Last updated: 2026-12-08_
 
 ## Done Recently
 
+- Completed `soft-bmc-usb-wifi`: added optional bare-metal Wi-Fi bootstrap
+  stack (`wpa_supplicant v2.10`, `rfkill`, `wireless-regdb`, Wi-Fi kernel
+  modules including `iwlwifi`/`iwlmvm`, and latest modern Intel/Broadcom
+  Wi-Fi firmware) to `TARGET=baremetal` UKIs (`37.4 MiB` `x86_64`, leaving
+  `TARGET=qemu` lean), gitignored `.secret/` + `SOFT_BMC_WIFI_FILE`
+  injection into `/soft-bmc/wifi.env`, wired-first Wi-Fi fallback with 15s
+  background retry, and live QEMU UKI Wi-Fi payload + zero-PSK-leakage
+  verification in `make test-qemu-usb ARCH=x86_64`.
+
 - Completed `soft-bmc-usb-bootstrap`: built the `dd`-able bare-metal USB
   bootstrap image pipeline (`make build-usb ARCH=x86_64`, 520 MiB raw GPT with a
   512 MiB 4 KiB-cluster FAT32 ESP `SOFTBMC-USB`), bare-metal `TARGET=baremetal`

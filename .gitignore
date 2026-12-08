@@ -16,6 +16,9 @@
 # macOS Finder metadata
 .DS_Store
 
+# Local secrets (never commit — e.g. .secret/wifi for build-time USB injection)
+.secret/
+
 # Cloned external reference repositories
 external/
 
