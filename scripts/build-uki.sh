@@ -13,11 +13,26 @@ if [ "${TARGET}" = "baremetal" ]; then
   IPXE_URL="${SOFT_BMC_IPXE_URL-}"
   WAIT_ONLY="${SOFT_BMC_WAIT:-1}"
 else
-  IPXE_URL="${SOFT_BMC_IPXE_URL:-http://10.0.2.2:18080/auto.ipxe}"
+  IPXE_URL="${SOFT_BMC_IPXE_URL-http://10.0.2.2:18080/auto.ipxe}"
   WAIT_ONLY="${SOFT_BMC_WAIT:-0}"
 fi
 TALOS_VERSION="${TALOS_VERSION:-v1.9.5}"
 SOFT_BMC_KERNEL="${SOFT_BMC_KERNEL:-}"
+SOFT_BMC_PKI_DIR="${SOFT_BMC_PKI_DIR:-}"
+SOFT_BMC_ALLOW_INSECURE_DEV_API="${SOFT_BMC_ALLOW_INSECURE_DEV_API:-0}"
+
+case "${PROFILE}" in
+  dev|prod) ;;
+  *)
+    echo "Unsupported SOFT_BMC_PROFILE: ${PROFILE} (expected dev or prod)" >&2
+    exit 1
+    ;;
+esac
+
+if [ "${PROFILE}" = "prod" ] && { [ "${SOFT_BMC_ALLOW_INSECURE_DEV_API}" = "1" ] || [ "${SOFT_BMC_ALLOW_INSECURE_DEV_API}" = "true" ]; }; then
+  echo "ERROR: SOFT_BMC_ALLOW_INSECURE_DEV_API cannot be enabled for prod profile" >&2
+  exit 1
+fi
 
 case "${TARGET}" in
   qemu|baremetal) ;;
@@ -83,12 +98,27 @@ if [ "${CURRENT_LABEL}" != "${DOCKERFILE_SHA}" ]; then
   docker build --platform "${DOCKER_PLATFORM}"     --label "soft-bmc.dockerfile-sha256=${DOCKERFILE_SHA}"     -t "${BUILDER_IMAGE}" "${REPO_ROOT}/tools/builder"
 fi
 
-echo "==> Building soft-bmc UKI (${ARCH}, target=${TARGET}, profile=${PROFILE}) inside ${BUILDER_IMAGE}..."
+PKI_MOUNT_ARGS=()
+PKI_EMBEDDED="0"
+if [ -n "${SOFT_BMC_PKI_DIR}" ]; then
+  for f in ca.crt node.crt node.key; do
+    if [ ! -f "${SOFT_BMC_PKI_DIR}/${f}" ]; then
+      echo "ERROR: SOFT_BMC_PKI_DIR=${SOFT_BMC_PKI_DIR} is missing ${f}" >&2
+      exit 1
+    fi
+  done
+  PKI_ABS="$(cd "${SOFT_BMC_PKI_DIR}" && pwd)"
+  PKI_MOUNT_ARGS=(-v "${PKI_ABS}:/tmp/soft-bmc-pki:ro")
+  PKI_EMBEDDED="1"
+fi
+
+echo "==> Building soft-bmc UKI (${ARCH}, target=${TARGET}, profile=${PROFILE}, embedded_pki=${PKI_EMBEDDED}) inside ${BUILDER_IMAGE}..."
 docker run --rm \
   --platform "${DOCKER_PLATFORM}" \
   -v "${REPO_ROOT}:/workspace" \
   -v "soft-bmc-cargo-cache-${ARCH}:/usr/local/cargo/registry" \
   -v "soft-bmc-target-cache-${ARCH}:/tmp/cargo-target" \
+  ${PKI_MOUNT_ARGS[@]+"${PKI_MOUNT_ARGS[@]}"} \
   -w /workspace \
   -e "ARCH=${ARCH}" \
   -e "PROFILE=${PROFILE}" \
@@ -101,6 +131,8 @@ docker run --rm \
   -e "WAIT_ONLY=${WAIT_ONLY}" \
   -e "OUT_DIR=${OUT_DIR}" \
   -e "SOFT_BMC_KERNEL=${SOFT_BMC_KERNEL}" \
+  -e "PKI_EMBEDDED=${PKI_EMBEDDED}" \
+  -e "SOFT_BMC_ALLOW_INSECURE_DEV_API=${SOFT_BMC_ALLOW_INSECURE_DEV_API}" \
   "${BUILDER_IMAGE}" \
   bash -euxo pipefail -c '
     export CARGO_TARGET_DIR=/tmp/cargo-target
@@ -193,6 +225,15 @@ GROUP
     if [ "${PROFILE}" = "dev" ]; then
       cp -f /usr/sbin/dropbear "${ROOTFS}/usr/sbin/dropbear"
       copy_libs /usr/sbin/dropbear
+    fi
+
+    if [ "${PKI_EMBEDDED}" = "1" ]; then
+      mkdir -p "${ROOTFS}/etc/soft-bmc/pki"
+      cp -f /tmp/soft-bmc-pki/ca.crt "${ROOTFS}/etc/soft-bmc/pki/ca.crt"
+      cp -f /tmp/soft-bmc-pki/node.crt "${ROOTFS}/etc/soft-bmc/pki/node.crt"
+      cp -f /tmp/soft-bmc-pki/node.key "${ROOTFS}/etc/soft-bmc/pki/node.key"
+      chmod 0644 "${ROOTFS}/etc/soft-bmc/pki/ca.crt" "${ROOTFS}/etc/soft-bmc/pki/node.crt"
+      chmod 0600 "${ROOTFS}/etc/soft-bmc/pki/node.key"
     fi
 
     if [ "${TARGET}" = "baremetal" ]; then
@@ -322,6 +363,9 @@ MODSH
     CMDLINE="${CONSOLE_ARG} ${EXTRA_KARGS} quiet loglevel=4 softbmc.profile=${PROFILE} softbmc.wait=${WAIT_ONLY}"
     if [ -n "${IPXE_URL}" ]; then
       CMDLINE="${CMDLINE} softbmc.ipxe_url=${IPXE_URL}"
+    fi
+    if [ "${PROFILE}" = "dev" ] && { [ "${SOFT_BMC_ALLOW_INSECURE_DEV_API}" = "1" ] || [ "${SOFT_BMC_ALLOW_INSECURE_DEV_API}" = "true" ]; }; then
+      CMDLINE="${CMDLINE} softbmc.allow_insecure_dev_api=1"
     fi
 
     if [ "${TARGET}" = "baremetal" ]; then

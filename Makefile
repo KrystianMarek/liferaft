@@ -1,7 +1,7 @@
 ARCH ?= aarch64
 PROFILE ?= dev
 
-.PHONY: help lint test-unit build-uki build-disk build-usb qemu-boot test-qemu-generic test-qemu-talos test-qemu-crash-generic test-qemu-crash-talos test-qemu-lvm test-qemu-usb clean
+.PHONY: help lint test-unit build-uki build-disk build-usb qemu-boot test-qemu-generic test-qemu-talos test-qemu-crash-generic test-qemu-crash-talos test-qemu-lvm test-qemu-usb test-qemu-prod-mtls clean
 
 help:
 	@echo "soft-bmc development & QEMU virtual target pipeline"
@@ -16,6 +16,7 @@ help:
 	@echo "  make test-qemu-crash-talos ...     E2E QEMU test: Talos Linux panic -> soft-bmc crash UKI"
 	@echo "  make test-qemu-lvm ARCH=...        E2E QEMU test: LVM partitioning, OS positioning, resize & Talos hybrid"
 	@echo "  make test-qemu-usb ARCH=x86_64     E2E QEMU test: USB bootstrap image + NVMe + e1000e + key-only SSH"
+	@echo "  make test-qemu-prod-mtls ARCH=...  E2E QEMU test: prod fail-closed (no PKI) + HTTPS mTLS + OU RBAC"
 
 lint:
 	cargo fmt --all -- --check
@@ -58,6 +59,9 @@ test-qemu-lvm: build-disk
 
 test-qemu-usb: build-usb
 	./scripts/test-qemu-usb.sh $(ARCH)
+
+test-qemu-prod-mtls:
+	./scripts/test-qemu-prod-mtls.sh $(ARCH)
 
 clean:
 	rm -rf build/

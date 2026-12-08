@@ -41,6 +41,65 @@ stop_bg() {
 }
 trap stop_bg EXIT
 
+case "${ARCH}" in
+  aarch64) DOCKER_PLATFORM="linux/arm64" ;;
+  x86_64) DOCKER_PLATFORM="linux/amd64" ;;
+  *)
+    echo "Unsupported ARCH: ${ARCH} (expected aarch64 or x86_64)" >&2
+    exit 1
+    ;;
+esac
+
+enable_dev_api_writes() {
+  local disk="$1"
+  local cfg_tmp="${LOG_DIR}/lvm-dev-config.env"
+  cat > "${cfg_tmp}" <<'CFG'
+SOFTBMC_ALLOW_INSECURE_DEV_API=1
+CFG
+  local disk_rel="${disk#"${REPO_ROOT}/"}"
+  local cfg_rel="${cfg_tmp#"${REPO_ROOT}/"}"
+  docker run --rm \
+    --platform "${DOCKER_PLATFORM}" \
+    -v "${REPO_ROOT}:/workspace" \
+    -w /workspace \
+    "soft-bmc-builder:${ARCH}" \
+    bash -euo pipefail -c "
+      mmd -D s -i '${disk_rel}@@1M' ::/soft-bmc >/dev/null 2>&1 || true
+      mcopy -o -i '${disk_rel}@@1M' '${cfg_rel}' ::/soft-bmc/config.env
+    "
+  rm -f "${cfg_tmp}"
+}
+
+apply_confirmed_template() {
+  local tpl="$1"
+  local plan_resp="${LOG_DIR}/last-plan.json"
+  local apply_resp="${LOG_DIR}/last-apply.json"
+  local pcode acode digest
+  pcode="$(curl -sS -o "${plan_resp}" -w "%{http_code}" -X POST \
+    -H "Content-Type: application/x-yaml" --data-binary "${tpl}" \
+    "http://127.0.0.1:${API_PORT}/v1/storage/plan")"
+  if [ "${pcode}" != "200" ]; then
+    echo "ERROR: POST /v1/storage/plan returned HTTP ${pcode}: $(cat "${plan_resp}")" >&2
+    return 1
+  fi
+  digest="$(python3 -c 'import json, sys; p=json.load(open(sys.argv[1])); d=p["planDigest"]; assert len(d)==64, d; print(d)' "${plan_resp}")"
+  acode="$(curl -sS -o "${apply_resp}" -w "%{http_code}" -X POST \
+    -H "Content-Type: application/x-yaml" --data-binary "${tpl}" \
+    "http://127.0.0.1:${API_PORT}/v1/storage/apply?confirm=true&plan_digest=${digest}")"
+  if [ "${acode}" != "200" ]; then
+    echo "ERROR: POST /v1/storage/apply?confirm=true returned HTTP ${acode}: $(cat "${apply_resp}")" >&2
+    return 1
+  fi
+  python3 - "${apply_resp}" <<'PY'
+import json, sys
+r = json.load(open(sys.argv[1]))
+assert r["outcome"] == "committed", f"expected outcome=committed, got {r.get('outcome')}"
+assert r["report"]["dryRun"] is False, f"expected dryRun=false, got {r['report']}"
+assert r["report"]["espVerifiedUnchanged"] is True, f"expected espVerifiedUnchanged=true, got {r['report']}"
+PY
+  cat "${apply_resp}"
+}
+
 esp_sha256() {
   local disk="$1"
   dd if="${disk}" bs=1048576 skip=1 count=256 status=none | shasum -a 256 | awk '{print $1}'
@@ -107,6 +166,7 @@ run_generic_lvm_scenario() {
   local smee_log="${LOG_DIR}/lvm-generic.smee.log"
   rm -f "${work_disk}" "${serial_log}" "${smee_log}"
   cp -f "${BUILD_DIR}/disk.raw" "${work_disk}"
+  enable_dev_api_writes "${work_disk}"
 
   local esp_before
   esp_before="$(esp_sha256 "${work_disk}")"
@@ -134,20 +194,26 @@ run_generic_lvm_scenario() {
   wait_for_api
   echo "  [OK] soft-bmc REST API ready on :${API_PORT}"
 
-  # 1) Initial inspect
+  # 1) Initial inspect (verify stateDigest + raw ESP SHA-256 attestation)
   local inspect_json
   inspect_json="$(curl -fsS "http://127.0.0.1:${API_PORT}/v1/storage/inspect")"
-  python3 - "${inspect_json}" <<'PY'
+  python3 - "${inspect_json}" "${esp_before}" <<'PY'
 import json, sys
 s = json.loads(sys.argv[1])
+esp_before = sys.argv[2]
+assert len(s.get("stateDigest", "")) == 64, f"missing stateDigest: {s}"
 assert len(s["disks"]) >= 1, f"expected >=1 disk, got {s}"
 d = s["disks"][0]
 assert d["path"] == "/dev/vda", f"unexpected disk path {d['path']}"
 assert any(p["number"] == 1 and p["isEsp"] for p in d["partitions"]), f"ESP missing: {d['partitions']}"
-print(f"  [OK] Initial inspect: {d['path']} ({d['sizeBytes']//(1024*1024)} MiB), ESP partition 1 preserved")
+att = d.get("espAttestation") or {}
+assert att.get("observationStatus") == "observed", f"expected verified ESP attestation: {att}"
+assert att.get("rawSha256") == esp_before, f"ESP attestation mismatch: {att.get('rawSha256')} != {esp_before}"
+print(f"  [OK] Initial inspect: {d['path']} ({d['sizeBytes']//(1024*1024)} MiB), stateDigest={s['stateDigest'][:12]}..., ESP SHA-256 verified")
 PY
 
   # 2) Apply full-LVM template + OS positioning marker
+  #    First verify default safe preview, 400 on missing digest, 409 on stale digest, then commit with plan_digest.
   local tpl_v1
   tpl_v1="$(cat <<'YAML'
 apiVersion: soft-bmc.io/v1alpha1
@@ -188,27 +254,75 @@ spec:
       /etc/soft-bmc-os-release: "SOFT_BMC_LVM_POSITIONED_V1"
 YAML
 )"
-  local apply1_json
   local tmp_resp="${LOG_DIR}/last-resp.json"
-  local code
+  local code plan_digest
+
+  # 2a) Default POST /v1/storage/apply must be a dry-run preview (zero disk mutations)
   code="$(curl -sS -o "${tmp_resp}" -w "%{http_code}" -X POST -H "Content-Type: application/x-yaml" --data-binary "${tpl_v1}" \
     "http://127.0.0.1:${API_PORT}/v1/storage/apply")"
   if [ "${code}" != "200" ]; then
-    echo "ERROR: POST /v1/storage/apply returned HTTP ${code}: $(cat "${tmp_resp}")" >&2
+    echo "ERROR: preview POST /v1/storage/apply returned HTTP ${code}: $(cat "${tmp_resp}")" >&2
+    exit 1
+  fi
+  plan_digest="$(python3 - "${tmp_resp}" <<'PY'
+import json, sys
+r = json.load(open(sys.argv[1]))
+assert r["outcome"] == "preview", f"expected preview outcome, got {r.get('outcome')}"
+assert r["report"]["dryRun"] is True, f"expected dryRun=true, got {r['report']}"
+assert r["report"]["actionsExecuted"] == 0, f"expected 0 actions executed in preview, got {r['report']}"
+assert r["state"]["lvs"] == [], f"preview mutated LVs: {r['state']['lvs']}"
+d = r["plan"]["planDigest"]
+assert len(d) == 64, f"invalid planDigest: {d}"
+print(d)
+PY
+)"
+  echo "  [OK] Default POST /v1/storage/apply returned safe preview (planDigest=${plan_digest:0:12}...)"
+
+  # 2b) confirm=true without digest -> HTTP 400
+  code="$(curl -sS -o "${tmp_resp}" -w "%{http_code}" -X POST -H "Content-Type: application/x-yaml" --data-binary "${tpl_v1}" \
+    "http://127.0.0.1:${API_PORT}/v1/storage/apply?confirm=true")"
+  if [ "${code}" != "400" ]; then
+    echo "ERROR: expected HTTP 400 on confirm=true without digest, got ${code}: $(cat "${tmp_resp}")" >&2
+    exit 1
+  fi
+  echo "  [OK] POST /v1/storage/apply?confirm=true without digest rejected (HTTP 400)"
+
+  # 2c) confirm=true with stale/mismatched plan_digest -> HTTP 409 Conflict
+  local bad_digest="0000000000000000000000000000000000000000000000000000000000000000"
+  code="$(curl -sS -o "${tmp_resp}" -w "%{http_code}" -X POST -H "Content-Type: application/x-yaml" --data-binary "${tpl_v1}" \
+    "http://127.0.0.1:${API_PORT}/v1/storage/apply?confirm=true&plan_digest=${bad_digest}")"
+  if [ "${code}" != "409" ]; then
+    echo "ERROR: expected HTTP 409 on mismatched plan_digest, got ${code}: $(cat "${tmp_resp}")" >&2
+    exit 1
+  fi
+  echo "  [OK] POST /v1/storage/apply?confirm=true with stale plan_digest rejected (HTTP 409)"
+
+  # 2d) Commit with matching plan_digest
+  local apply1_json
+  code="$(curl -sS -o "${tmp_resp}" -w "%{http_code}" -X POST -H "Content-Type: application/x-yaml" --data-binary "${tpl_v1}" \
+    "http://127.0.0.1:${API_PORT}/v1/storage/apply?confirm=true&plan_digest=${plan_digest}")"
+  if [ "${code}" != "200" ]; then
+    echo "ERROR: confirmed POST /v1/storage/apply returned HTTP ${code}: $(cat "${tmp_resp}")" >&2
     exit 1
   fi
   apply1_json="$(cat "${tmp_resp}")"
-  python3 - "${apply1_json}" <<'PY'
+  python3 - "${apply1_json}" "${esp_before}" <<'PY'
 import json, sys
 r = json.loads(sys.argv[1])
+esp_before = sys.argv[2]
+assert r["outcome"] == "committed", f"expected committed outcome, got {r.get('outcome')}"
 assert r["plan"]["espPreserved"] is True
+assert r["report"]["dryRun"] is False
+assert r["report"]["espVerifiedUnchanged"] is True
+assert r["report"]["espBefore"]["rawSha256"] == esp_before
+assert r["report"]["espAfter"]["rawSha256"] == esp_before
 assert r["report"]["actionsExecuted"] >= 9, f"unexpected action count: {r['report']}"
 lvs = {lv["lvName"]: lv for lv in r["state"]["lvs"]}
 assert set(lvs.keys()) == {"root", "var", "data"}, f"missing LVs: {lvs}"
 assert lvs["root"]["detectedFs"] == "ext4"
 assert lvs["var"]["detectedFs"] == "xfs"
 assert lvs["data"]["detectedFs"] == "ext4"
-print(f"  [OK] Initial apply: executed {r['report']['actionsExecuted']} actions; LVs={list(lvs.keys())}")
+print(f"  [OK] Initial confirmed apply: executed {r['report']['actionsExecuted']} actions; LVs={list(lvs.keys())}; ESP attested unchanged")
 PY
 
   # 3) Idempotent re-apply check (without markerFiles)
@@ -326,8 +440,7 @@ spec:
 YAML
 )"
   local shrink_json
-  shrink_json="$(curl -fsS -X POST -H "Content-Type: application/x-yaml" --data-binary "${tpl_shrink}" \
-    "http://127.0.0.1:${API_PORT}/v1/storage/apply")"
+  shrink_json="$(apply_confirmed_template "${tpl_shrink}")"
   python3 - "${shrink_json}" <<'PY'
 import json, sys
 r = json.loads(sys.argv[1])
@@ -369,8 +482,7 @@ spec:
 YAML
 )"
   local rebal_json
-  rebal_json="$(curl -fsS -X POST -H "Content-Type: application/x-yaml" --data-binary "${tpl_rebalance}" \
-    "http://127.0.0.1:${API_PORT}/v1/storage/apply")"
+  rebal_json="$(apply_confirmed_template "${tpl_rebalance}")"
   python3 - "${rebal_json}" <<'PY'
 import json, sys
 r = json.loads(sys.argv[1])
@@ -444,8 +556,7 @@ spec:
 YAML
 )"
   local exp_json
-  exp_json="$(curl -fsS -X POST -H "Content-Type: application/x-yaml" --data-binary "${tpl_expand}" \
-    "http://127.0.0.1:${API_PORT}/v1/storage/apply")"
+  exp_json="$(apply_confirmed_template "${tpl_expand}")"
   python3 - "${exp_json}" <<'PY'
 import json, sys
 r = json.loads(sys.argv[1])
@@ -467,6 +578,36 @@ PY
     exit 1
   fi
   echo "  [OK] ESP SHA-256 bit-for-bit identical after disk expansion (${esp_after_exp})"
+
+  # 10) Cold UEFI reboot verification after disk expansion (confirm firmware boots & GPT/LVM/ESP stay intact)
+  local serial_log3="${LOG_DIR}/lvm-generic-coldreboot.serial.log"
+  rm -f "${serial_log3}"
+  "${REPO_ROOT}/scripts/qemu-run.sh" \
+    --arch "${ARCH}" \
+    --disk "${work_disk}" \
+    --mem 2048 \
+    --api-port "${API_PORT}" \
+    --ssh-port "${SSH_PORT}" \
+    --serial-log "${serial_log3}" >/dev/null 2>&1 &
+  QEMU_PID=$!
+
+  wait_for_api
+  local cold_json
+  cold_json="$(curl -fsS "http://127.0.0.1:${API_PORT}/v1/storage/inspect")"
+  python3 - "${cold_json}" "${esp_before}" <<'PY'
+import json, sys
+s = json.loads(sys.argv[1])
+esp_before = sys.argv[2]
+att = s["disks"][0]["espAttestation"]
+assert att["observationStatus"] == "observed", f"expected verified ESP after cold reboot: {att}"
+assert att["rawSha256"] == esp_before, f"ESP hash drifted after cold reboot: {att['rawSha256']} != {esp_before}"
+vg_mib = s["vgs"][0]["vgSizeBytes"] // (1024 * 1024)
+assert vg_mib >= 2700, f"expected expanded VG after cold reboot, got {vg_mib}"
+lvs = {lv["lvName"]: lv["lvSizeBytes"] // (1024 * 1024) for lv in s["lvs"]}
+assert lvs["data"] >= 1800, f"expected expanded data LV after cold reboot, got {lvs}"
+print(f"  [OK] Cold UEFI reboot after expansion: ESP SHA-256 verified, VG={vg_mib} MiB, LV MiB={lvs}")
+PY
+  stop_bg
   echo "==> PASS Scenario 1 (Generic Full-LVM) on ${ARCH}!"
 }
 
@@ -493,6 +634,7 @@ run_talos_hybrid_scenario() {
   local smee_log="${LOG_DIR}/lvm-talos.smee.log"
   rm -f "${work_disk}" "${serial_log}" "${smee_log}"
   cp -f "${BUILD_DIR}/disk.raw" "${work_disk}"
+  enable_dev_api_writes "${work_disk}"
   # Expand raw image to 3 GiB so ESP (256M) + META (1M) + STATE (100M) + EPHEMERAL (1024M) + vg_data (~1.6 GiB) fit cleanly.
   truncate -s 3G "${work_disk}"
 
@@ -560,8 +702,7 @@ spec:
 YAML
 )"
   local apply_json
-  apply_json="$(curl -fsS -X POST -H "Content-Type: application/x-yaml" --data-binary "${tpl_talos}" \
-    "http://127.0.0.1:${API_PORT}/v1/storage/apply")"
+  apply_json="$(apply_confirmed_template "${tpl_talos}")"
   python3 - "${apply_json}" <<'PY'
 import json, sys
 r = json.loads(sys.argv[1])
@@ -611,15 +752,20 @@ PY
   wait_for_api
   local post_talos_json
   post_talos_json="$(curl -fsS "http://127.0.0.1:${API_PORT}/v1/storage/inspect")"
-  python3 - "${post_talos_json}" <<'PY'
+  python3 - "${post_talos_json}" "${esp_before}" <<'PY'
 import json, sys
 s = json.loads(sys.argv[1])
+esp_before = sys.argv[2]
+att = s["disks"][0]["espAttestation"]
+assert att["observationStatus"] == "observed" and att["rawSha256"] == esp_before, f"ESP attestation mismatch after Talos: {att}"
 parts = [p["name"] for p in s["disks"][0]["partitions"]]
 assert parts[1:5] == ["META", "STATE", "EPHEMERAL", "talos-lvm"], f"GPT disturbed by Talos: {parts}"
 vgs = [v["vgName"] for v in s["vgs"]]
-lvs = {lv["lvName"]: lv["detectedFs"] for lv in s["lvs"]}
-assert "vg_data" in vgs and lvs.get("k8s_pvs") == "ext4", f"vg_data disturbed by Talos: vgs={vgs} lvs={lvs}"
-print(f"  [OK] Post-Talos storage inspect: GPT={parts}, VGs={vgs}, LVs={lvs} — completely intact!")
+lvs = {lv["lvName"]: lv for lv in s["lvs"]}
+assert "vg_data" in vgs and "k8s_pvs" in lvs, f"vg_data disturbed by Talos: vgs={vgs} lvs={lvs}"
+# Cold-boot passive inspect must never auto-activate VGs: k8s_pvs stays inactive with lv-inactive status.
+assert lvs["k8s_pvs"]["active"] is False and lvs["k8s_pvs"]["fsProbeStatus"] == "lv-inactive", f"expected passive inactive LV on cold boot: {lvs['k8s_pvs']}"
+print(f"  [OK] Post-Talos passive inspect: GPT={parts}, VGs={vgs}, LV=k8s_pvs (inactive, passive), ESP SHA-256 verified!")
 PY
   stop_bg
   echo "==> PASS Scenario 2 (Talos Hybrid GPT + LVM) on ${ARCH}!"

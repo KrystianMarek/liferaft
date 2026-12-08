@@ -1,3 +1,6 @@
+mod tls;
+
+use rustls::{ServerConfig, ServerConnection, StreamOwned};
 use serde::{Deserialize, Serialize};
 use soft_bmc_core::cpio::{build_newc_archive, CpioFile};
 use soft_bmc_core::esp::{
@@ -18,6 +21,9 @@ use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
+use tls::{
+    build_mtls_server_config, discover_tls_bundle, extract_client_identity, ApiRole, ClientIdentity,
+};
 
 #[derive(Debug, Clone, Serialize)]
 struct CrashReport {
@@ -59,6 +65,7 @@ struct AgentStatus {
     #[serde(skip_serializing_if = "Option::is_none")]
     booted_esp: Option<String>,
     boot_media: BootMediaStatus,
+    api_mode: String,
     ssh_mode: String,
     network: NetworkStatus,
     ipxe_url: Option<String>,
@@ -204,6 +211,18 @@ fn main() {
         None
     };
 
+    let api_auth =
+        resolve_api_auth_mode(&profile, &esp_cfg, &params, Path::new("/etc/soft-bmc/pki"));
+    let api_mode = api_auth.mode_label().to_string();
+    let initial_state = if let ApiAuthMode::DisabledMissingPki { ref reason } = api_auth {
+        eprintln!("[SOFT-BMC] ERROR {reason}");
+        "error:missing-pki".to_string()
+    } else if crash_mode {
+        "crash-recovery".to_string()
+    } else {
+        "ready".to_string()
+    };
+
     let status = Arc::new(Mutex::new(AgentStatus {
         name: "soft-bmc-agent",
         version: env!("CARGO_PKG_VERSION"),
@@ -213,19 +232,21 @@ fn main() {
         booted_disk: booted_disk.clone(),
         booted_esp: booted_esp_part,
         boot_media: boot_media.clone(),
+        api_mode,
         ssh_mode: ssh_mode.clone(),
         network: net_status.clone(),
         ipxe_url: ipxe_url.clone(),
-        state: if crash_mode {
-            "crash-recovery".to_string()
-        } else {
-            "ready".to_string()
-        },
+        state: initial_state,
         crash_report,
     }));
 
     let storage_policy = build_storage_policy(&boot_media, &esp_cfg, &params);
-    start_status_server(Arc::clone(&status), boot_media.clone(), storage_policy);
+    start_status_server(
+        Arc::clone(&status),
+        boot_media.clone(),
+        storage_policy,
+        api_auth,
+    );
 
     if is_usb_bootstrap && net_status.ipv4.is_none() {
         spawn_background_network_retry(
@@ -292,12 +313,23 @@ fn print_console_banner(status: &Arc<Mutex<AgentStatus>>) {
         Some(ssid) => format!("{}, ssid={ssid}", s.network.mode),
         None => s.network.mode.clone(),
     };
+    let api_display = match s.api_mode.as_str() {
+        "https-mtls" => format!(
+            "https://{}:8443 (mTLS)",
+            s.network.ipv4.as_deref().unwrap_or("0.0.0.0")
+        ),
+        "disabled-missing-pki" => "DISABLED (missing/invalid mTLS PKI)".to_string(),
+        other => format!(
+            "http://{}:8443 ({other})",
+            s.network.ipv4.as_deref().unwrap_or("0.0.0.0")
+        ),
+    };
     let banner = format!(
         concat!(
             "============================================================\n",
             "  soft-bmc {} ({}, profile={}, mode={})\n",
             "  Network : iface={} mac={} ip={} ({})\n",
-            "  API/SSH : http://{}:8443  |  ssh={} (port 22)\n",
+            "  API/SSH : {}  |  ssh={} (port 22)\n",
             "  Booted  : disk={} esp={}\n",
             "  Storage : {}\n",
             "  iPXE    : {}\n",
@@ -311,7 +343,7 @@ fn print_console_banner(status: &Arc<Mutex<AgentStatus>>) {
         s.network.mac.as_deref().unwrap_or("unknown"),
         s.network.ipv4.as_deref().unwrap_or("pending"),
         net_mode_display,
-        s.network.ipv4.as_deref().unwrap_or("0.0.0.0"),
+        api_display,
         s.ssh_mode,
         s.booted_disk.as_deref().unwrap_or("unknown"),
         s.booted_esp.as_deref().unwrap_or("unknown"),
@@ -538,8 +570,7 @@ struct HttpRequest {
     body: String,
 }
 
-fn read_http_request(stream: &mut TcpStream) -> Option<HttpRequest> {
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+fn read_http_request<R: Read>(stream: &mut R) -> Option<HttpRequest> {
     let mut raw = Vec::with_capacity(4096);
     let mut chunk = [0u8; 4096];
     let mut header_end = None;
@@ -766,35 +797,222 @@ fn build_storage_policy(
     policy
 }
 
+#[derive(Clone)]
+enum ApiAuthMode {
+    Mtls {
+        source: String,
+        config: Arc<ServerConfig>,
+    },
+    DevHttp {
+        allow_insecure_writes: bool,
+    },
+    DisabledMissingPki {
+        reason: String,
+    },
+}
+
+impl ApiAuthMode {
+    fn mode_label(&self) -> &'static str {
+        match self {
+            ApiAuthMode::Mtls { .. } => "https-mtls",
+            ApiAuthMode::DevHttp {
+                allow_insecure_writes: false,
+            } => "dev-http-readonly",
+            ApiAuthMode::DevHttp {
+                allow_insecure_writes: true,
+            } => "dev-http-insecure",
+            ApiAuthMode::DisabledMissingPki { .. } => "disabled-missing-pki",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+enum RequestAuth {
+    Mtls(Result<ClientIdentity, String>),
+    DevHttp { allow_insecure_writes: bool },
+}
+
+fn resolve_api_auth_mode(
+    profile: &str,
+    esp_cfg: &EspBootstrapConfig,
+    params: &HashMap<String, String>,
+    initramfs_pki_dir: &Path,
+) -> ApiAuthMode {
+    match discover_tls_bundle(&esp_cfg.tls, initramfs_pki_dir) {
+        Ok(Some(bundle)) => {
+            match build_mtls_server_config(
+                &bundle.ca_pem,
+                &bundle.node_cert_pem,
+                &bundle.node_key_pem,
+            ) {
+                Ok(config) => ApiAuthMode::Mtls {
+                    source: bundle.source,
+                    config,
+                },
+                Err(err) => ApiAuthMode::DisabledMissingPki {
+                    reason: format!(
+                        "invalid mTLS PKI bundle from {}: {err}; refusing plaintext HTTP fallback",
+                        bundle.source
+                    ),
+                },
+            }
+        }
+        Ok(None) => {
+            if profile == "prod" {
+                ApiAuthMode::DisabledMissingPki {
+                    reason: "prod profile requires complete mTLS PKI bundle (ca.crt, node.crt, node.key); refusing plaintext HTTP listener on :8443".to_string(),
+                }
+            } else {
+                let allow_insecure_writes = esp_cfg.allow_insecure_dev_api.unwrap_or_else(|| {
+                    params
+                        .get("softbmc.allow_insecure_dev_api")
+                        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+                        .unwrap_or(false)
+                });
+                ApiAuthMode::DevHttp {
+                    allow_insecure_writes,
+                }
+            }
+        }
+        Err(err) => ApiAuthMode::DisabledMissingPki {
+            reason: format!(
+                "incomplete/unreadable mTLS PKI bundle ({err}); refusing plaintext HTTP fallback"
+            ),
+        },
+    }
+}
+
 fn start_status_server(
     status: Arc<Mutex<AgentStatus>>,
     boot_media: BootMediaStatus,
     storage_policy: StoragePolicy,
+    api_auth: ApiAuthMode,
 ) {
+    if let ApiAuthMode::DisabledMissingPki { ref reason } = api_auth {
+        println!("[SOFT-BMC] API_LISTENER_DISABLED reason={reason}");
+        return;
+    }
+
     let storage_lock = Arc::new(Mutex::new(()));
     thread::spawn(move || {
         let Ok(listener) = TcpListener::bind("0.0.0.0:8443") else {
-            eprintln!("[SOFT-BMC] WARN could not bind status HTTP listener on :8443");
+            eprintln!("[SOFT-BMC] WARN could not bind API listener on :8443");
             return;
         };
-        println!("[SOFT-BMC] HTTP_STATUS_LISTENING addr=0.0.0.0:8443");
-        for stream in listener.incoming().flatten() {
-            let mut stream = stream;
-            let Some(req) = read_http_request(&mut stream) else {
-                continue;
-            };
-
-            let (status_line, body) =
-                handle_http_request(&req, &status, &boot_media, &storage_policy, &storage_lock);
-
-            let resp = format!(
-                "{status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                body.len(),
-                body
-            );
-            let _ = stream.write_all(resp.as_bytes());
+        match &api_auth {
+            ApiAuthMode::Mtls { source, .. } => {
+                println!("[SOFT-BMC] HTTPS_MTLS_LISTENING addr=0.0.0.0:8443 pki_source={source}");
+            }
+            ApiAuthMode::DevHttp {
+                allow_insecure_writes,
+            } => {
+                println!(
+                    "[SOFT-BMC] HTTP_STATUS_LISTENING addr=0.0.0.0:8443 mode={} insecure_writes={allow_insecure_writes}",
+                    api_auth.mode_label()
+                );
+            }
+            ApiAuthMode::DisabledMissingPki { .. } => return,
         }
+        serve_api_listener(
+            listener,
+            status,
+            boot_media,
+            storage_policy,
+            storage_lock,
+            api_auth,
+        );
     });
+}
+
+fn serve_api_listener(
+    listener: TcpListener,
+    status: Arc<Mutex<AgentStatus>>,
+    boot_media: BootMediaStatus,
+    storage_policy: StoragePolicy,
+    storage_lock: Arc<Mutex<()>>,
+    api_auth: ApiAuthMode,
+) {
+    for stream in listener.incoming().flatten() {
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+        let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
+        handle_api_connection(
+            stream,
+            &status,
+            &boot_media,
+            &storage_policy,
+            &storage_lock,
+            &api_auth,
+        );
+    }
+}
+
+fn write_http_json_response<W: Write>(stream: &mut W, status_line: &str, body: &str) {
+    let resp = format!(
+        "{status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        body.len(),
+        body
+    );
+    let _ = stream.write_all(resp.as_bytes());
+    let _ = stream.flush();
+}
+
+fn handle_api_connection(
+    mut stream: TcpStream,
+    status: &Arc<Mutex<AgentStatus>>,
+    boot_media: &BootMediaStatus,
+    storage_policy: &StoragePolicy,
+    storage_lock: &Arc<Mutex<()>>,
+    api_auth: &ApiAuthMode,
+) {
+    match api_auth {
+        ApiAuthMode::Mtls { config, .. } => {
+            let Ok(mut conn) = ServerConnection::new(Arc::clone(config)) else {
+                return;
+            };
+            if conn.complete_io(&mut stream).is_err() {
+                return;
+            }
+            let auth = match conn.peer_certificates().and_then(|certs| certs.first()) {
+                Some(leaf) => RequestAuth::Mtls(extract_client_identity(leaf.as_ref())),
+                None => RequestAuth::Mtls(Err("missing verified client certificate".to_string())),
+            };
+            let mut tls_stream = StreamOwned::new(conn, stream);
+            let Some(req) = read_http_request(&mut tls_stream) else {
+                return;
+            };
+            let (status_line, body) = handle_http_request(
+                &req,
+                status,
+                boot_media,
+                storage_policy,
+                storage_lock,
+                &auth,
+            );
+            write_http_json_response(&mut tls_stream, status_line, &body);
+            tls_stream.conn.send_close_notify();
+            let _ = tls_stream.conn.complete_io(&mut tls_stream.sock);
+        }
+        ApiAuthMode::DevHttp {
+            allow_insecure_writes,
+        } => {
+            let Some(req) = read_http_request(&mut stream) else {
+                return;
+            };
+            let auth = RequestAuth::DevHttp {
+                allow_insecure_writes: *allow_insecure_writes,
+            };
+            let (status_line, body) = handle_http_request(
+                &req,
+                status,
+                boot_media,
+                storage_policy,
+                storage_lock,
+                &auth,
+            );
+            write_http_json_response(&mut stream, status_line, &body);
+        }
+        ApiAuthMode::DisabledMissingPki { .. } => {}
+    }
 }
 
 fn check_boot_media_allows_target(
@@ -825,14 +1043,115 @@ struct StorageInspectResponse {
     state: StorageState,
 }
 
+fn request_wants_storage_commit(query: &str) -> bool {
+    query.split('&').any(|pair| {
+        pair.split_once('=')
+            .is_some_and(|(k, v)| k == "confirm" && (v == "1" || v.eq_ignore_ascii_case("true")))
+    })
+}
+
+fn required_role_for_route(req: &HttpRequest) -> Result<ApiRole, (&'static str, String)> {
+    match (req.method.as_str(), req.path.as_str()) {
+        ("GET", "/")
+        | ("GET", "/v1/status")
+        | ("GET", "/v1/diagnostics/crash")
+        | ("GET", "/v1/storage/inspect")
+        | ("POST", "/v1/storage/plan") => Ok(ApiRole::ReadOnly),
+        ("POST", "/v1/storage/apply") => {
+            if request_wants_storage_commit(&req.query) {
+                Ok(ApiRole::Admin)
+            } else {
+                Ok(ApiRole::ReadOnly)
+            }
+        }
+        ("POST", "/v1/boot/kexec") => Ok(ApiRole::BmcAutomation),
+        (
+            _,
+            "/"
+            | "/v1/status"
+            | "/v1/diagnostics/crash"
+            | "/v1/storage/inspect"
+            | "/v1/storage/plan"
+            | "/v1/storage/apply"
+            | "/v1/boot/kexec",
+        ) => Err((
+            "HTTP/1.1 405 Method Not Allowed",
+            json_error(format!(
+                "method {} not allowed for {}",
+                req.method, req.path
+            )),
+        )),
+        _ => Err((
+            "HTTP/1.1 404 Not Found",
+            json_error(format!("unknown endpoint: {} {}", req.method, req.path)),
+        )),
+    }
+}
+
+fn authorize_request(
+    req: &HttpRequest,
+    auth: &RequestAuth,
+) -> Result<ApiRole, (&'static str, String)> {
+    let required = required_role_for_route(req)?;
+    match auth {
+        RequestAuth::Mtls(Ok(identity)) => {
+            if identity.role >= required {
+                Ok(identity.role)
+            } else {
+                Err((
+                    "HTTP/1.1 403 Forbidden",
+                    json_error(format!(
+                        "client role '{}' is not permitted for {} {} (requires '{}')",
+                        identity.role.as_str(),
+                        req.method,
+                        req.path,
+                        required.as_str()
+                    )),
+                ))
+            }
+        }
+        RequestAuth::Mtls(Err(reason)) => Err(("HTTP/1.1 403 Forbidden", json_error(reason))),
+        RequestAuth::DevHttp {
+            allow_insecure_writes,
+        } => {
+            if required == ApiRole::ReadOnly || *allow_insecure_writes {
+                Ok(if *allow_insecure_writes {
+                    ApiRole::Admin
+                } else {
+                    ApiRole::ReadOnly
+                })
+            } else {
+                Err((
+                    "HTTP/1.1 403 Forbidden",
+                    json_error(
+                        "unauthenticated management writes are disabled on plaintext HTTP; configure mTLS PKI or set SOFTBMC_ALLOW_INSECURE_DEV_API=1 / softbmc.allow_insecure_dev_api=1 in dev mode",
+                    ),
+                ))
+            }
+        }
+    }
+}
+
 fn handle_http_request(
     req: &HttpRequest,
     status: &Arc<Mutex<AgentStatus>>,
     boot_media: &BootMediaStatus,
     storage_policy: &StoragePolicy,
     storage_lock: &Arc<Mutex<()>>,
+    auth: &RequestAuth,
 ) -> (&'static str, String) {
+    if let Err(resp) = authorize_request(req, auth) {
+        return resp;
+    }
+
     match (req.method.as_str(), req.path.as_str()) {
+        ("GET", "/") | ("GET", "/v1/status") => {
+            let s = status.lock().unwrap();
+            (
+                "HTTP/1.1 200 OK",
+                serde_json::to_string_pretty(&*s).unwrap_or_else(|_| "{}".to_string()),
+            )
+        }
         ("GET", "/v1/diagnostics/crash") => {
             let s = status.lock().unwrap();
             match &s.crash_report {
@@ -933,13 +1252,10 @@ fn handle_http_request(
                 serde_json::json!({ "status": "kexec-scheduled", "ipxeUrl": url }).to_string(),
             )
         }
-        _ => {
-            let s = status.lock().unwrap();
-            (
-                "HTTP/1.1 200 OK",
-                serde_json::to_string_pretty(&*s).unwrap_or_else(|_| "{}".to_string()),
-            )
-        }
+        _ => (
+            "HTTP/1.1 404 Not Found",
+            json_error(format!("unknown endpoint: {} {}", req.method, req.path)),
+        ),
     }
 }
 
@@ -2031,5 +2347,308 @@ spec:
         assert_eq!(pf["outcome"], "partial-failure");
         assert_eq!(pf["report"]["actionsExecuted"], 1);
         assert_eq!(pf["report"]["failedActionIndex"], 1);
+    }
+
+    #[test]
+    fn prod_fails_closed_without_pki_and_mtls_enforces_rbac_and_strict_routes() {
+        use rustls::{ClientConfig, ClientConnection, RootCertStore};
+        use rustls_pki_types::pem::PemObject;
+        use rustls_pki_types::{CertificateDer, PrivateKeyDer, ServerName};
+        use soft_bmc_core::esp::EspTlsMaterials;
+        use std::net::SocketAddr;
+
+        // 1) prod profile with missing PKI must fail closed (never plaintext HTTP).
+        let empty_cfg = EspBootstrapConfig::default();
+        let params = HashMap::new();
+        let nonexistent_dir = PathBuf::from("/nonexistent-soft-bmc-pki-dir");
+        let prod_missing = resolve_api_auth_mode("prod", &empty_cfg, &params, &nonexistent_dir);
+        assert!(matches!(
+            prod_missing,
+            ApiAuthMode::DisabledMissingPki { .. }
+        ));
+
+        // Even with allow_insecure_dev_api=1, prod NEVER allows plaintext HTTP.
+        let mut prod_insecure_params = HashMap::new();
+        prod_insecure_params.insert(
+            "softbmc.allow_insecure_dev_api".to_string(),
+            "1".to_string(),
+        );
+        let prod_still_closed =
+            resolve_api_auth_mode("prod", &empty_cfg, &prod_insecure_params, &nonexistent_dir);
+        assert!(matches!(
+            prod_still_closed,
+            ApiAuthMode::DisabledMissingPki { .. }
+        ));
+
+        // 2) dev profile without PKI defaults to read-only plaintext HTTP.
+        let dev_default = resolve_api_auth_mode("dev", &empty_cfg, &params, &nonexistent_dir);
+        assert!(matches!(
+            dev_default,
+            ApiAuthMode::DevHttp {
+                allow_insecure_writes: false
+            }
+        ));
+
+        // Verify dev plaintext blocks mutating routes with 403 and rejects unknown routes with 404.
+        let dummy_status = Arc::new(Mutex::new(AgentStatus {
+            name: "soft-bmc-agent",
+            version: "0.1.0",
+            arch: "test",
+            profile: "dev".to_string(),
+            boot_mode: "normal".to_string(),
+            booted_disk: None,
+            booted_esp: None,
+            boot_media: BootMediaStatus::Unknown {
+                reason: "test".to_string(),
+            },
+            api_mode: "dev-http-readonly".to_string(),
+            ssh_mode: "disabled".to_string(),
+            network: NetworkStatus::default(),
+            ipxe_url: None,
+            state: "ready".to_string(),
+            crash_report: None,
+        }));
+        let boot_media = BootMediaStatus::Unknown {
+            reason: "test".to_string(),
+        };
+        let policy = StoragePolicy::default();
+        let lock = Arc::new(Mutex::new(()));
+        let dev_ro_auth = RequestAuth::DevHttp {
+            allow_insecure_writes: false,
+        };
+        assert_eq!(
+            handle_http_request(
+                &HttpRequest {
+                    method: "GET".to_string(),
+                    path: "/v1/status".to_string(),
+                    ..Default::default()
+                },
+                &dummy_status,
+                &boot_media,
+                &policy,
+                &lock,
+                &dev_ro_auth,
+            )
+            .0,
+            "HTTP/1.1 200 OK"
+        );
+        assert_eq!(
+            handle_http_request(
+                &HttpRequest {
+                    method: "POST".to_string(),
+                    path: "/v1/boot/kexec".to_string(),
+                    ..Default::default()
+                },
+                &dummy_status,
+                &boot_media,
+                &policy,
+                &lock,
+                &dev_ro_auth,
+            )
+            .0,
+            "HTTP/1.1 403 Forbidden"
+        );
+        assert_eq!(
+            handle_http_request(
+                &HttpRequest {
+                    method: "GET".to_string(),
+                    path: "/nonexistent".to_string(),
+                    ..Default::default()
+                },
+                &dummy_status,
+                &boot_media,
+                &policy,
+                &lock,
+                &dev_ro_auth,
+            )
+            .0,
+            "HTTP/1.1 404 Not Found"
+        );
+        assert_eq!(
+            handle_http_request(
+                &HttpRequest {
+                    method: "GET".to_string(),
+                    path: "/v1/boot/kexec".to_string(),
+                    ..Default::default()
+                },
+                &dummy_status,
+                &boot_media,
+                &policy,
+                &lock,
+                &dev_ro_auth,
+            )
+            .0,
+            "HTTP/1.1 405 Method Not Allowed"
+        );
+
+        // 3) Full loopback HTTPS + mTLS server with ephemeral OpenSSL PKI.
+        let pki = tls::test_pki::generate_ephemeral_pki("loopback-mtls");
+        let esp_with_pki = EspBootstrapConfig {
+            tls: EspTlsMaterials {
+                ca_pem: Some(pki.ca_pem.clone()),
+                node_cert_pem: Some(pki.server_cert_pem.clone()),
+                node_key_pem: Some(pki.server_key_pem.clone()),
+            },
+            ..Default::default()
+        };
+        let mtls_auth = resolve_api_auth_mode("prod", &esp_with_pki, &params, &nonexistent_dir);
+        assert!(matches!(mtls_auth, ApiAuthMode::Mtls { .. }));
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr: SocketAddr = listener.local_addr().unwrap();
+        let srv_status = Arc::clone(&dummy_status);
+        let srv_bm = boot_media.clone();
+        let srv_pol = policy.clone();
+        let srv_lock = Arc::clone(&lock);
+        thread::spawn(move || {
+            serve_api_listener(listener, srv_status, srv_bm, srv_pol, srv_lock, mtls_auth);
+        });
+
+        let provider = tls::ring_crypto_provider();
+        let make_roots = |ca_pem: &str| {
+            let mut roots = RootCertStore::empty();
+            let ca = CertificateDer::pem_slice_iter(ca_pem.as_bytes())
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap();
+            roots.add_parsable_certificates(ca);
+            Arc::new(roots)
+        };
+
+        let send_mtls = |cert_pem: Option<(&str, &str)>, raw_req: &str| -> Result<String, String> {
+            let roots = make_roots(&pki.ca_pem);
+            let builder = ClientConfig::builder_with_provider(provider.clone())
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_root_certificates(roots);
+            let cfg = match cert_pem {
+                Some((c, k)) => {
+                    let certs = CertificateDer::pem_slice_iter(c.as_bytes())
+                        .collect::<Result<Vec<_>, _>>()
+                        .unwrap();
+                    let key = PrivateKeyDer::from_pem_slice(k.as_bytes()).unwrap();
+                    builder.with_client_auth_cert(certs, key).unwrap()
+                }
+                None => builder.with_no_client_auth(),
+            };
+            let tcp = TcpStream::connect(addr).map_err(|e| e.to_string())?;
+            let _ = tcp.set_read_timeout(Some(Duration::from_secs(5)));
+            let _ = tcp.set_write_timeout(Some(Duration::from_secs(5)));
+            let server_name = ServerName::try_from("localhost").unwrap();
+            let conn = ClientConnection::new(Arc::new(cfg), server_name).unwrap();
+            let mut tls_stream = StreamOwned::new(conn, tcp);
+            tls_stream
+                .write_all(raw_req.as_bytes())
+                .map_err(|e| e.to_string())?;
+            tls_stream.flush().map_err(|e| e.to_string())?;
+            let mut resp = String::new();
+            tls_stream
+                .read_to_string(&mut resp)
+                .map_err(|e| e.to_string())?;
+            if resp.is_empty() {
+                return Err("empty response (peer closed)".to_string());
+            }
+            Ok(resp)
+        };
+
+        // 3a) Plaintext HTTP client to mTLS listener must fail / receive no HTTP 200.
+        {
+            let mut tcp = TcpStream::connect(addr).unwrap();
+            let _ = tcp.set_read_timeout(Some(Duration::from_secs(2)));
+            let _ = tcp.write_all(b"GET /v1/status HTTP/1.1\r\nHost: localhost\r\n\r\n");
+            let mut buf = Vec::new();
+            let _ = tcp.read_to_end(&mut buf);
+            assert!(
+                !String::from_utf8_lossy(&buf).starts_with("HTTP/1.1 200"),
+                "plaintext HTTP must never succeed on mTLS listener"
+            );
+        }
+
+        let get_status = "GET /v1/status HTTP/1.1\r\nHost: localhost\r\n\r\n";
+        let get_404 = "GET /does-not-exist HTTP/1.1\r\nHost: localhost\r\n\r\n";
+        let post_kexec =
+            "POST /v1/boot/kexec HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\n\r\n";
+        let post_apply_commit = "POST /v1/storage/apply?confirm=true HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\n\r\n";
+
+        // 3b) TLS without client cert must fail handshake.
+        assert!(send_mtls(None, get_status).is_err());
+
+        // 3c) TLS with untrusted CA client cert must fail handshake.
+        assert!(send_mtls(
+            Some((&pki.untrusted_cert_pem, &pki.untrusted_key_pem)),
+            get_status,
+        )
+        .is_err());
+
+        // 3d) Valid CA cert with unknown OU gets 403 Forbidden.
+        let guest_resp = send_mtls(
+            Some((&pki.unknown_ou_cert_pem, &pki.unknown_ou_key_pem)),
+            get_status,
+        )
+        .unwrap();
+        assert!(
+            guest_resp.starts_with("HTTP/1.1 403 Forbidden"),
+            "{guest_resp}"
+        );
+
+        // 3e) OU=readonly: allowed GET /v1/status, 404 unknown, 403 on kexec & storage apply commit.
+        let ro_status = send_mtls(
+            Some((&pki.readonly_cert_pem, &pki.readonly_key_pem)),
+            get_status,
+        )
+        .unwrap();
+        assert!(ro_status.starts_with("HTTP/1.1 200 OK"), "{ro_status}");
+
+        let ro_404 = send_mtls(
+            Some((&pki.readonly_cert_pem, &pki.readonly_key_pem)),
+            get_404,
+        )
+        .unwrap();
+        assert!(ro_404.starts_with("HTTP/1.1 404 Not Found"), "{ro_404}");
+
+        let ro_kexec = send_mtls(
+            Some((&pki.readonly_cert_pem, &pki.readonly_key_pem)),
+            post_kexec,
+        )
+        .unwrap();
+        assert!(ro_kexec.starts_with("HTTP/1.1 403 Forbidden"), "{ro_kexec}");
+
+        let ro_apply = send_mtls(
+            Some((&pki.readonly_cert_pem, &pki.readonly_key_pem)),
+            post_apply_commit,
+        )
+        .unwrap();
+        assert!(ro_apply.starts_with("HTTP/1.1 403 Forbidden"), "{ro_apply}");
+
+        // 3f) OU=bmc-automation: denied 403 on storage apply commit, passes auth on kexec (gets 400 missing ipxeUrl).
+        let auto_apply = send_mtls(
+            Some((&pki.automation_cert_pem, &pki.automation_key_pem)),
+            post_apply_commit,
+        )
+        .unwrap();
+        assert!(
+            auto_apply.starts_with("HTTP/1.1 403 Forbidden"),
+            "{auto_apply}"
+        );
+
+        let auto_kexec = send_mtls(
+            Some((&pki.automation_cert_pem, &pki.automation_key_pem)),
+            post_kexec,
+        )
+        .unwrap();
+        assert!(
+            auto_kexec.starts_with("HTTP/1.1 400 Bad Request"),
+            "{auto_kexec}"
+        );
+
+        // 3g) OU=admin: passes auth on storage apply commit (gets 400 missing digest, not 403).
+        let admin_apply = send_mtls(
+            Some((&pki.admin_cert_pem, &pki.admin_key_pem)),
+            post_apply_commit,
+        )
+        .unwrap();
+        assert!(
+            admin_apply.starts_with("HTTP/1.1 400 Bad Request"),
+            "{admin_apply}"
+        );
     }
 }

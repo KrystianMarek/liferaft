@@ -828,12 +828,31 @@ fn inspect_lvm_lvs() -> (Vec<LvInfo>, ProbeStatus) {
                         .filter(|s| !s.is_empty())
                         .map(ToString::to_string)
                         .unwrap_or_else(|| format!("/dev/{vg_name}/{lv_name}"));
+                    let dm_path = format!(
+                        "/dev/mapper/{}-{}",
+                        vg_name.replace('-', "--"),
+                        lv_name.replace('-', "--")
+                    );
+                    // `lvm lvs --readonly` skips device-mapper queries on some LVM2 builds and
+                    // leaves `lv_active` empty even when the LV is already active in `/dev`.
+                    // Checking whether the LV block device node already exists is strictly passive
+                    // (read-only stat/open, zero vgchange/vgmknodes).
+                    let existing_dev = if Path::new(&path).exists() {
+                        Some(path.as_str())
+                    } else if Path::new(&dm_path).exists() {
+                        Some(dm_path.as_str())
+                    } else {
+                        None
+                    };
                     let active = row
                         .get("lv_active")
                         .and_then(|v| v.as_str())
                         .map(|s| s.trim().eq_ignore_ascii_case("active"))
-                        .unwrap_or(false);
-                    let (detected_fs, fs_probe_status) = if active {
+                        .unwrap_or(false)
+                        || existing_dev.is_some();
+                    let (detected_fs, fs_probe_status) = if let Some(dev) = existing_dev {
+                        probe_fs_signature(Path::new(dev))
+                    } else if active {
                         probe_fs_signature(Path::new(&path))
                     } else {
                         (None, FsProbeStatus::LvInactive)

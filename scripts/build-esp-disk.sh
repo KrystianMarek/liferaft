@@ -9,6 +9,7 @@ set -euo pipefail
 
 ARCH="${1:-aarch64}"
 PROFILE="${SOFT_BMC_PROFILE:-dev}"
+SOFT_BMC_DISK_OUT="${SOFT_BMC_DISK_OUT:-}"
 
 case "${ARCH}" in
   aarch64)
@@ -34,18 +35,20 @@ if [ ! -f "${REPO_ROOT}/${OUT_DIR}/soft-bmc-${PROFILE}.efi" ]; then
   exit 1
 fi
 
-echo "==> Building EFI-only GPT ESP disk image (${OUT_DIR}/disk.raw)..."
+DISK_OUT="${SOFT_BMC_DISK_OUT:-${OUT_DIR}/disk.raw}"
+echo "==> Building EFI-only GPT ESP disk image (${DISK_OUT})..."
 docker run --rm \
   --platform "${DOCKER_PLATFORM}" \
   -v "${REPO_ROOT}:/workspace" \
   -w /workspace \
   -e "OUT_DIR=${OUT_DIR}" \
+  -e "DISK_OUT=${DISK_OUT}" \
   -e "PROFILE=${PROFILE}" \
   -e "BOOT_EFI_NAME=${BOOT_EFI_NAME}" \
   "${BUILDER_IMAGE}" \
   bash -euxo pipefail -c '
-    DISK="${OUT_DIR}/disk.raw"
-    ESP_IMG="${OUT_DIR}/esp.fat"
+    DISK="${DISK_OUT}"
+    ESP_IMG="${DISK}.esp.fat"
 
     rm -f "${DISK}" "${ESP_IMG}"
     truncate -s 256M "${ESP_IMG}"

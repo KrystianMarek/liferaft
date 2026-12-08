@@ -104,6 +104,7 @@ cat > "${CFG_TMP}" <<CFG
 # Edited post-flash without rebuilding UKI
 SOFTBMC_WAIT=1
 SOFTBMC_IPXE_URL="http://10.0.2.2:${PORT}/auto.ipxe"
+SOFTBMC_ALLOW_INSECURE_DEV_API=1
 CFG
 
 cat > "${WIFI_TMP}" <<WIFI
@@ -215,6 +216,7 @@ import json, sys
 s = json.loads(sys.argv[1])
 port = sys.argv[2]
 assert s["boot_mode"] == "usb-bootstrap", f"expected usb-bootstrap, got {s}"
+assert s["api_mode"] == "dev-http-insecure", f"expected dev-http-insecure, got {s}"
 assert s["ssh_mode"] == "key-only", f"expected key-only SSH, got {s}"
 assert s["network"]["mode"] == "dhcp", f"expected dhcp, got {s['network']}"
 assert s["network"]["ipv4"], f"expected IPv4 lease, got {s['network']}"
@@ -304,7 +306,8 @@ spec:
 YAML
 )"
 
-for endpoint in /v1/storage/plan /v1/storage/apply; do
+STATE_DIGEST="$(python3 -c 'import json, sys; d=json.loads(sys.argv[1])["stateDigest"]; assert len(d)==64, d; print(d)' "${INSPECT_JSON}")"
+for endpoint in "/v1/storage/plan" "/v1/storage/apply" "/v1/storage/apply?confirm=true&state_digest=${STATE_DIGEST}"; do
   RESP_FILE="${LOG_DIR}/usb-guard.json"
   CODE="$(curl -sS -o "${RESP_FILE}" -w "%{http_code}" -X POST \
     -H "Content-Type: application/x-yaml" --data-binary "${USB_WIPE_TPL}" \
@@ -315,7 +318,7 @@ for endpoint in /v1/storage/plan /v1/storage/apply; do
   fi
   grep -qi "booted USB" "${RESP_FILE}"
 done
-echo "  [OK] Booted USB protection verified: /v1/storage/plan and /v1/storage/apply rejected with HTTP 422"
+echo "  [OK] Booted USB protection verified: /v1/storage/plan, preview apply, and confirmed apply rejected with HTTP 422"
 
 # 6) Trigger kexec using the iPXE URL loaded from /soft-bmc/config.env
 KEXEC_CODE="$(curl -sS -o "${LOG_DIR}/kexec-resp.json" -w "%{http_code}" -X POST \

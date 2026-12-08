@@ -165,6 +165,7 @@ pub struct EspBootstrapConfig {
     pub raw_wpa_supplicant_conf: Option<String>,
     pub protected_vgs: Vec<String>,
     pub protected_part_labels: Vec<String>,
+    pub allow_insecure_dev_api: Option<bool>,
     pub tls: EspTlsMaterials,
 }
 
@@ -574,6 +575,9 @@ pub fn parse_config_env(raw: &str) -> EspBootstrapConfig {
                     .filter(|s| !s.is_empty())
                     .collect();
             }
+            "SOFTBMC_ALLOW_INSECURE_DEV_API" => {
+                cfg.allow_insecure_dev_api = Some(val == "1" || val.eq_ignore_ascii_case("true"));
+            }
             _ => {}
         }
     }
@@ -664,9 +668,42 @@ pub fn render_wpa_supplicant_conf(cfg: &WifiConfig) -> String {
     out
 }
 
+/// Read TLS mTLS credentials from an ESP `/soft-bmc` directory.
+/// Checks `/soft-bmc/pki/{ca.crt|ca.pem, node.crt, node.key}` first; if none of
+/// those files exist under `pki/`, falls back to flat `/soft-bmc/{ca.crt|ca.pem, node.crt, node.key}`.
+pub fn read_esp_tls_from_dir(softbmc_dir: &Path) -> EspTlsMaterials {
+    let read_nonempty = |p: PathBuf| -> Option<String> {
+        std::fs::read_to_string(p)
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+    };
+    let read_from = |dir: &Path| -> EspTlsMaterials {
+        let ca_pem =
+            read_nonempty(dir.join("ca.crt")).or_else(|| read_nonempty(dir.join("ca.pem")));
+        let node_cert_pem = read_nonempty(dir.join("node.crt"));
+        let node_key_pem = read_nonempty(dir.join("node.key"));
+        EspTlsMaterials {
+            ca_pem,
+            node_cert_pem,
+            node_key_pem,
+        }
+    };
+
+    let pki_dir = softbmc_dir.join("pki");
+    let from_pki = read_from(&pki_dir);
+    if from_pki.ca_pem.is_some()
+        || from_pki.node_cert_pem.is_some()
+        || from_pki.node_key_pem.is_some()
+    {
+        return from_pki;
+    }
+
+    read_from(softbmc_dir)
+}
+
 /// Mount the given ESP partition read-only, read optional `/soft-bmc/config.env`,
 /// `/soft-bmc/authorized_keys`, `/soft-bmc/wifi.env`, `/soft-bmc/wpa_supplicant.conf`,
-/// and TLS credentials (`/soft-bmc/ca.pem`, `/soft-bmc/node.crt`, `/soft-bmc/node.key`),
+/// and TLS credentials (`/soft-bmc/pki/{ca.crt,node.crt,node.key}`),
 /// then unmount immediately.
 pub fn read_esp_bootstrap_config(
     esp_part: &Path,
@@ -705,21 +742,7 @@ pub fn read_esp_bootstrap_config(
         }
     }
 
-    if let Ok(ca) = std::fs::read_to_string(softbmc_dir.join("ca.pem")) {
-        if !ca.trim().is_empty() {
-            cfg.tls.ca_pem = Some(ca);
-        }
-    }
-    if let Ok(cert) = std::fs::read_to_string(softbmc_dir.join("node.crt")) {
-        if !cert.trim().is_empty() {
-            cfg.tls.node_cert_pem = Some(cert);
-        }
-    }
-    if let Ok(key) = std::fs::read_to_string(softbmc_dir.join("node.key")) {
-        if !key.trim().is_empty() {
-            cfg.tls.node_key_pem = Some(key);
-        }
-    }
+    cfg.tls = read_esp_tls_from_dir(&softbmc_dir);
 
     let _ = unmount_path(mount_point);
     Ok(cfg)
@@ -1048,5 +1071,34 @@ IGNORED_KEY=foo
         };
         let hex_conf = render_wpa_supplicant_conf(&hex_cfg);
         assert!(hex_conf.contains(&format!("psk={}\n", hex_cfg.psk)));
+    }
+
+    #[test]
+    fn reads_esp_tls_from_pki_subdir_with_flat_fallback() {
+        let dir =
+            std::env::temp_dir().join(format!("soft-bmc-esp-tls-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let pki = dir.join("pki");
+        std::fs::create_dir_all(&pki).unwrap();
+
+        // Flat fallback works when pki/ is empty.
+        std::fs::write(dir.join("ca.pem"), "FLAT-CA").unwrap();
+        std::fs::write(dir.join("node.crt"), "FLAT-CERT").unwrap();
+        std::fs::write(dir.join("node.key"), "FLAT-KEY").unwrap();
+        let flat = read_esp_tls_from_dir(&dir);
+        assert_eq!(flat.ca_pem.as_deref(), Some("FLAT-CA"));
+        assert_eq!(flat.node_cert_pem.as_deref(), Some("FLAT-CERT"));
+        assert_eq!(flat.node_key_pem.as_deref(), Some("FLAT-KEY"));
+
+        // /soft-bmc/pki/{ca.crt,node.crt,node.key} takes precedence over flat files.
+        std::fs::write(pki.join("ca.crt"), "PKI-CA").unwrap();
+        std::fs::write(pki.join("node.crt"), "PKI-CERT").unwrap();
+        std::fs::write(pki.join("node.key"), "PKI-KEY").unwrap();
+        let nested = read_esp_tls_from_dir(&dir);
+        assert_eq!(nested.ca_pem.as_deref(), Some("PKI-CA"));
+        assert_eq!(nested.node_cert_pem.as_deref(), Some("PKI-CERT"));
+        assert_eq!(nested.node_key_pem.as_deref(), Some("PKI-KEY"));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

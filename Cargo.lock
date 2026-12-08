@@ -493,6 +493,8 @@ name = "soft-bmc-agent"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "rustls",
+ "rustls-pki-types",
  "serde",
  "serde_json",
  "soft-bmc-core",
