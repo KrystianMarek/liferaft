@@ -1,5 +1,10 @@
 use crate::esp::unmount_path;
-use crate::storage::plan::{StorageAction, StoragePlan};
+use crate::gpt::{
+    device_or_file_size_bytes, format_gpt_guid_lower, format_gpt_guid_upper,
+    parse_gpt_with_sector_size,
+};
+use crate::storage::inspect::{attest_disk_esp, partition_sysfs_name, EspAttestation};
+use crate::storage::plan::{PartitionIdentitySnapshot, StorageAction, StoragePlan};
 use crate::storage::schema::FsType;
 use crate::storage::MIB;
 use serde::{Deserialize, Serialize};
@@ -12,23 +17,39 @@ pub struct ApplyReport {
     pub template_name: String,
     pub target_disk: String,
     pub esp_partition: String,
+    pub esp_before: EspAttestation,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub esp_after: Option<EspAttestation>,
+    pub esp_verified_unchanged: bool,
     pub dry_run: bool,
     pub actions_executed: usize,
     pub log: Vec<String>,
 }
 
-/// Activate any existing LVM volume groups and materialize `/dev/<vg>/<lv>`
-/// device nodes (critical inside minimal non-udev initramfs environments).
-pub fn activate_all_vgs() {
-    let lvm = crate::storage::resolve_bin("lvm");
-    let _ = Command::new(&lvm).args(["vgscan", "--mknodes"]).output();
-    let _ = Command::new(&lvm).args(["vgchange", "-ay"]).output();
-    let _ = Command::new(&lvm).args(["vgmknodes"]).output();
+/// Activate only a specific owned volume group and materialize its `/dev/<vg>/*`
+/// device nodes. Never touches foreign volume groups.
+pub fn activate_scoped_vg(vg_name: &str) -> Result<(), String> {
+    run_cmd("lvm", &["vgchange", "-ay", vg_name])?;
+    let _ = Command::new(crate::storage::resolve_bin("lvm"))
+        .args(["vgmknodes", vg_name])
+        .output();
+    Ok(())
+}
+
+/// Deactivate only a specific owned volume group (e.g. before expanding its PV
+/// partition and rereading the partition table).
+pub fn deactivate_scoped_vg(vg_name: &str) -> Result<(), String> {
+    run_cmd("lvm", &["vgchange", "-an", vg_name])?;
+    Ok(())
 }
 
 /// Execute a validated `StoragePlan` against live block devices (or return a
 /// dry-run transcript without mutating disk state).
 pub fn apply_plan(plan: &StoragePlan, dry_run: bool) -> Result<ApplyReport, String> {
+    if !plan.esp_preserved || !plan.esp_before.is_attested() {
+        return Err("refusing to apply plan without verified ESP attestation".to_string());
+    }
+
     let mut log = Vec::new();
     if dry_run {
         for action in &plan.actions {
@@ -38,6 +59,9 @@ pub fn apply_plan(plan: &StoragePlan, dry_run: bool) -> Result<ApplyReport, Stri
             template_name: plan.template_name.clone(),
             target_disk: plan.target_disk.clone(),
             esp_partition: plan.esp_partition.clone(),
+            esp_before: plan.esp_before.clone(),
+            esp_after: None,
+            esp_verified_unchanged: true,
             dry_run: true,
             actions_executed: 0,
             log,
@@ -45,24 +69,57 @@ pub fn apply_plan(plan: &StoragePlan, dry_run: bool) -> Result<ApplyReport, Stri
     }
 
     for action in &plan.actions {
-        let msg = execute_action(action)?;
+        let msg = execute_action(plan, action)?;
         println!("[SOFT-BMC-STORAGE] {msg}");
         log.push(msg);
     }
 
-    activate_all_vgs();
+    if let Some(vg_name) = &plan.target_vg {
+        if !plan.actions.is_empty() {
+            activate_scoped_vg(vg_name)?;
+        }
+    }
+
+    let (post_gpt, esp_after) = attest_disk_esp(
+        Path::new(&plan.target_disk),
+        &plan.target_disk_name,
+        plan.sector_size,
+    )?;
+
+    if !post_gpt.primary.header_crc32_valid
+        || !post_gpt.primary.entries_crc32_valid
+        || !post_gpt.backup_valid
+    {
+        return Err(format!(
+            "post-apply GPT verification failed on {}: {:?}",
+            plan.target_disk, post_gpt.errors
+        ));
+    }
+
+    verify_untouched_partitions(&post_gpt.entries, &plan.untouched_partitions)?;
+
+    let esp_verified_unchanged = plan.esp_before.matches_identity(&esp_after);
+    if !esp_verified_unchanged {
+        return Err(format!(
+            "post-apply ESP attestation mismatch on {}: before={:?} after={:?}",
+            plan.esp_partition, plan.esp_before, esp_after
+        ));
+    }
 
     Ok(ApplyReport {
         template_name: plan.template_name.clone(),
         target_disk: plan.target_disk.clone(),
         esp_partition: plan.esp_partition.clone(),
+        esp_before: plan.esp_before.clone(),
+        esp_after: Some(esp_after),
+        esp_verified_unchanged,
         dry_run: false,
         actions_executed: plan.actions.len(),
         log,
     })
 }
 
-fn execute_action(action: &StorageAction) -> Result<String, String> {
+fn execute_action(plan: &StoragePlan, action: &StorageAction) -> Result<String, String> {
     match action {
         StorageAction::CreateGptPartition {
             disk,
@@ -94,7 +151,7 @@ fn execute_action(action: &StorageAction) -> Result<String, String> {
                 ],
             )?;
             reread_partitions(disk)?;
-            wait_for_device(part_path)?;
+            verify_gpt_and_kernel_geometry(plan, *part_num, part_path, None, None)?;
             Ok(format!(
                 "CREATED_GPT part={part_path} name={name} size_mib={size_mib:?}"
             ))
@@ -104,33 +161,49 @@ fn execute_action(action: &StorageAction) -> Result<String, String> {
             disk,
             part_num,
             part_path,
+            part_uuid,
             name,
             type_guid,
             start_lba,
+            vg_name,
         } => {
             if *part_num == 1 {
                 return Err("refusing to modify partition 1 (reserved for UEFI ESP)".to_string());
             }
-            // Deactivate VGs temporarily so kernel accepts partition table reread.
-            let _ = Command::new(crate::storage::resolve_bin("lvm"))
-                .args(["vgchange", "-an"])
-                .output();
+            if part_uuid.is_empty() {
+                return Err(format!(
+                    "refusing to expand partition {part_path} without known PARTUUID to preserve"
+                ));
+            }
+            // Deactivate ONLY the owned target VG so kernel accepts partition table reread.
+            if let Some(vg) = vg_name {
+                deactivate_scoped_vg(vg)?;
+            }
             run_cmd("sgdisk", &["-e", disk])?;
             run_cmd(
                 "sgdisk",
                 &[
                     &format!("--delete={part_num}"),
                     &format!("--new={part_num}:{start_lba}:0"),
+                    &format!("--partition-guid={part_num}:{part_uuid}"),
                     &format!("--typecode={part_num}:{type_guid}"),
                     &format!("--change-name={part_num}:{name}"),
                     disk,
                 ],
             )?;
             reread_partitions(disk)?;
-            wait_for_device(part_path)?;
-            activate_all_vgs();
+            verify_gpt_and_kernel_geometry(
+                plan,
+                *part_num,
+                part_path,
+                Some(*start_lba),
+                Some(part_uuid.as_str()),
+            )?;
+            if let Some(vg) = vg_name {
+                activate_scoped_vg(vg)?;
+            }
             Ok(format!(
-                "EXPANDED_GPT part={part_path} start_lba={start_lba}"
+                "EXPANDED_GPT part={part_path} start_lba={start_lba} part_uuid={part_uuid}"
             ))
         }
 
@@ -173,7 +246,7 @@ fn execute_action(action: &StorageAction) -> Result<String, String> {
             args.push(vg_name);
             run_cmd("lvm", &args)?;
             let _ = Command::new(crate::storage::resolve_bin("lvm"))
-                .args(["vgmknodes"])
+                .args(["vgmknodes", vg_name])
                 .output();
             wait_for_device(lv_path)?;
             Ok(format!("CREATED_LV path={lv_path} size={size_arg}"))
@@ -186,6 +259,7 @@ fn execute_action(action: &StorageAction) -> Result<String, String> {
             target_mib,
             fill_free,
         } => {
+            activate_scoped_vg(vg_name)?;
             if *fill_free {
                 run_cmd("lvm", &["lvextend", "-y", "-l", "+100%FREE", lv_path])?;
             } else if let Some(m) = target_mib {
@@ -193,8 +267,9 @@ fn execute_action(action: &StorageAction) -> Result<String, String> {
                 run_cmd("lvm", &["lvextend", "-y", "-L", &sz, lv_path])?;
             }
             let _ = Command::new(crate::storage::resolve_bin("lvm"))
-                .args(["vgmknodes"])
+                .args(["vgmknodes", vg_name])
                 .output();
+            wait_for_device(lv_path)?;
             Ok(format!(
                 "EXTENDED_LV vg={vg_name} lv={lv_name} target_mib={target_mib:?} fill_free={fill_free}"
             ))
@@ -210,6 +285,10 @@ fn execute_action(action: &StorageAction) -> Result<String, String> {
                     "refusing to shrink non-ext4 filesystem ({filesystem:?}) on {device}"
                 ));
             }
+            if let Some(vg) = &plan.target_vg {
+                activate_scoped_vg(vg)?;
+            }
+            wait_for_device(device)?;
             run_e2fsck(device)?;
             verify_ext4_shrink_headroom(device, *target_mib)?;
             let sz = format!("{target_mib}M");
@@ -225,10 +304,11 @@ fn execute_action(action: &StorageAction) -> Result<String, String> {
             lv_path,
             target_mib,
         } => {
+            activate_scoped_vg(vg_name)?;
             let sz = format!("{target_mib}M");
             run_cmd("lvm", &["lvreduce", "-y", "-f", "-L", &sz, lv_path])?;
             let _ = Command::new(crate::storage::resolve_bin("lvm"))
-                .args(["vgmknodes"])
+                .args(["vgmknodes", vg_name])
                 .output();
             Ok(format!(
                 "SHRUNK_LV vg={vg_name} lv={lv_name} target_mib={target_mib}"
@@ -240,6 +320,12 @@ fn execute_action(action: &StorageAction) -> Result<String, String> {
             filesystem,
             label,
         } => {
+            if let Some(vg) = &plan.target_vg {
+                if device.starts_with(&format!("/dev/{vg}/")) {
+                    activate_scoped_vg(vg)?;
+                }
+            }
+            wait_for_device(device)?;
             match filesystem {
                 FsType::Ext4 => {
                     let mut args = vec!["-t", "ext4", "-F"];
@@ -269,6 +355,12 @@ fn execute_action(action: &StorageAction) -> Result<String, String> {
         }
 
         StorageAction::GrowFs { device, filesystem } => {
+            if let Some(vg) = &plan.target_vg {
+                if device.starts_with(&format!("/dev/{vg}/")) {
+                    activate_scoped_vg(vg)?;
+                }
+            }
+            wait_for_device(device)?;
             match filesystem {
                 FsType::Ext4 => {
                     run_e2fsck(device)?;
@@ -290,6 +382,10 @@ fn execute_action(action: &StorageAction) -> Result<String, String> {
         }
 
         StorageAction::PositionOsFiles { lv_path, files } => {
+            if let Some(vg) = &plan.target_vg {
+                activate_scoped_vg(vg)?;
+            }
+            wait_for_device(lv_path)?;
             let mp = Path::new("/run/soft-bmc-os-root");
             mount_rw(lv_path, mp, "ext4")?;
             let write_res: Result<(), String> = (|| {
@@ -317,6 +413,158 @@ fn execute_action(action: &StorageAction) -> Result<String, String> {
             ))
         }
     }
+}
+
+/// Verify that primary + backup GPT are valid after a GPT write, untouched
+/// partitions preserved their exact PARTUUIDs and LBA spans, and the Linux
+/// kernel's sysfs + `BLKGETSIZE64` geometry for the target partition node
+/// matches the written GPT before any `mkfs` or `pvcreate`/`pvresize` runs.
+fn verify_gpt_and_kernel_geometry(
+    plan: &StoragePlan,
+    part_num: u32,
+    part_path: &str,
+    expected_start_lba: Option<u64>,
+    expected_part_uuid: Option<&str>,
+) -> Result<(), String> {
+    let table = parse_gpt_with_sector_size(Path::new(&plan.target_disk), plan.sector_size)?
+        .ok_or_else(|| format!("GPT disappeared on {} after sgdisk", plan.target_disk))?;
+
+    if !table.primary.header_crc32_valid
+        || !table.primary.entries_crc32_valid
+        || !table.backup_valid
+        || !table.backup_at_disk_end
+    {
+        return Err(format!(
+            "post-write GPT validation failed on {} (backup_valid={}, backup_at_end={}): {:?}",
+            plan.target_disk, table.backup_valid, table.backup_at_disk_end, table.errors
+        ));
+    }
+
+    verify_untouched_partitions(&table.entries, &plan.untouched_partitions)?;
+
+    let written = table
+        .entries
+        .iter()
+        .find(|e| e.number == part_num)
+        .ok_or_else(|| {
+            format!(
+                "written partition {part_num} not found in GPT on {}",
+                plan.target_disk
+            )
+        })?;
+
+    if let Some(exp_start) = expected_start_lba {
+        if written.start_lba != exp_start {
+            return Err(format!(
+                "partition {part_path} start_lba changed unexpectedly: expected {exp_start}, got {}",
+                written.start_lba
+            ));
+        }
+    }
+    if let Some(exp_uuid) = expected_part_uuid {
+        let actual_uuid = format_gpt_guid_lower(&written.unique_guid);
+        if !actual_uuid.eq_ignore_ascii_case(exp_uuid) {
+            return Err(format!(
+                "partition {part_path} PARTUUID was not preserved: expected {exp_uuid}, got {actual_uuid}"
+            ));
+        }
+    }
+
+    let expected_start_byte = written.start_lba.saturating_mul(plan.sector_size);
+    let expected_size_bytes = written
+        .end_lba
+        .saturating_sub(written.start_lba)
+        .saturating_add(1)
+        .saturating_mul(plan.sector_size);
+
+    verify_kernel_partition_geometry(
+        &plan.target_disk_name,
+        part_num,
+        part_path,
+        expected_start_byte,
+        expected_size_bytes,
+    )
+}
+
+pub fn verify_untouched_partitions(
+    current: &[crate::gpt::RawGptEntry],
+    expected_untouched: &[PartitionIdentitySnapshot],
+) -> Result<(), String> {
+    for snap in expected_untouched {
+        let Some(found) = current.iter().find(|e| e.number == snap.number) else {
+            return Err(format!(
+                "untouched partition {} (PARTUUID {}) disappeared after GPT write",
+                snap.number, snap.part_uuid
+            ));
+        };
+        let actual_uuid = format_gpt_guid_lower(&found.unique_guid);
+        let actual_type = format_gpt_guid_upper(&found.type_guid);
+        if !actual_uuid.eq_ignore_ascii_case(&snap.part_uuid)
+            || !actual_type.eq_ignore_ascii_case(&snap.type_guid)
+            || found.start_lba != snap.start_lba
+            || found.end_lba != snap.end_lba
+        {
+            return Err(format!(
+                "untouched partition {} mutated unexpectedly: expected uuid={} type={} lba={}..={}, got uuid={} type={} lba={}..={}",
+                snap.number,
+                snap.part_uuid,
+                snap.type_guid,
+                snap.start_lba,
+                snap.end_lba,
+                actual_uuid,
+                actual_type,
+                found.start_lba,
+                found.end_lba
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Confirm that kernel sysfs partition geometry (`/sys/block/<disk>/<part>/{start,size}`)
+/// and `BLKGETSIZE64` ioctl on `part_path` match the written GPT byte bounds before
+/// any filesystem or PV creation runs on the partition node.
+pub fn verify_kernel_partition_geometry(
+    disk_name: &str,
+    part_num: u32,
+    part_path: &str,
+    expected_start_byte: u64,
+    expected_size_bytes: u64,
+) -> Result<(), String> {
+    let part_sys = partition_sysfs_name(disk_name, part_num);
+    let start_file = format!("/sys/block/{disk_name}/{part_sys}/start");
+    let size_file = format!("/sys/block/{disk_name}/{part_sys}/size");
+    let mut last_err = String::from("partition node did not appear");
+
+    for _ in 0..40 {
+        if Path::new(part_path).exists() {
+            let sys_start = std::fs::read_to_string(&start_file)
+                .ok()
+                .and_then(|s| s.trim().parse::<u64>().ok())
+                .map(|sectors_512| sectors_512.saturating_mul(512));
+            let sys_size = std::fs::read_to_string(&size_file)
+                .ok()
+                .and_then(|s| s.trim().parse::<u64>().ok())
+                .map(|sectors_512| sectors_512.saturating_mul(512));
+            let ioctl_size = std::fs::File::open(part_path)
+                .ok()
+                .and_then(|mut f| device_or_file_size_bytes(&mut f).ok());
+
+            if sys_start == Some(expected_start_byte)
+                && sys_size == Some(expected_size_bytes)
+                && ioctl_size == Some(expected_size_bytes)
+            {
+                return Ok(());
+            }
+
+            last_err = format!(
+                "stale/mismatched kernel geometry for {part_path}: expected start={expected_start_byte} size={expected_size_bytes}, observed sysfs_start={sys_start:?} sysfs_size={sys_size:?} ioctl_size={ioctl_size:?}"
+            );
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+
+    Err(format!("refusing to write to {part_path}: {last_err}"))
 }
 
 fn run_cmd(bin: &str, args: &[&str]) -> Result<String, String> {
@@ -402,7 +650,9 @@ fn reread_partitions(disk: &str) -> Result<(), String> {
     let rc = unsafe { libc::ioctl(f.as_raw_fd(), BLKRRPART) };
     if rc != 0 {
         let err = std::io::Error::last_os_error();
-        return Err(format!("ioctl(BLKRRPART) on {disk} failed: {err}"));
+        return Err(format!(
+            "ioctl(BLKRRPART) on {disk} failed (busy or stale partition table): {err}"
+        ));
     }
     Ok(())
 }
@@ -453,4 +703,46 @@ fn mount_rw(dev: &str, target: &Path, fstype: &str) -> Result<(), String> {
 #[cfg(not(target_os = "linux"))]
 fn mount_rw(_dev: &str, _target: &Path, _fstype: &str) -> Result<(), String> {
     Err("mounting filesystems is only supported on Linux".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gpt::{RawGptEntry, GPT_ESP_TYPE_GUID_RAW};
+    use crate::storage::GPT_ESP_TYPE_GUID_STR;
+
+    #[test]
+    fn untouched_partition_verification_catches_partuuid_or_lba_drift() {
+        let entry = RawGptEntry {
+            number: 1,
+            type_guid: GPT_ESP_TYPE_GUID_RAW,
+            unique_guid: [0x11; 16],
+            start_lba: 2048,
+            end_lba: 526335,
+            attributes: 0,
+            name: "EFI System Partition".to_string(),
+        };
+        let snap = PartitionIdentitySnapshot {
+            number: 1,
+            part_uuid: format_gpt_guid_lower(&[0x11; 16]),
+            type_guid: GPT_ESP_TYPE_GUID_STR.to_string(),
+            start_lba: 2048,
+            end_lba: 526335,
+        };
+        assert!(verify_untouched_partitions(
+            std::slice::from_ref(&entry),
+            std::slice::from_ref(&snap)
+        )
+        .is_ok());
+
+        // Mutated PARTUUID must fail.
+        let mut drifted = entry.clone();
+        drifted.unique_guid = [0x22; 16];
+        assert!(verify_untouched_partitions(&[drifted], std::slice::from_ref(&snap)).is_err());
+
+        // Shifted end LBA must fail.
+        let mut shifted = entry;
+        shifted.end_lba = 526336;
+        assert!(verify_untouched_partitions(&[shifted], &[snap]).is_err());
+    }
 }

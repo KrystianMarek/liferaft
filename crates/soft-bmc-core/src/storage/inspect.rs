@@ -1,5 +1,8 @@
 use crate::esp::{detect_disk_transport, DiskTransport};
-use crate::gpt::{format_gpt_guid_lower, format_gpt_guid_upper, parse_gpt_with_sector_size};
+use crate::gpt::{
+    format_gpt_guid_lower, format_gpt_guid_upper, parse_gpt_with_sector_size, sha256_byte_range,
+    ParsedGptTable, GPT_ESP_TYPE_GUID_RAW,
+};
 use crate::storage::GPT_ESP_TYPE_GUID_STR;
 use serde::{Deserialize, Serialize};
 use std::io::Read;
@@ -73,6 +76,53 @@ pub enum FsProbeStatus {
     Unreadable,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum EspObservationStatus {
+    Observed,
+    Missing,
+    Unreadable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EspAttestation {
+    pub part_number: u32,
+    pub part_path: String,
+    pub part_uuid: String,
+    pub start_lba: u64,
+    pub end_lba: u64,
+    pub start_byte: u64,
+    pub end_byte: u64,
+    pub size_bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_sha256: Option<String>,
+    pub observation_status: EspObservationStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observation_error: Option<String>,
+}
+
+impl EspAttestation {
+    pub fn is_attested(&self) -> bool {
+        self.observation_status == EspObservationStatus::Observed
+            && self.raw_sha256.is_some()
+            && !self.part_uuid.is_empty()
+    }
+
+    pub fn matches_identity(&self, other: &EspAttestation) -> bool {
+        self.is_attested()
+            && other.is_attested()
+            && self.part_number == other.part_number
+            && self.part_uuid.eq_ignore_ascii_case(&other.part_uuid)
+            && self.start_lba == other.start_lba
+            && self.end_lba == other.end_lba
+            && self.start_byte == other.start_byte
+            && self.end_byte == other.end_byte
+            && self.size_bytes == other.size_bytes
+            && self.raw_sha256 == other.raw_sha256
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StorageState {
@@ -111,6 +161,16 @@ pub struct DiskInfo {
     pub has_gpt: bool,
     #[serde(default)]
     pub disk_guid: Option<String>,
+    #[serde(default)]
+    pub gpt_header_valid: bool,
+    #[serde(default)]
+    pub backup_gpt_valid: bool,
+    #[serde(default)]
+    pub backup_at_disk_end: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gpt_errors: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub esp_attestation: Option<EspAttestation>,
     pub last_usable_lba: u64,
     pub partitions: Vec<GptPartInfo>,
 }
@@ -126,6 +186,10 @@ pub struct GptPartInfo {
     pub part_uuid: String,
     pub start_lba: u64,
     pub end_lba: u64,
+    #[serde(default)]
+    pub start_byte: u64,
+    #[serde(default)]
+    pub end_byte: u64,
     pub size_bytes: u64,
     pub is_esp: bool,
     pub detected_fs: Option<String>,
@@ -172,8 +236,8 @@ fn default_true() -> bool {
     true
 }
 
-/// Strictly passive inspection of live disks, GPT partitions, LVM PV/VG/LV
-/// metadata, and filesystem signatures on the running Linux host.
+/// Strictly passive inspection of live disks, GPT partitions, ESP attestation,
+/// LVM PV/VG/LV metadata, and filesystem signatures on the running Linux host.
 ///
 /// Never runs `vgscan --mknodes`, `vgchange`, or `vgmknodes`, and never
 /// activates or deactivates device-mapper targets. Failed or incomplete probes
@@ -275,14 +339,13 @@ fn inspect_disks() -> (Vec<DiskInfo>, ProbeStatus) {
             .unwrap_or(false);
         let transport = detect_disk_transport(&name);
 
-        let (has_gpt, disk_guid, last_usable_lba, partitions) =
-            match parse_gpt_table_strict(Path::new(&path), &name, sector_size) {
-                Ok(res) => res,
-                Err(e) => {
-                    errors.push(format!("{path}: {e}"));
-                    continue;
-                }
-            };
+        let inspected = match inspect_gpt_and_esp(Path::new(&path), &name, sector_size) {
+            Ok(res) => res,
+            Err(e) => {
+                errors.push(format!("{path}: {e}"));
+                continue;
+            }
+        };
 
         disks.push(DiskInfo {
             path,
@@ -291,10 +354,15 @@ fn inspect_disks() -> (Vec<DiskInfo>, ProbeStatus) {
             sector_size,
             removable,
             transport,
-            has_gpt,
-            disk_guid,
-            last_usable_lba,
-            partitions,
+            has_gpt: inspected.has_gpt,
+            disk_guid: inspected.disk_guid,
+            gpt_header_valid: inspected.gpt_header_valid,
+            backup_gpt_valid: inspected.backup_gpt_valid,
+            backup_at_disk_end: inspected.backup_at_disk_end,
+            gpt_errors: inspected.gpt_errors,
+            esp_attestation: inspected.esp_attestation,
+            last_usable_lba: inspected.last_usable_lba,
+            partitions: inspected.partitions,
         });
     }
 
@@ -318,29 +386,85 @@ pub fn partition_dev_path(disk_name: &str, part_num: u32) -> String {
     }
 }
 
-/// Parse a GPT table directly from a raw block device (supports `512e` and `4Kn`).
-pub fn parse_gpt_table_strict(
+pub fn partition_sysfs_name(disk_name: &str, part_num: u32) -> String {
+    let needs_p = disk_name
+        .chars()
+        .last()
+        .map(|c| c.is_ascii_digit())
+        .unwrap_or(false);
+    if needs_p {
+        format!("{disk_name}p{part_num}")
+    } else {
+        format!("{disk_name}{part_num}")
+    }
+}
+
+pub struct InspectedDiskGpt {
+    pub has_gpt: bool,
+    pub disk_guid: Option<String>,
+    pub gpt_header_valid: bool,
+    pub backup_gpt_valid: bool,
+    pub backup_at_disk_end: bool,
+    pub gpt_errors: Vec<String>,
+    pub esp_attestation: Option<EspAttestation>,
+    pub last_usable_lba: u64,
+    pub partitions: Vec<GptPartInfo>,
+}
+
+/// Inspect a disk's primary + backup GPT headers, partitions, and Partition 1
+/// ESP raw SHA-256 attestation.
+pub fn inspect_gpt_and_esp(
     disk_dev: &Path,
     disk_name: &str,
     sector_size: u64,
-) -> Result<(bool, Option<String>, u64, Vec<GptPartInfo>), String> {
+) -> Result<InspectedDiskGpt, String> {
     let Some(table) = parse_gpt_with_sector_size(disk_dev, sector_size)? else {
-        return Ok((false, None, 0, Vec::new()));
+        return Ok(InspectedDiskGpt {
+            has_gpt: false,
+            disk_guid: None,
+            gpt_header_valid: false,
+            backup_gpt_valid: false,
+            backup_at_disk_end: false,
+            gpt_errors: Vec::new(),
+            esp_attestation: None,
+            last_usable_lba: 0,
+            partitions: Vec::new(),
+        });
     };
 
     let disk_guid = Some(format_gpt_guid_lower(&table.primary.disk_guid));
+    let gpt_header_valid = table.primary.header_crc32_valid
+        && table.primary.entries_crc32_valid
+        && table.primary.my_lba == 1;
+
     let mut parts = Vec::with_capacity(table.entries.len());
+    let mut esp_attestation = None;
+
     for entry in &table.entries {
         let type_guid = format_gpt_guid_upper(&entry.type_guid);
         let part_uuid = format_gpt_guid_lower(&entry.unique_guid);
+        let start_byte = entry.start_lba.saturating_mul(sector_size);
         let size_bytes = entry
             .end_lba
             .saturating_sub(entry.start_lba)
             .saturating_add(1)
             .saturating_mul(sector_size);
+        let end_byte = start_byte.saturating_add(size_bytes).saturating_sub(1);
         let path = partition_dev_path(disk_name, entry.number);
         let is_esp = type_guid.eq_ignore_ascii_case(GPT_ESP_TYPE_GUID_STR);
         let (detected_fs, fs_probe_status) = probe_fs_signature(Path::new(&path));
+
+        if entry.number == 1 && is_esp {
+            esp_attestation = Some(build_esp_attestation(
+                disk_dev,
+                entry.number,
+                &path,
+                &part_uuid,
+                entry.start_lba,
+                entry.end_lba,
+                sector_size,
+            ));
+        }
 
         parts.push(GptPartInfo {
             number: entry.number,
@@ -350,6 +474,8 @@ pub fn parse_gpt_table_strict(
             part_uuid,
             start_lba: entry.start_lba,
             end_lba: entry.end_lba,
+            start_byte,
+            end_byte,
             size_bytes,
             is_esp,
             detected_fs,
@@ -357,7 +483,90 @@ pub fn parse_gpt_table_strict(
         });
     }
 
-    Ok((true, disk_guid, table.primary.last_usable_lba, parts))
+    Ok(InspectedDiskGpt {
+        has_gpt: true,
+        disk_guid,
+        gpt_header_valid,
+        backup_gpt_valid: table.backup_valid,
+        backup_at_disk_end: table.backup_at_disk_end,
+        gpt_errors: table.errors,
+        esp_attestation,
+        last_usable_lba: table.primary.last_usable_lba,
+        partitions: parts,
+    })
+}
+
+/// Directly re-parse GPT and re-hash Partition 1 ESP from raw disk bytes.
+pub fn attest_disk_esp(
+    disk_dev: &Path,
+    disk_name: &str,
+    sector_size: u64,
+) -> Result<(ParsedGptTable, EspAttestation), String> {
+    let table = parse_gpt_with_sector_size(disk_dev, sector_size)?
+        .ok_or_else(|| format!("no GPT header found on {}", disk_dev.display()))?;
+    let p1 = table
+        .entries
+        .iter()
+        .find(|e| e.number == 1 && e.type_guid == GPT_ESP_TYPE_GUID_RAW)
+        .ok_or_else(|| format!("partition 1 UEFI ESP missing on {}", disk_dev.display()))?;
+    let part_path = partition_dev_path(disk_name, 1);
+    let part_uuid = format_gpt_guid_lower(&p1.unique_guid);
+    let att = build_esp_attestation(
+        disk_dev,
+        1,
+        &part_path,
+        &part_uuid,
+        p1.start_lba,
+        p1.end_lba,
+        sector_size,
+    );
+    Ok((table, att))
+}
+
+fn build_esp_attestation(
+    disk_dev: &Path,
+    part_number: u32,
+    part_path: &str,
+    part_uuid: &str,
+    start_lba: u64,
+    end_lba: u64,
+    sector_size: u64,
+) -> EspAttestation {
+    let start_byte = start_lba.saturating_mul(sector_size);
+    let size_bytes = end_lba
+        .saturating_sub(start_lba)
+        .saturating_add(1)
+        .saturating_mul(sector_size);
+    let end_byte = start_byte.saturating_add(size_bytes).saturating_sub(1);
+
+    match sha256_byte_range(disk_dev, start_byte, size_bytes) {
+        Ok(hash) => EspAttestation {
+            part_number,
+            part_path: part_path.to_string(),
+            part_uuid: part_uuid.to_string(),
+            start_lba,
+            end_lba,
+            start_byte,
+            end_byte,
+            size_bytes,
+            raw_sha256: Some(hash),
+            observation_status: EspObservationStatus::Observed,
+            observation_error: None,
+        },
+        Err(err) => EspAttestation {
+            part_number,
+            part_path: part_path.to_string(),
+            part_uuid: part_uuid.to_string(),
+            start_lba,
+            end_lba,
+            start_byte,
+            end_byte,
+            size_bytes,
+            raw_sha256: None,
+            observation_status: EspObservationStatus::Unreadable,
+            observation_error: Some(err),
+        },
+    }
 }
 
 /// Probe common filesystem / LVM signatures directly from a block device,
@@ -617,11 +826,14 @@ mod tests {
         assert_eq!(partition_dev_path("vda", 1), "/dev/vda1");
         assert_eq!(partition_dev_path("sda", 2), "/dev/sda2");
         assert_eq!(partition_dev_path("nvme0n1", 1), "/dev/nvme0n1p1");
+        assert_eq!(partition_sysfs_name("vda", 1), "vda1");
+        assert_eq!(partition_sysfs_name("nvme0n1", 2), "nvme0n1p2");
     }
 
     #[test]
-    fn parses_512e_and_4kn_gpt_tables_strictly() {
+    fn attests_512e_and_4kn_esp_identity_and_raw_sha256() {
         for ssz in [512u64, 4096u64] {
+            let esp_guid = [0x66u8; 16];
             let img = build_gpt_image(
                 ssz,
                 256,
@@ -629,27 +841,40 @@ mod tests {
                 &[FixturePart {
                     number: 1,
                     type_guid: GPT_ESP_TYPE_GUID_RAW,
-                    unique_guid: [0x66; 16],
+                    unique_guid: esp_guid,
                     start_lba: 40,
                     end_lba: 100,
                     name: "EFI System Partition".to_string(),
-                    payload: vec![],
+                    payload: b"ESP-RAW-PAYLOAD-FOR-ATTESTATION".to_vec(),
                 }],
             );
             let p = std::env::temp_dir().join(format!(
-                "soft-bmc-inspect-gpt-{}-{ssz}.img",
+                "soft-bmc-inspect-attest-{}-{ssz}.img",
                 std::process::id()
             ));
             std::fs::write(&p, &img).unwrap();
-            let (has_gpt, disk_guid, last_lba, parts) =
-                parse_gpt_table_strict(&p, "nvme0n1", ssz).unwrap();
-            assert!(has_gpt);
-            assert!(disk_guid.is_some());
-            assert!(last_lba > 100);
-            assert_eq!(parts.len(), 1);
-            assert_eq!(parts[0].number, 1);
-            assert!(parts[0].is_esp);
-            assert_eq!(parts[0].size_bytes, 61 * ssz);
+
+            let res = inspect_gpt_and_esp(&p, "nvme0n1", ssz).unwrap();
+            assert!(res.has_gpt);
+            assert!(res.gpt_header_valid);
+            assert!(res.backup_gpt_valid);
+            assert!(res.backup_at_disk_end);
+            assert!(res.gpt_errors.is_empty());
+            let att = res.esp_attestation.expect("ESP should be attested");
+            assert!(att.is_attested());
+            assert_eq!(att.part_number, 1);
+            assert_eq!(att.part_uuid, format_gpt_guid_lower(&esp_guid));
+            assert_eq!(att.start_lba, 40);
+            assert_eq!(att.end_lba, 100);
+            assert_eq!(att.start_byte, 40 * ssz);
+            assert_eq!(att.size_bytes, 61 * ssz);
+            assert_eq!(att.end_byte, 101 * ssz - 1);
+            assert_eq!(att.raw_sha256.as_ref().unwrap().len(), 64);
+
+            // Second independent attestation must match bit-for-bit.
+            let (_, att2) = attest_disk_esp(&p, "nvme0n1", ssz).unwrap();
+            assert!(att.matches_identity(&att2));
+
             let _ = std::fs::remove_file(&p);
         }
     }

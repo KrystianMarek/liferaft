@@ -5,10 +5,10 @@ pub mod schema;
 
 pub use apply::{apply_plan, ApplyReport};
 pub use inspect::{
-    inspect_storage, DiskInfo, FsProbeStatus, GptPartInfo, LvInfo, ProbeStatus, PvInfo,
-    StorageProbes, StorageState, VgInfo,
+    attest_disk_esp, inspect_storage, DiskInfo, EspAttestation, EspObservationStatus,
+    FsProbeStatus, GptPartInfo, LvInfo, ProbeStatus, PvInfo, StorageProbes, StorageState, VgInfo,
 };
-pub use plan::{plan_storage, StorageAction, StorageError, StoragePlan};
+pub use plan::{plan_storage, PartitionIdentitySnapshot, StorageAction, StorageError, StoragePlan};
 pub use schema::{
     DiskSelector, EspPolicy, FsType, GptPartitionSpec, LvSpec, LvmSpec, OsPositioningMode,
     OsPositioningSpec, PvSize, ResizePolicy, SizeSpec, StorageSpec, StorageTemplate, TemplateMeta,

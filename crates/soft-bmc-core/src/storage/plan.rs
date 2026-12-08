@@ -1,4 +1,6 @@
-use crate::storage::inspect::{partition_dev_path, DiskInfo, FsProbeStatus, StorageState};
+use crate::storage::inspect::{
+    partition_dev_path, DiskInfo, EspAttestation, FsProbeStatus, StorageState,
+};
 use crate::storage::schema::{
     FsType, OsPositioningMode, PvSize, ResizePolicy, SizeSpec, StorageTemplate,
 };
@@ -16,8 +18,12 @@ const EXPAND_THRESHOLD_BYTES: u64 = 16 * MIB;
 pub enum StorageError {
     #[error("no disk matched selector ({0})")]
     NoMatchingDisk(String),
+    #[error("disk {0} has an invalid or corrupted GPT table: {1}")]
+    InvalidGpt(String, String),
     #[error("disk {0} does not have a valid GPT table with a preserved UEFI ESP on partition 1")]
     MissingEsp(String),
+    #[error("ESP on {0} could not be attested (missing raw SHA-256 or PARTUUID)")]
+    EspUnattested(String),
     #[error("ESP on {disk} is {actual_mib} MiB, below required minSizeMiB ({min_mib} MiB)")]
     EspTooSmall {
         disk: String,
@@ -66,9 +72,12 @@ pub enum StorageAction {
         disk: String,
         part_num: u32,
         part_path: String,
+        part_uuid: String,
         name: String,
         type_guid: String,
         start_lba: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        vg_name: Option<String>,
     },
     CreatePv {
         device: String,
@@ -121,13 +130,31 @@ pub enum StorageAction {
     },
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PartitionIdentitySnapshot {
+    pub number: u32,
+    pub part_uuid: String,
+    pub type_guid: String,
+    pub start_lba: u64,
+    pub end_lba: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StoragePlan {
     pub template_name: String,
     pub target_disk: String,
+    pub target_disk_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk_guid: Option<String>,
+    pub sector_size: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_vg: Option<String>,
     pub esp_partition: String,
+    pub esp_before: EspAttestation,
     pub esp_preserved: bool,
+    pub untouched_partitions: Vec<PartitionIdentitySnapshot>,
     pub already_converged: bool,
     pub actions: Vec<StorageAction>,
 }
@@ -140,12 +167,31 @@ pub fn plan_storage(
 ) -> Result<StoragePlan, StorageError> {
     let disk = select_disk(template, state)?;
 
-    // Hard invariant: Partition 1 must exist and be a valid UEFI ESP.
+    // Hard invariant: primary and backup GPT headers must be valid.
+    if !disk.has_gpt || !disk.gpt_header_valid || !disk.backup_gpt_valid {
+        let detail = if disk.gpt_errors.is_empty() {
+            format!(
+                "has_gpt={} primary_valid={} backup_valid={}",
+                disk.has_gpt, disk.gpt_header_valid, disk.backup_gpt_valid
+            )
+        } else {
+            disk.gpt_errors.join("; ")
+        };
+        return Err(StorageError::InvalidGpt(disk.path.clone(), detail));
+    }
+
+    // Hard invariant: Partition 1 must exist, be a valid UEFI ESP, and be attested.
     let esp = disk
         .partitions
         .iter()
         .find(|p| p.number == 1 && p.is_esp)
         .ok_or_else(|| StorageError::MissingEsp(disk.path.clone()))?;
+
+    let esp_before = disk
+        .esp_attestation
+        .clone()
+        .filter(|a| a.is_attested())
+        .ok_or_else(|| StorageError::EspUnattested(disk.path.clone()))?;
 
     let esp_mib = esp.size_bytes / MIB;
     if esp_mib < template.spec.esp.min_size_mib {
@@ -243,6 +289,7 @@ pub fn plan_storage(
                     disk: disk.path.clone(),
                     part_num: part.number,
                     part_path: part.path.clone(),
+                    part_uuid: part.part_uuid.clone(),
                     name: if part.name.is_empty() {
                         lvm.pv_partition_name.clone()
                     } else {
@@ -250,6 +297,11 @@ pub fn plan_storage(
                     },
                     type_guid: GPT_LVM_TYPE_GUID_STR.to_string(),
                     start_lba: part.start_lba,
+                    vg_name: state
+                        .pvs
+                        .iter()
+                        .find(|p| p.pv_name == part.path && !p.vg_name.is_empty())
+                        .map(|p| p.vg_name.clone()),
                 });
                 actions.push(StorageAction::ResizePv {
                     device: part.path.clone(),
@@ -529,11 +581,64 @@ pub fn plan_storage(
         }
     }
 
+    let expanded_part_nums: std::collections::BTreeSet<u32> = actions
+        .iter()
+        .filter_map(|a| match a {
+            StorageAction::ExpandGptPartition { part_num, .. } => Some(*part_num),
+            _ => None,
+        })
+        .collect();
+
+    let untouched_partitions: Vec<PartitionIdentitySnapshot> = disk
+        .partitions
+        .iter()
+        .filter(|p| !expanded_part_nums.contains(&p.number))
+        .map(|p| PartitionIdentitySnapshot {
+            number: p.number,
+            part_uuid: p.part_uuid.clone(),
+            type_guid: p.type_guid.clone(),
+            start_lba: p.start_lba,
+            end_lba: p.end_lba,
+        })
+        .collect();
+
+    // Verify no planned action touches partition 1 or overlaps the ESP byte range.
+    let esp_untouched = esp_before.is_attested()
+        && !actions.iter().any(|a| match a {
+            StorageAction::CreateGptPartition {
+                part_num,
+                part_path,
+                ..
+            } => *part_num == 1 || part_path == &esp.path,
+            StorageAction::ExpandGptPartition {
+                part_num,
+                part_path,
+                start_lba,
+                ..
+            } => *part_num == 1 || part_path == &esp.path || *start_lba <= esp.end_lba,
+            StorageAction::CreatePv { device }
+            | StorageAction::ResizePv { device }
+            | StorageAction::ShrinkFs { device, .. }
+            | StorageAction::FormatFs { device, .. }
+            | StorageAction::GrowFs { device, .. } => device == &esp.path,
+            StorageAction::CreateVg { pv_device, .. } => pv_device == &esp.path,
+            StorageAction::PositionOsFiles { lv_path, .. } => lv_path == &esp.path,
+            StorageAction::CreateLv { .. }
+            | StorageAction::ExtendLv { .. }
+            | StorageAction::ShrinkLv { .. } => false,
+        });
+
     Ok(StoragePlan {
         template_name: template.metadata.name.clone(),
         target_disk: disk.path.clone(),
+        target_disk_name: disk.name.clone(),
+        disk_guid: disk.disk_guid.clone(),
+        sector_size: disk.sector_size,
+        target_vg: template.spec.lvm.as_ref().map(|l| l.volume_group.clone()),
         esp_partition: esp.path.clone(),
-        esp_preserved: true,
+        esp_before,
+        esp_preserved: esp_untouched,
+        untouched_partitions,
         already_converged: actions.is_empty(),
         actions,
     })
@@ -660,7 +765,9 @@ fn select_disk<'a>(
 mod tests {
     use super::*;
     use crate::esp::DiskTransport;
-    use crate::storage::inspect::{GptPartInfo, LvInfo, PvInfo, StorageProbes, VgInfo};
+    use crate::storage::inspect::{
+        EspAttestation, EspObservationStatus, GptPartInfo, LvInfo, PvInfo, StorageProbes, VgInfo,
+    };
     use crate::storage::GPT_ESP_TYPE_GUID_STR;
 
     fn fresh_esp_only_state(disk_gib: u64) -> StorageState {
@@ -676,6 +783,23 @@ mod tests {
                 transport: DiskTransport::Virtio,
                 has_gpt: true,
                 disk_guid: Some("11111111-1111-1111-1111-111111111111".to_string()),
+                gpt_header_valid: true,
+                backup_gpt_valid: true,
+                backup_at_disk_end: true,
+                gpt_errors: vec![],
+                esp_attestation: Some(EspAttestation {
+                    part_number: 1,
+                    part_path: "/dev/vda1".to_string(),
+                    part_uuid: "22222222-2222-2222-2222-222222222222".to_string(),
+                    start_lba: 2048,
+                    end_lba: 526335,
+                    start_byte: 2048 * 512,
+                    end_byte: 526336 * 512 - 1,
+                    size_bytes: 256 * MIB,
+                    raw_sha256: Some("a".repeat(64)),
+                    observation_status: EspObservationStatus::Observed,
+                    observation_error: None,
+                }),
                 last_usable_lba: (disk_gib * 1024 * MIB / 512) - 34,
                 partitions: vec![GptPartInfo {
                     number: 1,
@@ -685,6 +809,8 @@ mod tests {
                     part_uuid: "22222222-2222-2222-2222-222222222222".to_string(),
                     start_lba: 2048,
                     end_lba: 526335,
+                    start_byte: 2048 * 512,
+                    end_byte: 526336 * 512 - 1,
                     size_bytes: 256 * MIB,
                     is_esp: true,
                     detected_fs: Some("vfat".to_string()),
@@ -772,6 +898,8 @@ spec:
             part_uuid: "33333333-3333-3333-3333-333333333333".to_string(),
             start_lba: 526336,
             end_lba: last_lba,
+            start_byte: 526336 * 512,
+            end_byte: (last_lba + 1) * 512 - 1,
             size_bytes: 1790 * MIB,
             is_esp: false,
             detected_fs: Some("lvm2_pv".to_string()),
@@ -838,6 +966,8 @@ spec:
             part_uuid: "33333333-3333-3333-3333-333333333333".to_string(),
             start_lba: 526336,
             end_lba: last_lba,
+            start_byte: 526336 * 512,
+            end_byte: (last_lba + 1) * 512 - 1,
             size_bytes: 1790 * MIB,
             is_esp: false,
             detected_fs: Some("lvm2_pv".to_string()),
@@ -992,6 +1122,8 @@ spec:
             part_uuid: "33333333-3333-3333-3333-333333333333".to_string(),
             start_lba: 526336,
             end_lba: two_gib_lba,
+            start_byte: 526336 * 512,
+            end_byte: (two_gib_lba + 1) * 512 - 1,
             size_bytes: 1790 * MIB,
             is_esp: false,
             detected_fs: Some("lvm2_pv".to_string()),
@@ -1054,5 +1186,28 @@ spec:
             }
         ));
         assert!(matches!(plan.actions[3], StorageAction::GrowFs { .. }));
+    }
+
+    #[test]
+    fn rejects_plan_when_backup_gpt_corrupt_or_esp_unattested() {
+        let mut bad_gpt = fresh_esp_only_state(2);
+        bad_gpt.disks[0].backup_gpt_valid = false;
+        bad_gpt.disks[0].gpt_errors = vec!["backup GPT header CRC32 mismatch".to_string()];
+        let err = plan_storage(&generic_template(512, 256), &bad_gpt).unwrap_err();
+        assert!(matches!(err, StorageError::InvalidGpt(_, _)));
+
+        let mut unattested = fresh_esp_only_state(2);
+        unattested.disks[0]
+            .esp_attestation
+            .as_mut()
+            .unwrap()
+            .raw_sha256 = None;
+        unattested.disks[0]
+            .esp_attestation
+            .as_mut()
+            .unwrap()
+            .observation_status = EspObservationStatus::Unreadable;
+        let err2 = plan_storage(&generic_template(512, 256), &unattested).unwrap_err();
+        assert!(matches!(err2, StorageError::EspUnattested(_)));
     }
 }
