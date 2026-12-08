@@ -13,6 +13,17 @@ Timeline: `grep "^## \[" doc/log.md | head`.
 
 ---
 
+## [2026-12-08] progress | Completed P1 storage safety & API mTLS hardening
+
+- Completed all five P1 audit tickets in dependency order:
+  - `soft-bmc-storage-passive` (`4fa06f6`): pure-Rust `512e`/`4Kn` GPT + CRC32 parser (`gpt.rs`), strictly passive `lvm --readonly` inspection, `StorageProbes`/`FsProbeStatus`, and fail-closed `BootMediaStatus` HTTP `422` protection.
+  - `soft-bmc-storage-attest` (`37b891d`): Partition 1 ESP raw SHA-256 + `PARTUUID` + LBA/byte attestation (`EspAttestation`), primary/backup GPT validation, `ExpandGptPartition` `PARTUUID` preservation, strict `BLKRRPART` + kernel geometry verification, and scoped VG activation/deactivation.
+  - `soft-bmc-storage-ownership` (`692f833`): `#[serde(deny_unknown_fields)]` schema hardening, server-side `protectedVgs`/`protectedPartLabels`, 68 KiB block signature detection, strict single-disk `disk -> PV -> VG -> LV` ownership, `ShrinkLv`/`ShrinkFs` pairing, and symlink-safe confined marker writes.
+  - `soft-bmc-storage-write-intent` (`c4dadac`): deterministic `stateDigest`/`planDigest`, default dry-run preview on `POST /v1/storage/apply`, opt-in `confirm=true` + digest binding (query or `X-Soft-BMC-*-Digest` header), HTTP `400`/`409 Conflict` drift & mutation-lock enforcement, and `ApplyOutcome` (`preview`/`committed`/`partial-failure`).
+  - `soft-bmc-api-mtls` (`b90dec4`): `rustls` HTTPS + mTLS server with ASN.1 DER `OU` RBAC (`readonly`, `bmc-automation`, `admin`), ESP `/soft-bmc/pki/` + initramfs `/etc/soft-bmc/pki/` (`SOFT_BMC_PKI_DIR`) bundle discovery, fail-closed `prod` without PKI, read-only default `dev` HTTP (`SOFTBMC_ALLOW_INSECURE_DEV_API=1` opt-in), and strict `404`/`405` routing.
+- Verified with `make lint` (`cargo fmt`, `cargo clippy -D warnings`), `shellcheck`, 49/49 passing unit tests (`make test-unit`), and live QEMU UEFI E2E (`make test-qemu-prod-mtls`, `make test-qemu-lvm`, `make test-qemu-usb` on `aarch64`).
+- Marked [doc/plans/2026-12-08-p1-storage-and-api-mtls-hardening.md](plans/2026-12-08-p1-storage-and-api-mtls-hardening.md) `Complete` and closed all 5 P1 tickets in `bd`.
+
 ## [2026-12-08] progress | Drafted P1 storage safety & API mTLS hardening plan
 
 - Saved implementation plan to [doc/plans/2026-12-08-p1-storage-and-api-mtls-hardening.md](plans/2026-12-08-p1-storage-and-api-mtls-hardening.md) covering all 5 P1 audit tickets in dependency order: `soft-bmc-storage-passive`, `soft-bmc-storage-attest`, `soft-bmc-storage-ownership`, `soft-bmc-storage-write-intent`, and `soft-bmc-api-mtls`.

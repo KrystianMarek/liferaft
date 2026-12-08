@@ -12,6 +12,26 @@ _Last updated: 2026-12-08_
 
 ## Done Recently
 
+- Completed all five P1 storage safety & API mTLS hardening tickets
+  (`soft-bmc-storage-passive`, `soft-bmc-storage-attest`,
+  `soft-bmc-storage-ownership`, `soft-bmc-storage-write-intent`, and
+  `soft-bmc-api-mtls`; see
+  [doc/plans/2026-12-08-p1-storage-and-api-mtls-hardening.md](plans/2026-12-08-p1-storage-and-api-mtls-hardening.md)):
+  pure-Rust `512e`/`4Kn` GPT + CRC32 validation, strictly passive `lvm --readonly`
+  storage inspection, fail-closed `BootMediaIdentity` (`Proven`/`Ambiguous`/
+  `Unknown`/`CrashRecovery`), Partition 1 ESP raw SHA-256 + `PARTUUID` +
+  geometry attestation and kernel geometry verification after reread, strict
+  `disk -> PV -> VG -> LV` ownership + server-side protected VG/partition
+  policy + `#[serde(deny_unknown_fields)]` + symlink-safe OS marker writes,
+  opt-in `POST /v1/storage/apply` (dry-run preview by default, `confirm=true`
+  and `plan_digest`/`state_digest` binding with HTTP `409 Conflict` drift/lock
+  protection), and `rustls` HTTPS + mTLS with RFC 5280 client certificate `OU`
+  RBAC (`readonly`, `bmc-automation`, `admin`), fail-closed `prod` listener
+  when PKI is absent, read-only default `dev` plaintext HTTP, and strict
+  `404`/`405` routing. Verified with 49 unit tests and live QEMU UEFI E2E
+  across `make test-qemu-prod-mtls`, `make test-qemu-lvm`, and
+  `make test-qemu-usb` (`aarch64`).
+
 - Completed `soft-bmc-usb-wifi`: added optional bare-metal Wi-Fi bootstrap
   stack (`wpa_supplicant v2.10`, `rfkill`, `wireless-regdb`, Wi-Fi kernel
   modules including `iwlwifi`/`iwlmvm`, and latest modern Intel/Broadcom
