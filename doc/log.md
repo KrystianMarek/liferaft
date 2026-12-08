@@ -13,6 +13,14 @@ Timeline: `grep "^## \[" doc/log.md | head`.
 
 ---
 
+## [2026-12-08] progress | Completed verified boot target, USB-to-NVMe self-install & API contract
+
+- Completed all three stages of [doc/plans/2026-12-08-boot-target-usb-install-and-api-contract.md](plans/2026-12-08-boot-target-usb-install-and-api-contract.md):
+  - `soft-bmc-boot-target` (`e43818b`): strict `POST /v1/boot/kexec` schema (`deny_unknown_fields`, `409` concurrency guard), streaming HTTP downloads with live byte progress on `GET /v1/boot/status`, ESP-immutable verified local boot target (`boot_target.rs`), `POST /v1/boot/target/stage`, and offline local-boot fallback. Verified via `make test-qemu-boot-target ARCH=aarch64`.
+  - `soft-bmc-usb-install` (`033a810`): `/sbin/mkfs.vfat` in UKI, `SOFT_BMC_PKI_DIR` staging and prod missing-PKI fail-fast in `scripts/build-usb-image.sh`, and `POST /v1/bootstrap/install` preview/confirm USB-to-NVMe Partition 1 ESP self-installer with raw ESP SHA-256 attestation. Verified via `make test-qemu-usb-install ARCH=x86_64` (including USB-detached cold boot from NVMe with `https-mtls`) and `make test-qemu-usb ARCH=x86_64`.
+  - `soft-bmc-api-contract` (`6c15a44`): bounded concurrent worker threads (`MAX_CONCURRENT_API_CONNS=16`, HTTP `503 overloaded`), strict HTTP framing limits (`431 headers_too_large`, `413 payload_too_large`, `400 invalid_request`), standardized `{code, error, details}` envelopes across all routes, `GET /v1/healthz`, `GET /v1/capabilities`, and versioned contract files under `api/v1/` (`openapi.yaml`, JSON Schemas, cross-language fixtures validated by unit tests). Verified with 66/66 workspace tests and live `make test-qemu-prod-mtls ARCH=aarch64`.
+- Updated [doc/plans/README.md](plans/README.md), [doc/status.md](status.md), [doc/runbooks/usb-bootstrap.md](runbooks/usb-bootstrap.md), and [doc/architecture/control-plane.md](architecture/control-plane.md), and closed all three tickets in `bd`.
+
 ## [2026-12-08] progress | Drafted verified boot target, USB-to-NVMe self-install & API contract plan
 
 - Saved implementation plan to [doc/plans/2026-12-08-boot-target-usb-install-and-api-contract.md](plans/2026-12-08-boot-target-usb-install-and-api-contract.md) covering `soft-bmc-boot-target` (P1), `soft-bmc-usb-install` (P1), and `soft-bmc-api-contract` (P2) in dependency order, plus `x86_64` OVMF QEMU UEFI E2E verification.

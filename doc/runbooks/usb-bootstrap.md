@@ -27,6 +27,11 @@ internal storage has not yet been provisioned.
 ### Step 1 — Build the USB Bootstrap Image
 
 ```bash
+# Optional: stage production mTLS PKI (ca.crt, node.crt, node.key) onto the USB ESP
+# Required when building PROFILE=prod unless SOFT_BMC_ALLOW_NO_PKI_IMAGE=1
+# export SOFT_BMC_PKI_DIR=".secret/pki/node-01"
+# export SOFT_BMC_EMBED_PKI=0   # set 1 to embed into initramfs instead of USB ESP
+
 # Optional: embed an SSH public key for key-only Dropbear SSH in dev mode
 export SOFT_BMC_SSH_AUTHORIZED_KEYS="$HOME/.ssh/id_ed25519.pub"
 
@@ -37,6 +42,8 @@ export SOFT_BMC_SSH_AUTHORIZED_KEYS="$HOME/.ssh/id_ed25519.pub"
 # export SOFT_BMC_IPXE_URL="http://192.0.2.10:8080/auto.ipxe"
 
 make build-usb ARCH=x86_64
+# Production mTLS USB image:
+# PROFILE=prod SOFT_BMC_PKI_DIR=".secret/pki/node-01" make build-usb ARCH=x86_64
 ```
 
 Output: `build/x86_64/soft-bmc-usb-dev.img` (~520 MiB raw GPT image with a
@@ -140,6 +147,34 @@ umount` on Linux).
 4. Confirm the internal disk (e.g. `/dev/nvme0n1`) appears with
    `"removable": false` and the booted USB stick appears with
    `"removable": true` (and cannot be modified via `/v1/storage/apply`).
+
+### Step 6 — Self-Install to Internal NVMe/Disk (`POST /v1/bootstrap/install`)
+
+Once booted from the USB stick (`isUsbBootstrap: true`), install `soft-bmc`
+onto Partition 1 ESP of an internal disk (and copy `/soft-bmc/pki/*` +
+sanitized `/soft-bmc/config.env`) using the two-phase preview/confirm API:
+
+```bash
+# 1. Preview (read-only; returns stateDigest, planDigest, and planned actions)
+curl --cacert ca.crt --cert admin.crt --key admin.key \
+  -X POST "https://<node-ip>:8443/v1/bootstrap/install" \
+  -H "Content-Type: application/json" \
+  -d '{"targetDisk":"/dev/nvme0n1","espSizeMiB":512,"copyPki":true}'
+
+# 2. Commit (admin role required; bind to planDigest from preview)
+curl --cacert ca.crt --cert admin.crt --key admin.key \
+  -X POST "https://<node-ip>:8443/v1/bootstrap/install?confirm=true&plan_digest=<planDigest>" \
+  -H "Content-Type: application/json" \
+  -d '{"targetDisk":"/dev/nvme0n1","espSizeMiB":512,"copyPki":true}'
+```
+
+The installer refuses to target the booted USB disk (`422
+booted_usb_protected`), refuses non-empty internal disks unless
+`"wipeExisting": true` is explicitly passed (`422 policy_violation`), always
+refuses disks holding protected VGs or partition labels, and returns a verified
+Partition 1 ESP raw SHA-256 attestation. After commit, detach the USB stick and
+cold-boot directly from the internal NVMe disk. Validate this entire flow in
+QEMU/OVMF with `make test-qemu-usb-install ARCH=x86_64`.
 
 ## Rollback
 

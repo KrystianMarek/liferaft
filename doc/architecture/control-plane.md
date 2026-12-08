@@ -144,26 +144,44 @@ sequenceDiagram
 | `bmc-automation` | Rufio / Redfish BMC Bridge | Read-only status + power/reset + one-time boot override (`Pxe`/`Hdd`/`UefiHttp`) — **cannot** wipe or repartition disks directly |
 | `readonly` | Monitoring / Audit | `GET /v1/status`, `GET /v1/diagnostics/*`, `GET /v1/storage/disks` |
 
-## REST API Surface & `soft-bmc-ctl` Mapping
+## REST API Surface & `v1` Contract
 
-All endpoints live under HTTPS (default port `8443`, mTLS required) with
-versioned JSON payloads from `soft-bmc-proto`:
+All endpoints live under HTTPS (default port `8443`, strict mTLS in `prod`;
+fail-closed when PKI is absent) with bounded concurrency (`16` concurrent
+connections, HTTP `503 overloaded`), strict framing caps (`64 KiB` headers ->
+`431 headers_too_large`, `256 KiB` body -> `413 payload_too_large`, chunked or
+malformed framing -> `400 invalid_request`), and standardized typed error
+envelopes (`{"code", "error", "details"}`).
 
-| Method & Path | Role | Purpose | `soft-bmc-ctl` Command |
+The machine-readable OpenAPI 3.1 contract, `v1alpha1` JSON Schemas, and
+Rust-validated cross-language fixtures live under `api/v1/`
+(`api/v1/openapi.yaml`, `api/v1/schemas/`, `api/v1/fixtures/`).
+
+### Implemented `v1` Endpoints
+
+| Method & Path | Role | Purpose |
+|---|---|---|
+| `GET /v1/healthz` | `readonly`+ | Fast non-blocking liveness probe |
+| `GET /v1/capabilities` | `readonly`+ | Machine-readable API version, limits, roles, features, endpoints, and error codes |
+| `GET /v1/status` | `readonly`+ | Node identity, arch, profile, boot media identity, network status, and observed boot state |
+| `GET /v1/boot/status` | `readonly`+ | Live boot/kexec phase, streaming byte progress, target, and error details |
+| `GET /v1/diagnostics/crash` | `readonly`+ | Post-panic crash report when booted in crash-recovery mode (`404` otherwise) |
+| `GET /v1/storage/inspect` | `readonly`+ | Strictly passive GPT/LVM/FS inventory with Partition 1 ESP raw SHA-256 attestation and `stateDigest` |
+| `POST /v1/storage/plan` | `readonly`+ | Side-effect-free `StorageTemplate` dry-run reconciliation plan |
+| `POST /v1/storage/apply` | `readonly` (preview) / `admin` (`confirm=true`) | Preview by default; digest-bound (`state_digest`/`plan_digest`) commit with `409` drift/lock protection |
+| `POST /v1/boot/target/stage` | `readonly` (preview) / `admin` (`confirm=true`) | Preview or commit ESP-immutable verified local boot target (`SOFTBMC-BOOT` partition or LV) |
+| `POST /v1/bootstrap/install` | `readonly` (preview) / `admin` (`confirm=true`) | Preview or commit USB-to-internal-disk Partition 1 ESP self-install with ESP SHA-256 attestation |
+| `POST /v1/boot/kexec` | `bmc-automation`+ | Strict iPXE or verified local `kexec_file_load` (`deny_unknown_fields`, `409 boot_in_progress` guard) |
+
+### Planned Endpoints (Future Milestones)
+
+| Method & Path | Role | Purpose | Planned `soft-bmc-ctl` Command |
 |---|---|---|---|
-| `GET /v1/status` | `readonly`+ | Node identity, arch, UEFI/SecureBoot state, boot mode (`normal`/`crash`), uptime, UKI slot & version | `soft-bmc-ctl status` |
-| `GET /v1/diagnostics/dmesg` | `readonly`+ | Kernel ring buffer (`?follow=true` chunked stream) | `soft-bmc-ctl dmesg [-f]` |
-| `GET /v1/diagnostics/crash` | `readonly`+ | Post-panic report: `pstore`/ramoops logs, `/proc/vmcore` metadata & summary | `soft-bmc-ctl crash inspect` |
-| `GET /v1/network` | `readonly`+ | Active interfaces, MACs, DHCP leases, static fallback IP, link state | `soft-bmc-ctl net status` |
-| `GET /v1/storage/disks` | `readonly`+ | Block devices, GPT tables, ESP status, existing LVM PVs/VGs/LVs | `soft-bmc-ctl disk list` |
-| `POST /v1/storage/lvm/plan` | `admin` | Dry-run diff of a generic LVM template against target disk (verifies ESP protection) | `soft-bmc-ctl lvm plan -f layout.yaml` |
-| `POST /v1/storage/lvm/apply` | `admin` | Execute partition/PV/VG/LV create or resize with confirmation token from plan | `soft-bmc-ctl lvm apply -f layout.yaml` |
-| `POST /v1/boot/ipxe` | `bmc-automation`+ | Fetch & evaluate iPXE script URL (or Smee default), then `kexec_file_load` | `soft-bmc-ctl boot ipxe [url]` |
-| `POST /v1/boot/kexec` | `admin` | Direct `kexec_file_load` from explicit kernel + initrd + cmdline URLs or local ESP UKI | `soft-bmc-ctl boot kexec ...` |
+| `GET /v1/diagnostics/dmesg` | `readonly`+ | Kernel ring buffer (`?follow=true` stream) | `soft-bmc-ctl dmesg [-f]` |
 | `PUT /v1/boot/override` | `bmc-automation`+ | Set one-shot or persistent boot target (`Pxe`, `Hdd`, `UefiHttp`, `SoftBMC`) | `soft-bmc-ctl boot override <target>` |
 | `POST /v1/power/reset` | `bmc-automation`+ | Graceful reboot, `kexec` reload of `soft-bmc`, or ACPI power-off | `soft-bmc-ctl power <reboot\|off>` |
 | `POST /v1/uki/update` | `admin` | Stage new UKI into inactive ESP slot (`A`/`B`) with `systemd-boot` `+3` boot count | `soft-bmc-ctl uki upgrade <file.efi>` |
-| `/redfish/v1/*` (optional) | `bmc-automation`+ | Optional direct Redfish subset (`Systems/1`, `Reset`, `BootSourceOverride`) for nodes online in `soft-bmc` | Driven by Rufio / BMC Bridge |
+| `/redfish/v1/*` (optional) | `bmc-automation`+ | Optional Redfish subset (`Systems/1`, `Reset`, `BootSourceOverride`) | Driven by Rufio / BMC Bridge |
 
 ### `soft-bmc-ctl` Configuration (`~/.config/soft-bmc/config.yaml`)
 

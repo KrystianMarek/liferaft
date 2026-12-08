@@ -12,6 +12,39 @@ _Last updated: 2026-12-08_
 
 ## Done Recently
 
+- Completed all three stages of
+  [doc/plans/2026-12-08-boot-target-usb-install-and-api-contract.md](plans/2026-12-08-boot-target-usb-install-and-api-contract.md)
+  (`soft-bmc-boot-target`, `soft-bmc-usb-install`, and `soft-bmc-api-contract`):
+  - **Verified local boot target & strict `kexec` (`soft-bmc-boot-target`, `e43818b`):**
+    strict `POST /v1/boot/kexec` JSON validation (`deny_unknown_fields`,
+    explicit `{"useDefaultIpxeUrl": true}`, HTTP `409 Conflict` guard for
+    concurrent boots), streaming HTTP downloads (15s connect, 60s stall,
+    configurable overall deadline, 512 MiB cap) with live byte progress on
+    `GET /v1/boot/status` and `GET /v1/status`, ESP-immutable verified local
+    boot target (`soft-bmc-core::boot_target`), `POST /v1/boot/target/stage`
+    (preview -> `confirm=true` + `state_digest`), and offline local-boot
+    fallback. Verified E2E via `make test-qemu-boot-target ARCH=aarch64`.
+  - **Prod USB PKI staging & USB-to-NVMe self-install (`soft-bmc-usb-install`, `033a810`):**
+    bundled `/sbin/mkfs.vfat`, added `SOFT_BMC_PKI_DIR` staging
+    (`::/soft-bmc/pki/{ca.crt,node.crt,node.key}`) and prod missing-PKI
+    fail-fast to `scripts/build-usb-image.sh`, and implemented
+    `POST /v1/bootstrap/install` (preview `readonly`, confirm `admin` +
+    digest binding + booted-USB/non-empty-disk/protected-VG guards + raw
+    Partition 1 ESP SHA-256 attestation). Verified end-to-end on real `x86_64`
+    OVMF QEMU UEFI via `make test-qemu-usb-install ARCH=x86_64` (including
+    USB-detached cold boot from NVMe alone into `api_mode=https-mtls`) and
+    `make test-qemu-usb ARCH=x86_64`.
+  - **API concurrency, strict limits, typed errors & `v1` contract (`soft-bmc-api-contract`, `6c15a44`):**
+    bounded concurrent worker threads (`MAX_CONCURRENT_API_CONNS=16`, HTTP
+    `503 overloaded`), strict HTTP framing limits (64 KiB headers `431
+    headers_too_large`, 256 KiB body `413 payload_too_large`, `400
+    invalid_request` for chunked/malformed framing), standardized typed JSON
+    error envelopes (`{code, error, details}`) across all routes, `GET
+    /v1/healthz` and `GET /v1/capabilities`, and versioned contract artifacts
+    in `api/v1/openapi.yaml`, `api/v1/schemas/*.schema.json`, and
+    `api/v1/fixtures/` validated against Rust parsers (66/66 workspace tests
+    passing plus live `make test-qemu-prod-mtls ARCH=aarch64`).
+
 - Completed all five P1 storage safety & API mTLS hardening tickets
   (`soft-bmc-storage-passive`, `soft-bmc-storage-attest`,
   `soft-bmc-storage-ownership`, `soft-bmc-storage-write-intent`, and
