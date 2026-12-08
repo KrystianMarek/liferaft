@@ -1,12 +1,11 @@
 use serde::{Deserialize, Serialize};
 use soft_bmc_core::cpio::{build_newc_archive, CpioFile};
 use soft_bmc_core::esp::{
-    detect_booted_esp_with_retry, read_esp_bootstrap_config, read_local_esp_uki,
-    render_wpa_supplicant_conf, BootedEsp, EspBootstrapConfig,
+    detect_boot_media_status_with_retry, esp_for_readonly_config, read_esp_bootstrap_config,
+    read_local_esp_uki, render_wpa_supplicant_conf, BootMediaStatus, EspBootstrapConfig,
 };
 use soft_bmc_core::ipxe::{evaluate, BootSpec, EvalContext, IpxeAction};
 use soft_bmc_core::kexec::kexec_file_load_and_boot;
-use soft_bmc_core::storage::apply::activate_all_vgs;
 use soft_bmc_core::storage::{apply_plan, inspect_storage, plan_storage, StorageTemplate};
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -56,6 +55,7 @@ struct AgentStatus {
     booted_disk: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     booted_esp: Option<String>,
+    boot_media: BootMediaStatus,
     ssh_mode: String,
     network: NetworkStatus,
     ipxe_url: Option<String>,
@@ -79,13 +79,16 @@ fn main() {
             .map(|v| v == "crash")
             .unwrap_or(false);
 
-    let booted_esp: Option<BootedEsp> = if crash_mode {
-        None
+    let boot_media: BootMediaStatus = if crash_mode {
+        BootMediaStatus::CrashRecovery {
+            reason: "node booted into crash-recovery kernel".to_string(),
+        }
     } else {
-        detect_booted_esp_with_retry(40, 250)
+        detect_boot_media_status_with_retry(40, 250)
     };
 
-    let esp_cfg: EspBootstrapConfig = booted_esp
+    let config_esp = esp_for_readonly_config(&boot_media).cloned();
+    let esp_cfg: EspBootstrapConfig = config_esp
         .as_ref()
         .and_then(|esp| {
             match read_esp_bootstrap_config(&esp.part_path, Path::new("/run/soft-bmc-esp")) {
@@ -96,9 +99,11 @@ fn main() {
                         .map(|w| w.ssid.as_str())
                         .or_else(|| cfg.raw_wpa_supplicant_conf.as_ref().map(|_| "custom-wpa"));
                     println!(
-                        "[SOFT-BMC] ESP_CONFIG_LOADED part={} matched_by={} usb={} ipxe_override={} wait_override={} keys={} wifi_ssid={}",
+                        "[SOFT-BMC] ESP_CONFIG_LOADED part={} matched_by={} transport={} sector_size={} usb={} ipxe_override={} wait_override={} keys={} wifi_ssid={}",
                         esp.part_path.display(),
                         esp.matched_by,
+                        esp.transport.as_str(),
+                        esp.sector_size,
                         esp.is_usb_bootstrap,
                         cfg.ipxe_url.as_deref().unwrap_or("none"),
                         cfg.wait.map(|w| if w { "1" } else { "0" }).unwrap_or("none"),
@@ -118,16 +123,10 @@ fn main() {
         })
         .unwrap_or_default();
 
-    let is_usb_bootstrap = booted_esp
-        .as_ref()
-        .map(|e| e.is_usb_bootstrap)
-        .unwrap_or(false);
-    let booted_disk = booted_esp
-        .as_ref()
-        .map(|e| e.disk_path.to_string_lossy().into_owned());
-    let booted_esp_part = booted_esp
-        .as_ref()
-        .map(|e| e.part_path.to_string_lossy().into_owned());
+    let proven_esp = boot_media.proven_esp();
+    let is_usb_bootstrap = proven_esp.map(|e| e.is_usb_bootstrap).unwrap_or(false);
+    let booted_disk = proven_esp.map(|e| e.disk_path.to_string_lossy().into_owned());
+    let booted_esp_part = proven_esp.map(|e| e.part_path.to_string_lossy().into_owned());
 
     let ipxe_url = esp_cfg
         .ipxe_url
@@ -187,10 +186,6 @@ fn main() {
         "disabled".to_string()
     };
 
-    if !crash_mode {
-        activate_all_vgs();
-    }
-
     let crash_report = if crash_mode {
         let report = collect_crash_report();
         println!(
@@ -214,6 +209,7 @@ fn main() {
         boot_mode: boot_mode.clone(),
         booted_disk: booted_disk.clone(),
         booted_esp: booted_esp_part,
+        boot_media: boot_media.clone(),
         ssh_mode: ssh_mode.clone(),
         network: net_status.clone(),
         ipxe_url: ipxe_url.clone(),
@@ -225,12 +221,7 @@ fn main() {
         crash_report,
     }));
 
-    let protected_usb_disk = if is_usb_bootstrap {
-        booted_disk.clone()
-    } else {
-        None
-    };
-    start_status_server(Arc::clone(&status), protected_usb_disk);
+    start_status_server(Arc::clone(&status), boot_media.clone());
 
     if is_usb_bootstrap && net_status.ipv4.is_none() {
         spawn_background_network_retry(
@@ -279,7 +270,7 @@ fn print_console_banner(status: &Arc<Mutex<AgentStatus>>) {
             st.disks
                 .iter()
                 .map(|d| {
-                    let kind = if d.removable { "usb" } else { "disk" };
+                    let kind = d.transport.as_str();
                     let mib = d.size_bytes / (1024 * 1024);
                     let size_str = if mib >= 1024 {
                         format!("{}GiB", mib / 1024)
@@ -611,7 +602,7 @@ fn json_error(msg: impl Into<String>) -> String {
     serde_json::json!({ "error": msg.into() }).to_string()
 }
 
-fn start_status_server(status: Arc<Mutex<AgentStatus>>, protected_usb_disk: Option<String>) {
+fn start_status_server(status: Arc<Mutex<AgentStatus>>, boot_media: BootMediaStatus) {
     thread::spawn(move || {
         let Ok(listener) = TcpListener::bind("0.0.0.0:8443") else {
             eprintln!("[SOFT-BMC] WARN could not bind status HTTP listener on :8443");
@@ -624,8 +615,7 @@ fn start_status_server(status: Arc<Mutex<AgentStatus>>, protected_usb_disk: Opti
                 continue;
             };
 
-            let (status_line, body) =
-                handle_http_request(&req, &status, protected_usb_disk.as_deref());
+            let (status_line, body) = handle_http_request(&req, &status, &boot_media);
 
             let resp = format!(
                 "{status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -637,10 +627,30 @@ fn start_status_server(status: Arc<Mutex<AgentStatus>>, protected_usb_disk: Opti
     });
 }
 
+fn check_boot_media_allows_target(
+    boot_media: &BootMediaStatus,
+    target_disk: Option<&str>,
+) -> Result<(), String> {
+    if let Some(reason) = boot_media.mutation_refusal_reason() {
+        return Err(reason);
+    }
+    if let Some(esp) = boot_media.proven_esp() {
+        if esp.is_usb_bootstrap {
+            let usb_disk = esp.disk_path.to_string_lossy();
+            if target_disk == Some(usb_disk.as_ref()) {
+                return Err(format!(
+                    "refusing to modify booted USB bootstrap disk {usb_disk}"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn handle_http_request(
     req: &HttpRequest,
     status: &Arc<Mutex<AgentStatus>>,
-    protected_usb_disk: Option<&str>,
+    boot_media: &BootMediaStatus,
 ) -> (&'static str, String) {
     match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/v1/diagnostics/crash") => {
@@ -656,47 +666,33 @@ fn handle_http_request(
                 ),
             }
         }
-        ("GET", "/v1/storage/inspect") => {
-            activate_all_vgs();
-            match inspect_storage() {
-                Ok(state) => (
-                    "HTTP/1.1 200 OK",
-                    serde_json::to_string_pretty(&state).unwrap_or_else(|_| "{}".to_string()),
-                ),
-                Err(e) => ("HTTP/1.1 500 Internal Server Error", json_error(e)),
-            }
-        }
+        ("GET", "/v1/storage/inspect") => match inspect_storage() {
+            Ok(state) => (
+                "HTTP/1.1 200 OK",
+                serde_json::to_string_pretty(&state).unwrap_or_else(|_| "{}".to_string()),
+            ),
+            Err(e) => ("HTTP/1.1 500 Internal Server Error", json_error(e)),
+        },
         ("POST", "/v1/storage/plan") => {
             let tpl = match StorageTemplate::parse_str(&req.body) {
                 Ok(t) => t,
                 Err(e) => return ("HTTP/1.1 400 Bad Request", json_error(e.to_string())),
             };
-            if let Some(usb_disk) = protected_usb_disk {
-                if tpl.spec.disk.by_path.as_deref() == Some(usb_disk) {
-                    return (
-                        "HTTP/1.1 422 Unprocessable Entity",
-                        json_error(format!(
-                            "refusing to modify booted USB bootstrap disk {usb_disk}"
-                        )),
-                    );
-                }
+            if let Err(reason) =
+                check_boot_media_allows_target(boot_media, tpl.spec.disk.by_path.as_deref())
+            {
+                return ("HTTP/1.1 422 Unprocessable Entity", json_error(reason));
             }
-            activate_all_vgs();
             let state = match inspect_storage() {
                 Ok(s) => s,
                 Err(e) => return ("HTTP/1.1 500 Internal Server Error", json_error(e)),
             };
             match plan_storage(&tpl, &state) {
                 Ok(plan) => {
-                    if let Some(usb_disk) = protected_usb_disk {
-                        if plan.target_disk == usb_disk {
-                            return (
-                                "HTTP/1.1 422 Unprocessable Entity",
-                                json_error(format!(
-                                    "refusing to modify booted USB bootstrap disk {usb_disk}"
-                                )),
-                            );
-                        }
+                    if let Err(reason) =
+                        check_boot_media_allows_target(boot_media, Some(&plan.target_disk))
+                    {
+                        return ("HTTP/1.1 422 Unprocessable Entity", json_error(reason));
                     }
                     (
                         "HTTP/1.1 200 OK",
@@ -715,17 +711,11 @@ fn handle_http_request(
                 Ok(t) => t,
                 Err(e) => return ("HTTP/1.1 400 Bad Request", json_error(e.to_string())),
             };
-            if let Some(usb_disk) = protected_usb_disk {
-                if tpl.spec.disk.by_path.as_deref() == Some(usb_disk) {
-                    return (
-                        "HTTP/1.1 422 Unprocessable Entity",
-                        json_error(format!(
-                            "refusing to modify booted USB bootstrap disk {usb_disk}"
-                        )),
-                    );
-                }
+            if let Err(reason) =
+                check_boot_media_allows_target(boot_media, tpl.spec.disk.by_path.as_deref())
+            {
+                return ("HTTP/1.1 422 Unprocessable Entity", json_error(reason));
             }
-            activate_all_vgs();
             let state = match inspect_storage() {
                 Ok(s) => s,
                 Err(e) => return ("HTTP/1.1 500 Internal Server Error", json_error(e)),
@@ -739,15 +729,9 @@ fn handle_http_request(
                     )
                 }
             };
-            if let Some(usb_disk) = protected_usb_disk {
-                if plan.target_disk == usb_disk {
-                    return (
-                        "HTTP/1.1 422 Unprocessable Entity",
-                        json_error(format!(
-                            "refusing to modify booted USB bootstrap disk {usb_disk}"
-                        )),
-                    );
-                }
+            if let Err(reason) = check_boot_media_allows_target(boot_media, Some(&plan.target_disk))
+            {
+                return ("HTTP/1.1 422 Unprocessable Entity", json_error(reason));
             }
             match apply_plan(&plan, dry_run) {
                 Ok(report) => {
@@ -1470,5 +1454,58 @@ fn init_early_linux() {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use soft_bmc_core::esp::{BootedEsp, DiskTransport};
+    use std::path::PathBuf;
+
+    fn sample_esp(disk: &str, transport: DiskTransport) -> BootedEsp {
+        BootedEsp {
+            disk_name: disk.trim_start_matches("/dev/").to_string(),
+            disk_path: PathBuf::from(disk),
+            disk_guid: "11111111-1111-1111-1111-111111111111".to_string(),
+            part_path: PathBuf::from(format!("{disk}1")),
+            part_name: "EFI System Partition".to_string(),
+            part_uuid: "22222222-2222-2222-2222-222222222222".to_string(),
+            sector_size: 512,
+            removable: transport == DiskTransport::Usb,
+            transport,
+            is_usb_bootstrap: transport == DiskTransport::Usb,
+            matched_by: "LoaderDevicePartUUID".to_string(),
+        }
+    }
+
+    #[test]
+    fn boot_media_fails_closed_on_unknown_ambiguous_crash_and_usb_target() {
+        let unknown = BootMediaStatus::Unknown {
+            reason: "no efivar".to_string(),
+        };
+        assert!(check_boot_media_allows_target(&unknown, Some("/dev/nvme0n1")).is_err());
+
+        let ambig = BootMediaStatus::Ambiguous {
+            reason: "2 esps".to_string(),
+            candidates: vec![],
+        };
+        assert!(check_boot_media_allows_target(&ambig, Some("/dev/nvme0n1")).is_err());
+
+        let crash = BootMediaStatus::CrashRecovery {
+            reason: "crash kernel".to_string(),
+        };
+        assert!(check_boot_media_allows_target(&crash, Some("/dev/nvme0n1")).is_err());
+
+        let usb = BootMediaStatus::Proven {
+            esp: sample_esp("/dev/sda", DiskTransport::Usb),
+        };
+        assert!(check_boot_media_allows_target(&usb, Some("/dev/sda")).is_err());
+        assert!(check_boot_media_allows_target(&usb, Some("/dev/nvme0n1")).is_ok());
+
+        let nvme = BootMediaStatus::Proven {
+            esp: sample_esp("/dev/nvme0n1", DiskTransport::Nvme),
+        };
+        assert!(check_boot_media_allows_target(&nvme, Some("/dev/nvme0n1")).is_ok());
     }
 }

@@ -18,7 +18,7 @@ This directory contains implementation plans, feature roadmaps, and design docum
 | [2026-12-07-lvm-storage-spike.md](2026-12-07-lvm-storage-spike.md) | Generic LVM partitioning template, OS positioning, resizing & Talos hybrid GPT+LVM spike (`soft-bmc-arch-lvm`) | Complete | 2026-12-07 |
 | [2026-12-08-bare-metal-usb-bootstrap-image.md](2026-12-08-bare-metal-usb-bootstrap-image.md) | Dedicated `dd`-able bare-metal USB bootstrap image, multi-NIC DHCP, runtime USB config & QEMU USB+NVMe E2E (`soft-bmc-usb-bootstrap`) | Complete | 2026-12-08 |
 | [2026-12-08-bare-metal-usb-wifi-bootstrap.md](2026-12-08-bare-metal-usb-wifi-bootstrap.md) | Bare-metal Wi-Fi bootstrap stack (`wpa_supplicant`, `iwlwifi` + firmware, gitignored `SOFT_BMC_WIFI_FILE` injection & Wi-Fi fallback) (`soft-bmc-usb-wifi`) | Complete | 2026-12-08 |
-| [2026-12-08-p1-storage-and-api-mtls-hardening.md](2026-12-08-p1-storage-and-api-mtls-hardening.md) | P1 storage safety & API mTLS hardening (`soft-bmc-storage-passive`, `attest`, `ownership`, `write-intent`, `soft-bmc-api-mtls`) | Planning | 2026-12-08 |
+| [2026-12-08-p1-storage-and-api-mtls-hardening.md](2026-12-08-p1-storage-and-api-mtls-hardening.md) | P1 storage safety & API mTLS hardening (`soft-bmc-storage-passive`, `attest`, `ownership`, `write-intent`, `soft-bmc-api-mtls`) | Active | 2026-12-08 |
 
 Status vocabulary: `Planning` → `Approved` → `Active` → `Complete` / `Superseded` / `Parked` / `Disabled`.
 

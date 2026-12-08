@@ -1,4 +1,4 @@
-use crate::storage::inspect::{partition_dev_path, DiskInfo, StorageState};
+use crate::storage::inspect::{partition_dev_path, DiskInfo, FsProbeStatus, StorageState};
 use crate::storage::schema::{
     FsType, OsPositioningMode, PvSize, ResizePolicy, SizeSpec, StorageTemplate,
 };
@@ -359,6 +359,7 @@ pub fn plan_storage(
                             cur.lv_size_bytes,
                             target_bytes,
                             cur.detected_fs.as_deref(),
+                            cur.fs_probe_status,
                             lv.filesystem,
                             lv.label.clone(),
                             lv.resize_policy,
@@ -407,6 +408,7 @@ pub fn plan_storage(
                             cur.lv_size_bytes,
                             target_bytes,
                             cur.detected_fs.as_deref(),
+                            cur.fs_probe_status,
                             lv.filesystem,
                             lv.label.clone(),
                             lv.resize_policy,
@@ -470,7 +472,8 @@ pub fn plan_storage(
                                 });
                             }
                         } else if lv.filesystem != FsType::Raw
-                            && cur.detected_fs.as_deref() != Some(lv.filesystem.as_str())
+                            && cur.fs_probe_status == FsProbeStatus::ProbedEmpty
+                            && cur.detected_fs.is_none()
                         {
                             lv_percent_free_actions.push(StorageAction::FormatFs {
                                 device: lv_path,
@@ -544,6 +547,7 @@ fn reconcile_existing_lv(
     current_bytes: u64,
     target_bytes: u64,
     detected_fs: Option<&str>,
+    fs_probe_status: FsProbeStatus,
     target_fs: FsType,
     label: Option<String>,
     policy: ResizePolicy,
@@ -569,12 +573,14 @@ fn reconcile_existing_lv(
             fill_free: false,
         });
         if target_fs != FsType::Raw {
-            if detected_fs == Some(target_fs.as_str()) {
+            if detected_fs == Some(target_fs.as_str())
+                || fs_probe_status == FsProbeStatus::LvInactive
+            {
                 actions.push(StorageAction::GrowFs {
                     device: lv_path.to_string(),
                     filesystem: target_fs,
                 });
-            } else {
+            } else if fs_probe_status == FsProbeStatus::ProbedEmpty && detected_fs.is_none() {
                 actions.push(StorageAction::FormatFs {
                     device: lv_path.to_string(),
                     filesystem: target_fs,
@@ -614,7 +620,10 @@ fn reconcile_existing_lv(
             lv_path: lv_path.to_string(),
             target_mib,
         });
-    } else if target_fs != FsType::Raw && detected_fs != Some(target_fs.as_str()) {
+    } else if target_fs != FsType::Raw
+        && fs_probe_status == FsProbeStatus::ProbedEmpty
+        && detected_fs.is_none()
+    {
         actions.push(StorageAction::FormatFs {
             device: lv_path.to_string(),
             filesystem: target_fs,
@@ -650,29 +659,36 @@ fn select_disk<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::storage::inspect::{GptPartInfo, LvInfo, PvInfo, VgInfo};
+    use crate::esp::DiskTransport;
+    use crate::storage::inspect::{GptPartInfo, LvInfo, PvInfo, StorageProbes, VgInfo};
     use crate::storage::GPT_ESP_TYPE_GUID_STR;
 
     fn fresh_esp_only_state(disk_gib: u64) -> StorageState {
         StorageState {
+            probe_complete: true,
+            probes: StorageProbes::default(),
             disks: vec![DiskInfo {
                 path: "/dev/vda".to_string(),
                 name: "vda".to_string(),
                 size_bytes: disk_gib * 1024 * MIB,
                 sector_size: 512,
                 removable: false,
+                transport: DiskTransport::Virtio,
                 has_gpt: true,
+                disk_guid: Some("11111111-1111-1111-1111-111111111111".to_string()),
                 last_usable_lba: (disk_gib * 1024 * MIB / 512) - 34,
                 partitions: vec![GptPartInfo {
                     number: 1,
                     path: "/dev/vda1".to_string(),
                     name: "EFI System Partition".to_string(),
                     type_guid: GPT_ESP_TYPE_GUID_STR.to_string(),
+                    part_uuid: "22222222-2222-2222-2222-222222222222".to_string(),
                     start_lba: 2048,
                     end_lba: 526335,
                     size_bytes: 256 * MIB,
                     is_esp: true,
                     detected_fs: Some("vfat".to_string()),
+                    fs_probe_status: FsProbeStatus::Probed,
                 }],
             }],
             pvs: vec![],
@@ -753,20 +769,24 @@ spec:
             path: "/dev/vda2".to_string(),
             name: "soft-bmc-lvm".to_string(),
             type_guid: GPT_LVM_TYPE_GUID_STR.to_string(),
+            part_uuid: "33333333-3333-3333-3333-333333333333".to_string(),
             start_lba: 526336,
             end_lba: last_lba,
             size_bytes: 1790 * MIB,
             is_esp: false,
             detected_fs: Some("lvm2_pv".to_string()),
+            fs_probe_status: FsProbeStatus::Probed,
         });
         state.pvs.push(PvInfo {
             pv_name: "/dev/vda2".to_string(),
             vg_name: "vg_sys".to_string(),
+            pv_uuid: "pv-uuid-1".to_string(),
             pv_size_bytes: 1788 * MIB,
             pv_free_bytes: 0,
         });
         state.vgs.push(VgInfo {
             vg_name: "vg_sys".to_string(),
+            vg_uuid: "vg-uuid-1".to_string(),
             vg_size_bytes: 1788 * MIB,
             vg_free_bytes: 0,
         });
@@ -776,21 +796,27 @@ spec:
                 vg_name: "vg_sys".to_string(),
                 path: "/dev/vg_sys/root".to_string(),
                 lv_size_bytes: 512 * MIB,
+                active: true,
                 detected_fs: Some("ext4".to_string()),
+                fs_probe_status: FsProbeStatus::Probed,
             },
             LvInfo {
                 lv_name: "var".to_string(),
                 vg_name: "vg_sys".to_string(),
                 path: "/dev/vg_sys/var".to_string(),
                 lv_size_bytes: 256 * MIB,
+                active: true,
                 detected_fs: Some("xfs".to_string()),
+                fs_probe_status: FsProbeStatus::Probed,
             },
             LvInfo {
                 lv_name: "data".to_string(),
                 vg_name: "vg_sys".to_string(),
                 path: "/dev/vg_sys/data".to_string(),
                 lv_size_bytes: 1020 * MIB,
+                active: true,
                 detected_fs: Some("ext4".to_string()),
+                fs_probe_status: FsProbeStatus::Probed,
             },
         ];
 
@@ -809,20 +835,24 @@ spec:
             path: "/dev/vda2".to_string(),
             name: "soft-bmc-lvm".to_string(),
             type_guid: GPT_LVM_TYPE_GUID_STR.to_string(),
+            part_uuid: "33333333-3333-3333-3333-333333333333".to_string(),
             start_lba: 526336,
             end_lba: last_lba,
             size_bytes: 1790 * MIB,
             is_esp: false,
             detected_fs: Some("lvm2_pv".to_string()),
+            fs_probe_status: FsProbeStatus::Probed,
         });
         state.pvs.push(PvInfo {
             pv_name: "/dev/vda2".to_string(),
             vg_name: "vg_sys".to_string(),
+            pv_uuid: "pv-uuid-1".to_string(),
             pv_size_bytes: 1788 * MIB,
             pv_free_bytes: 0,
         });
         state.vgs.push(VgInfo {
             vg_name: "vg_sys".to_string(),
+            vg_uuid: "vg-uuid-1".to_string(),
             vg_size_bytes: 1788 * MIB,
             vg_free_bytes: 0,
         });
@@ -832,21 +862,27 @@ spec:
                 vg_name: "vg_sys".to_string(),
                 path: "/dev/vg_sys/root".to_string(),
                 lv_size_bytes: 640 * MIB,
+                active: true,
                 detected_fs: Some("ext4".to_string()),
+                fs_probe_status: FsProbeStatus::Probed,
             },
             LvInfo {
                 lv_name: "var".to_string(),
                 vg_name: "vg_sys".to_string(),
                 path: "/dev/vg_sys/var".to_string(),
                 lv_size_bytes: 256 * MIB,
+                active: true,
                 detected_fs: Some("xfs".to_string()),
+                fs_probe_status: FsProbeStatus::Probed,
             },
             LvInfo {
                 lv_name: "data".to_string(),
                 vg_name: "vg_sys".to_string(),
                 path: "/dev/vg_sys/data".to_string(),
                 lv_size_bytes: 892 * MIB,
+                active: true,
                 detected_fs: Some("ext4".to_string()),
+                fs_probe_status: FsProbeStatus::Probed,
             },
         ];
 
@@ -953,20 +989,24 @@ spec:
             path: "/dev/vda2".to_string(),
             name: "soft-bmc-lvm".to_string(),
             type_guid: GPT_LVM_TYPE_GUID_STR.to_string(),
+            part_uuid: "33333333-3333-3333-3333-333333333333".to_string(),
             start_lba: 526336,
             end_lba: two_gib_lba,
             size_bytes: 1790 * MIB,
             is_esp: false,
             detected_fs: Some("lvm2_pv".to_string()),
+            fs_probe_status: FsProbeStatus::Probed,
         });
         state.pvs.push(PvInfo {
             pv_name: "/dev/vda2".to_string(),
             vg_name: "vg_sys".to_string(),
+            pv_uuid: "pv-uuid-1".to_string(),
             pv_size_bytes: 1788 * MIB,
             pv_free_bytes: 0,
         });
         state.vgs.push(VgInfo {
             vg_name: "vg_sys".to_string(),
+            vg_uuid: "vg-uuid-1".to_string(),
             vg_size_bytes: 1788 * MIB,
             vg_free_bytes: 0,
         });
@@ -976,21 +1016,27 @@ spec:
                 vg_name: "vg_sys".to_string(),
                 path: "/dev/vg_sys/root".to_string(),
                 lv_size_bytes: 512 * MIB,
+                active: true,
                 detected_fs: Some("ext4".to_string()),
+                fs_probe_status: FsProbeStatus::Probed,
             },
             LvInfo {
                 lv_name: "var".to_string(),
                 vg_name: "vg_sys".to_string(),
                 path: "/dev/vg_sys/var".to_string(),
                 lv_size_bytes: 256 * MIB,
+                active: true,
                 detected_fs: Some("xfs".to_string()),
+                fs_probe_status: FsProbeStatus::Probed,
             },
             LvInfo {
                 lv_name: "data".to_string(),
                 vg_name: "vg_sys".to_string(),
                 path: "/dev/vg_sys/data".to_string(),
                 lv_size_bytes: 1020 * MIB,
+                active: true,
                 detected_fs: Some("ext4".to_string()),
+                fs_probe_status: FsProbeStatus::Probed,
             },
         ];
 

@@ -1,16 +1,100 @@
+use crate::esp::{detect_disk_transport, DiskTransport};
+use crate::gpt::{format_gpt_guid_lower, format_gpt_guid_upper, parse_gpt_with_sector_size};
 use crate::storage::GPT_ESP_TYPE_GUID_STR;
 use serde::{Deserialize, Serialize};
-use std::io::{Read, Seek, SeekFrom};
+use std::io::Read;
 use std::path::Path;
 use std::process::Command;
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProbeStatus {
+    pub complete: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub errors: Vec<String>,
+}
+
+impl Default for ProbeStatus {
+    fn default() -> Self {
+        Self {
+            complete: true,
+            errors: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StorageProbes {
+    pub disks: ProbeStatus,
+    pub pvs: ProbeStatus,
+    pub vgs: ProbeStatus,
+    pub lvs: ProbeStatus,
+}
+
+impl StorageProbes {
+    pub fn all_complete(&self) -> bool {
+        self.disks.complete && self.pvs.complete && self.vgs.complete && self.lvs.complete
+    }
+
+    pub fn summary_errors(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for (name, p) in [
+            ("disks", &self.disks),
+            ("pvs", &self.pvs),
+            ("vgs", &self.vgs),
+            ("lvs", &self.lvs),
+        ] {
+            if !p.complete {
+                if p.errors.is_empty() {
+                    out.push(format!("{name}: probe incomplete"));
+                } else {
+                    for e in &p.errors {
+                        out.push(format!("{name}: {e}"));
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum FsProbeStatus {
+    /// Device was read and matched a known filesystem or volume signature.
+    Probed,
+    /// Device was read and no known filesystem or volume signature was present.
+    #[default]
+    ProbedEmpty,
+    /// Logical volume is inactive under passive inspection; block node not probed.
+    LvInactive,
+    /// Device node was missing or could not be read.
+    Unreadable,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StorageState {
+    pub probe_complete: bool,
+    pub probes: StorageProbes,
     pub disks: Vec<DiskInfo>,
     pub pvs: Vec<PvInfo>,
     pub vgs: Vec<VgInfo>,
     pub lvs: Vec<LvInfo>,
+}
+
+impl Default for StorageState {
+    fn default() -> Self {
+        Self {
+            probe_complete: true,
+            probes: StorageProbes::default(),
+            disks: Vec::new(),
+            pvs: Vec::new(),
+            vgs: Vec::new(),
+            lvs: Vec::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -22,7 +106,11 @@ pub struct DiskInfo {
     pub sector_size: u64,
     #[serde(default)]
     pub removable: bool,
+    #[serde(default)]
+    pub transport: DiskTransport,
     pub has_gpt: bool,
+    #[serde(default)]
+    pub disk_guid: Option<String>,
     pub last_usable_lba: u64,
     pub partitions: Vec<GptPartInfo>,
 }
@@ -34,11 +122,15 @@ pub struct GptPartInfo {
     pub path: String,
     pub name: String,
     pub type_guid: String,
+    #[serde(default)]
+    pub part_uuid: String,
     pub start_lba: u64,
     pub end_lba: u64,
     pub size_bytes: u64,
     pub is_esp: bool,
     pub detected_fs: Option<String>,
+    #[serde(default)]
+    pub fs_probe_status: FsProbeStatus,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -46,6 +138,8 @@ pub struct GptPartInfo {
 pub struct PvInfo {
     pub pv_name: String,
     pub vg_name: String,
+    #[serde(default)]
+    pub pv_uuid: String,
     pub pv_size_bytes: u64,
     pub pv_free_bytes: u64,
 }
@@ -54,6 +148,8 @@ pub struct PvInfo {
 #[serde(rename_all = "camelCase")]
 pub struct VgInfo {
     pub vg_name: String,
+    #[serde(default)]
+    pub vg_uuid: String,
     pub vg_size_bytes: u64,
     pub vg_free_bytes: u64,
 }
@@ -65,17 +161,39 @@ pub struct LvInfo {
     pub vg_name: String,
     pub path: String,
     pub lv_size_bytes: u64,
+    #[serde(default = "default_true")]
+    pub active: bool,
     pub detected_fs: Option<String>,
+    #[serde(default)]
+    pub fs_probe_status: FsProbeStatus,
 }
 
-/// Inspect live disks, GPT partitions, LVM PV/VG/LV metadata, and filesystem
-/// signatures on the running Linux host.
+fn default_true() -> bool {
+    true
+}
+
+/// Strictly passive inspection of live disks, GPT partitions, LVM PV/VG/LV
+/// metadata, and filesystem signatures on the running Linux host.
+///
+/// Never runs `vgscan --mknodes`, `vgchange`, or `vgmknodes`, and never
+/// activates or deactivates device-mapper targets. Failed or incomplete probes
+/// are recorded explicitly in `StorageState::probes` rather than masked as
+/// empty inventories.
 pub fn inspect_storage() -> Result<StorageState, String> {
-    let disks = inspect_disks()?;
-    let pvs = inspect_lvm_pvs();
-    let vgs = inspect_lvm_vgs();
-    let lvs = inspect_lvm_lvs();
+    let (disks, disk_probe) = inspect_disks();
+    let (pvs, pv_probe) = inspect_lvm_pvs();
+    let (vgs, vg_probe) = inspect_lvm_vgs();
+    let (lvs, lv_probe) = inspect_lvm_lvs();
+    let probes = StorageProbes {
+        disks: disk_probe,
+        pvs: pv_probe,
+        vgs: vg_probe,
+        lvs: lv_probe,
+    };
+    let probe_complete = probes.all_complete();
     Ok(StorageState {
+        probe_complete,
+        probes,
         disks,
         pvs,
         vgs,
@@ -83,10 +201,18 @@ pub fn inspect_storage() -> Result<StorageState, String> {
     })
 }
 
-fn inspect_disks() -> Result<Vec<DiskInfo>, String> {
+fn inspect_disks() -> (Vec<DiskInfo>, ProbeStatus) {
     let entries = match std::fs::read_dir("/sys/block") {
         Ok(e) => e,
-        Err(_) => return Ok(Vec::new()),
+        Err(err) => {
+            return (
+                Vec::new(),
+                ProbeStatus {
+                    complete: false,
+                    errors: vec![format!("failed to read /sys/block: {err}")],
+                },
+            );
+        }
     };
 
     let mut names: Vec<String> = entries
@@ -103,27 +229,60 @@ fn inspect_disks() -> Result<Vec<DiskInfo>, String> {
     names.sort();
 
     let mut disks = Vec::new();
+    let mut errors = Vec::new();
     for name in names {
-        let size_sectors: u64 = std::fs::read_to_string(format!("/sys/block/{name}/size"))
-            .ok()
-            .and_then(|s| s.trim().parse().ok())
-            .unwrap_or(0);
+        let size_sectors: u64 = match std::fs::read_to_string(format!("/sys/block/{name}/size")) {
+            Ok(s) => match s.trim().parse() {
+                Ok(v) => v,
+                Err(e) => {
+                    errors.push(format!("/sys/block/{name}/size parse error: {e}"));
+                    continue;
+                }
+            },
+            Err(e) => {
+                errors.push(format!("failed to read /sys/block/{name}/size: {e}"));
+                continue;
+            }
+        };
         if size_sectors == 0 {
             continue;
         }
         let sector_size: u64 =
-            std::fs::read_to_string(format!("/sys/block/{name}/queue/logical_block_size"))
-                .ok()
-                .and_then(|s| s.trim().parse().ok())
-                .unwrap_or(512);
+            match std::fs::read_to_string(format!("/sys/block/{name}/queue/logical_block_size")) {
+                Ok(s) => match s.trim().parse::<u64>() {
+                    Ok(v) if v == 512 || v == 4096 => v,
+                    Ok(v) => {
+                        errors.push(format!("/dev/{name}: unsupported logical_block_size {v}"));
+                        continue;
+                    }
+                    Err(e) => {
+                        errors.push(format!("/dev/{name}: invalid logical_block_size: {e}"));
+                        continue;
+                    }
+                },
+                Err(e) => {
+                    errors.push(format!(
+                        "/dev/{name}: failed to read logical_block_size: {e}"
+                    ));
+                    continue;
+                }
+            };
+        // Linux /sys/block/<name>/size is always reported in 512-byte sectors.
         let size_bytes = size_sectors.saturating_mul(512);
         let path = format!("/dev/{name}");
         let removable = std::fs::read_to_string(format!("/sys/block/{name}/removable"))
             .map(|s| s.trim() == "1")
             .unwrap_or(false);
+        let transport = detect_disk_transport(&name);
 
-        let (has_gpt, last_usable_lba, partitions) =
-            parse_gpt_table(Path::new(&path), &name, sector_size).unwrap_or((false, 0, Vec::new()));
+        let (has_gpt, disk_guid, last_usable_lba, partitions) =
+            match parse_gpt_table_strict(Path::new(&path), &name, sector_size) {
+                Ok(res) => res,
+                Err(e) => {
+                    errors.push(format!("{path}: {e}"));
+                    continue;
+                }
+            };
 
         disks.push(DiskInfo {
             path,
@@ -131,12 +290,19 @@ fn inspect_disks() -> Result<Vec<DiskInfo>, String> {
             size_bytes,
             sector_size,
             removable,
+            transport,
             has_gpt,
+            disk_guid,
             last_usable_lba,
             partitions,
         });
     }
-    Ok(disks)
+
+    let status = ProbeStatus {
+        complete: errors.is_empty(),
+        errors,
+    };
+    (disks, status)
 }
 
 pub fn partition_dev_path(disk_name: &str, part_num: u32) -> String {
@@ -152,74 +318,78 @@ pub fn partition_dev_path(disk_name: &str, part_num: u32) -> String {
     }
 }
 
-/// Parse a GPT primary header + partition array directly from a raw block device.
-pub fn parse_gpt_table(
+/// Parse a GPT table directly from a raw block device (supports `512e` and `4Kn`).
+pub fn parse_gpt_table_strict(
     disk_dev: &Path,
     disk_name: &str,
     sector_size: u64,
-) -> Option<(bool, u64, Vec<GptPartInfo>)> {
-    let mut f = std::fs::File::open(disk_dev).ok()?;
-    let mut hdr = [0u8; 92];
-    f.seek(SeekFrom::Start(sector_size)).ok()?;
-    f.read_exact(&mut hdr).ok()?;
-    if &hdr[0..8] != b"EFI PART" {
-        return Some((false, 0, Vec::new()));
-    }
+) -> Result<(bool, Option<String>, u64, Vec<GptPartInfo>), String> {
+    let Some(table) = parse_gpt_with_sector_size(disk_dev, sector_size)? else {
+        return Ok((false, None, 0, Vec::new()));
+    };
 
-    let last_usable_lba = u64::from_le_bytes(hdr[48..56].try_into().ok()?);
-    let entries_lba = u64::from_le_bytes(hdr[72..80].try_into().ok()?);
-    let num_entries = u32::from_le_bytes(hdr[80..84].try_into().ok()?) as usize;
-    let entry_size = u32::from_le_bytes(hdr[84..88].try_into().ok()?) as usize;
-    if entry_size < 128 || num_entries == 0 || num_entries > 1024 {
-        return Some((true, last_usable_lba, Vec::new()));
-    }
-
-    f.seek(SeekFrom::Start(entries_lba.saturating_mul(sector_size)))
-        .ok()?;
-    let mut entry = vec![0u8; entry_size];
-    let mut parts = Vec::new();
-    for idx in 0..num_entries {
-        if f.read_exact(&mut entry).is_err() {
-            break;
-        }
-        if entry[0..16].iter().all(|&b| b == 0) {
-            continue;
-        }
-        let type_guid = format_mixed_endian_guid(&entry[0..16]);
-        let start_lba = u64::from_le_bytes(entry[32..40].try_into().ok()?);
-        let end_lba = u64::from_le_bytes(entry[40..48].try_into().ok()?);
-        let size_bytes = end_lba
-            .saturating_sub(start_lba)
+    let disk_guid = Some(format_gpt_guid_lower(&table.primary.disk_guid));
+    let mut parts = Vec::with_capacity(table.entries.len());
+    for entry in &table.entries {
+        let type_guid = format_gpt_guid_upper(&entry.type_guid);
+        let part_uuid = format_gpt_guid_lower(&entry.unique_guid);
+        let size_bytes = entry
+            .end_lba
+            .saturating_sub(entry.start_lba)
             .saturating_add(1)
             .saturating_mul(sector_size);
-        let name = decode_utf16le_name(&entry[56..128]);
-        let number = (idx + 1) as u32;
-        let path = partition_dev_path(disk_name, number);
+        let path = partition_dev_path(disk_name, entry.number);
         let is_esp = type_guid.eq_ignore_ascii_case(GPT_ESP_TYPE_GUID_STR);
-        let detected_fs = detect_fs_signature(Path::new(&path));
+        let (detected_fs, fs_probe_status) = probe_fs_signature(Path::new(&path));
 
         parts.push(GptPartInfo {
-            number,
+            number: entry.number,
             path,
-            name,
+            name: entry.name.clone(),
             type_guid,
-            start_lba,
-            end_lba,
+            part_uuid,
+            start_lba: entry.start_lba,
+            end_lba: entry.end_lba,
             size_bytes,
             is_esp,
             detected_fs,
+            fs_probe_status,
         });
     }
 
-    Some((true, last_usable_lba, parts))
+    Ok((true, disk_guid, table.primary.last_usable_lba, parts))
+}
+
+/// Probe common filesystem / LVM signatures directly from a block device,
+/// distinguishing empty devices from unreadable/missing device nodes.
+pub fn probe_fs_signature(dev: &Path) -> (Option<String>, FsProbeStatus) {
+    let mut f = match std::fs::File::open(dev) {
+        Ok(f) => f,
+        Err(_) => return (None, FsProbeStatus::Unreadable),
+    };
+    let mut buf = [0u8; 4096];
+    let n = match f.read(&mut buf) {
+        Ok(n) => n,
+        Err(_) => return (None, FsProbeStatus::Unreadable),
+    };
+    if n < 512 {
+        return (None, FsProbeStatus::Unreadable);
+    }
+    if let Some(sig) = detect_fs_signature_bytes(&buf[..n]) {
+        (Some(sig), FsProbeStatus::Probed)
+    } else {
+        (None, FsProbeStatus::ProbedEmpty)
+    }
 }
 
 /// Detect common filesystem / LVM signatures directly from the first 4 KiB
 /// of a block device without requiring external `blkid`.
 pub fn detect_fs_signature(dev: &Path) -> Option<String> {
-    let mut f = std::fs::File::open(dev).ok()?;
-    let mut buf = [0u8; 4096];
-    let n = f.read(&mut buf).ok()?;
+    probe_fs_signature(dev).0
+}
+
+pub fn detect_fs_signature_bytes(buf: &[u8]) -> Option<String> {
+    let n = buf.len();
     if n >= 4 && &buf[0..4] == b"XFSB" {
         return Some("xfs".to_string());
     }
@@ -239,31 +409,11 @@ pub fn detect_fs_signature(dev: &Path) -> Option<String> {
     None
 }
 
-fn format_mixed_endian_guid(raw: &[u8]) -> String {
-    let d1 = u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]);
-    let d2 = u16::from_le_bytes([raw[4], raw[5]]);
-    let d3 = u16::from_le_bytes([raw[6], raw[7]]);
-    format!(
-        "{:08X}-{:04X}-{:04X}-{:02X}{:02X}-{:02X}{:02X}{:02X}{:02X}{:02X}{:02X}",
-        d1, d2, d3, raw[8], raw[9], raw[10], raw[11], raw[12], raw[13], raw[14], raw[15]
-    )
-}
-
-fn decode_utf16le_name(raw: &[u8]) -> String {
-    let units: Vec<u16> = raw
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|&c| u16::from_le_bytes(c))
-        .take_while(|&u| u != 0)
-        .collect();
-    String::from_utf16_lossy(&units)
-}
-
-fn run_lvm_json(subcmd: &str, columns: &str) -> Option<serde_json::Value> {
+fn run_lvm_json(subcmd: &str, columns: &str) -> Result<serde_json::Value, String> {
     let out = Command::new(crate::storage::resolve_bin("lvm"))
         .args([
             subcmd,
+            "--readonly",
             "--reportformat",
             "json",
             "--units",
@@ -273,16 +423,31 @@ fn run_lvm_json(subcmd: &str, columns: &str) -> Option<serde_json::Value> {
             columns,
         ])
         .output()
-        .ok()?;
+        .map_err(|e| format!("failed to run lvm {subcmd}: {e}"))?;
     if !out.status.success() {
-        return None;
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(format!(
+            "lvm {subcmd} exited with {}: {}",
+            out.status,
+            stderr.trim()
+        ));
     }
-    serde_json::from_slice(&out.stdout).ok()
+    serde_json::from_slice(&out.stdout)
+        .map_err(|e| format!("failed to parse lvm {subcmd} JSON output: {e}"))
 }
 
-fn inspect_lvm_pvs() -> Vec<PvInfo> {
-    let Some(val) = run_lvm_json("pvs", "pv_name,vg_name,pv_size,pv_free") else {
-        return Vec::new();
+fn inspect_lvm_pvs() -> (Vec<PvInfo>, ProbeStatus) {
+    let val = match run_lvm_json("pvs", "pv_name,vg_name,pv_uuid,pv_size,pv_free") {
+        Ok(v) => v,
+        Err(e) => {
+            return (
+                Vec::new(),
+                ProbeStatus {
+                    complete: false,
+                    errors: vec![e],
+                },
+            );
+        }
     };
     let mut out = Vec::new();
     if let Some(reports) = val.get("report").and_then(|v| v.as_array()) {
@@ -304,6 +469,11 @@ fn inspect_lvm_pvs() -> Vec<PvInfo> {
                             .and_then(|v| v.as_str())
                             .unwrap_or("")
                             .to_string(),
+                        pv_uuid: row
+                            .get("pv_uuid")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string(),
                         pv_size_bytes: parse_json_u64(row.get("pv_size")),
                         pv_free_bytes: parse_json_u64(row.get("pv_free")),
                     });
@@ -311,12 +481,21 @@ fn inspect_lvm_pvs() -> Vec<PvInfo> {
             }
         }
     }
-    out
+    (out, ProbeStatus::default())
 }
 
-fn inspect_lvm_vgs() -> Vec<VgInfo> {
-    let Some(val) = run_lvm_json("vgs", "vg_name,vg_size,vg_free") else {
-        return Vec::new();
+fn inspect_lvm_vgs() -> (Vec<VgInfo>, ProbeStatus) {
+    let val = match run_lvm_json("vgs", "vg_name,vg_uuid,vg_size,vg_free") {
+        Ok(v) => v,
+        Err(e) => {
+            return (
+                Vec::new(),
+                ProbeStatus {
+                    complete: false,
+                    errors: vec![e],
+                },
+            );
+        }
     };
     let mut out = Vec::new();
     if let Some(reports) = val.get("report").and_then(|v| v.as_array()) {
@@ -333,6 +512,11 @@ fn inspect_lvm_vgs() -> Vec<VgInfo> {
                     }
                     out.push(VgInfo {
                         vg_name,
+                        vg_uuid: row
+                            .get("vg_uuid")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string(),
                         vg_size_bytes: parse_json_u64(row.get("vg_size")),
                         vg_free_bytes: parse_json_u64(row.get("vg_free")),
                     });
@@ -340,12 +524,21 @@ fn inspect_lvm_vgs() -> Vec<VgInfo> {
             }
         }
     }
-    out
+    (out, ProbeStatus::default())
 }
 
-fn inspect_lvm_lvs() -> Vec<LvInfo> {
-    let Some(val) = run_lvm_json("lvs", "lv_name,vg_name,lv_path,lv_size") else {
-        return Vec::new();
+fn inspect_lvm_lvs() -> (Vec<LvInfo>, ProbeStatus) {
+    let val = match run_lvm_json("lvs", "lv_name,vg_name,lv_path,lv_size,lv_active") {
+        Ok(v) => v,
+        Err(e) => {
+            return (
+                Vec::new(),
+                ProbeStatus {
+                    complete: false,
+                    errors: vec![e],
+                },
+            );
+        }
     };
     let mut out = Vec::new();
     if let Some(reports) = val.get("report").and_then(|v| v.as_array()) {
@@ -371,19 +564,30 @@ fn inspect_lvm_lvs() -> Vec<LvInfo> {
                         .filter(|s| !s.is_empty())
                         .map(ToString::to_string)
                         .unwrap_or_else(|| format!("/dev/{vg_name}/{lv_name}"));
-                    let detected_fs = detect_fs_signature(Path::new(&path));
+                    let active = row
+                        .get("lv_active")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.trim().eq_ignore_ascii_case("active"))
+                        .unwrap_or(false);
+                    let (detected_fs, fs_probe_status) = if active {
+                        probe_fs_signature(Path::new(&path))
+                    } else {
+                        (None, FsProbeStatus::LvInactive)
+                    };
                     out.push(LvInfo {
                         lv_name,
                         vg_name,
                         path,
                         lv_size_bytes: parse_json_u64(row.get("lv_size")),
+                        active,
                         detected_fs,
+                        fs_probe_status,
                     });
                 }
             }
         }
     }
-    out
+    (out, ProbeStatus::default())
 }
 
 fn parse_json_u64(val: Option<&serde_json::Value>) -> u64 {
@@ -397,15 +601,13 @@ fn parse_json_u64(val: Option<&serde_json::Value>) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gpt::test_fixtures::{build_gpt_image, FixturePart};
+    use crate::gpt::{format_gpt_guid_upper, GPT_ESP_TYPE_GUID_RAW};
 
     #[test]
     fn formats_uefi_esp_mixed_endian_guid_correctly() {
-        let esp_raw: [u8; 16] = [
-            0x28, 0x73, 0x2a, 0xc1, 0x1f, 0xf8, 0xd2, 0x11, 0xba, 0x4b, 0x00, 0xa0, 0xc9, 0x3e,
-            0xc9, 0x3b,
-        ];
         assert_eq!(
-            format_mixed_endian_guid(&esp_raw),
+            format_gpt_guid_upper(&GPT_ESP_TYPE_GUID_RAW),
             "C12A7328-F81F-11D2-BA4B-00A0C93EC93B"
         );
     }
@@ -415,5 +617,66 @@ mod tests {
         assert_eq!(partition_dev_path("vda", 1), "/dev/vda1");
         assert_eq!(partition_dev_path("sda", 2), "/dev/sda2");
         assert_eq!(partition_dev_path("nvme0n1", 1), "/dev/nvme0n1p1");
+    }
+
+    #[test]
+    fn parses_512e_and_4kn_gpt_tables_strictly() {
+        for ssz in [512u64, 4096u64] {
+            let img = build_gpt_image(
+                ssz,
+                256,
+                [0x55; 16],
+                &[FixturePart {
+                    number: 1,
+                    type_guid: GPT_ESP_TYPE_GUID_RAW,
+                    unique_guid: [0x66; 16],
+                    start_lba: 40,
+                    end_lba: 100,
+                    name: "EFI System Partition".to_string(),
+                    payload: vec![],
+                }],
+            );
+            let p = std::env::temp_dir().join(format!(
+                "soft-bmc-inspect-gpt-{}-{ssz}.img",
+                std::process::id()
+            ));
+            std::fs::write(&p, &img).unwrap();
+            let (has_gpt, disk_guid, last_lba, parts) =
+                parse_gpt_table_strict(&p, "nvme0n1", ssz).unwrap();
+            assert!(has_gpt);
+            assert!(disk_guid.is_some());
+            assert!(last_lba > 100);
+            assert_eq!(parts.len(), 1);
+            assert_eq!(parts[0].number, 1);
+            assert!(parts[0].is_esp);
+            assert_eq!(parts[0].size_bytes, 61 * ssz);
+            let _ = std::fs::remove_file(&p);
+        }
+    }
+
+    #[test]
+    fn incomplete_probe_status_is_distinct_from_empty_inventory() {
+        let state = StorageState {
+            probe_complete: false,
+            probes: StorageProbes {
+                disks: ProbeStatus::default(),
+                pvs: ProbeStatus {
+                    complete: false,
+                    errors: vec!["lvm binary missing".to_string()],
+                },
+                vgs: ProbeStatus::default(),
+                lvs: ProbeStatus::default(),
+            },
+            disks: vec![],
+            pvs: vec![],
+            vgs: vec![],
+            lvs: vec![],
+        };
+        assert!(!state.probe_complete);
+        assert!(!state.probes.all_complete());
+        assert_eq!(
+            state.probes.summary_errors(),
+            vec!["pvs: lvm binary missing".to_string()]
+        );
     }
 }

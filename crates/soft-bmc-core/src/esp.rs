@@ -1,24 +1,119 @@
+use crate::gpt::{
+    format_gpt_guid_lower, parse_gpt_auto, parse_gpt_part_name as gpt_parse_part_name,
+    GPT_ESP_TYPE_GUID_RAW,
+};
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-
-/// GPT EFI System Partition Type GUID (`C12A7328-F81F-11D2-BA4B-00A0C93EC93B`)
-/// in standard UEFI mixed-endian binary representation.
-const GPT_ESP_TYPE_GUID: [u8; 16] = [
-    0x28, 0x73, 0x2a, 0xc1, 0x1f, 0xf8, 0xd2, 0x11, 0xba, 0x4b, 0x00, 0xa0, 0xc9, 0x3e, 0xc9, 0x3b,
-];
 
 /// systemd-boot EFI variable path recording the GPT PARTUUID of the booted ESP.
 const LOADER_DEVICE_PART_UUID_VAR: &str =
     "/sys/firmware/efi/efivars/LoaderDevicePartUUID-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f";
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DiskTransport {
+    Usb,
+    Nvme,
+    Virtio,
+    Sata,
+    Mmc,
+    Scsi,
+    #[default]
+    Unknown,
+}
+
+impl DiskTransport {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            DiskTransport::Usb => "usb",
+            DiskTransport::Nvme => "nvme",
+            DiskTransport::Virtio => "virtio",
+            DiskTransport::Sata => "sata",
+            DiskTransport::Mmc => "mmc",
+            DiskTransport::Scsi => "scsi",
+            DiskTransport::Unknown => "unknown",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct BootedEsp {
     pub disk_name: String,
     pub disk_path: PathBuf,
+    pub disk_guid: String,
     pub part_path: PathBuf,
     pub part_name: String,
+    pub part_uuid: String,
+    pub sector_size: u64,
     pub removable: bool,
+    pub transport: DiskTransport,
     pub is_usb_bootstrap: bool,
-    pub matched_by: &'static str,
+    pub matched_by: String,
+}
+
+/// Result of resolving which ESP / disk booted `soft-bmc`.
+///
+/// Storage mutations fail closed unless this is `BootMediaStatus::Proven`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "kebab-case")]
+pub enum BootMediaStatus {
+    Proven {
+        esp: BootedEsp,
+    },
+    Ambiguous {
+        reason: String,
+        candidates: Vec<BootedEsp>,
+    },
+    Unknown {
+        reason: String,
+    },
+    CrashRecovery {
+        reason: String,
+    },
+}
+
+impl BootMediaStatus {
+    pub fn proven_esp(&self) -> Option<&BootedEsp> {
+        match self {
+            BootMediaStatus::Proven { esp } => Some(esp),
+            _ => None,
+        }
+    }
+
+    pub fn is_proven(&self) -> bool {
+        matches!(self, BootMediaStatus::Proven { .. })
+    }
+
+    pub fn mutation_refusal_reason(&self) -> Option<String> {
+        match self {
+            BootMediaStatus::Proven { .. } => None,
+            BootMediaStatus::Ambiguous { reason, .. } => {
+                Some(format!("boot-media identity is ambiguous: {reason}"))
+            }
+            BootMediaStatus::Unknown { reason } => {
+                Some(format!("boot-media identity is unknown: {reason}"))
+            }
+            BootMediaStatus::CrashRecovery { reason } => Some(format!(
+                "storage mutations refused in crash-recovery mode: {reason}"
+            )),
+        }
+    }
+}
+
+/// Candidate GPT partition discovered during boot-media scanning.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScannedGptPartition {
+    pub disk_name: String,
+    pub disk_path: PathBuf,
+    pub disk_guid: String,
+    pub part_path: PathBuf,
+    pub part_name: String,
+    pub part_uuid: String,
+    pub is_esp: bool,
+    pub sector_size: u64,
+    pub removable: bool,
+    pub transport: DiskTransport,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -38,6 +133,26 @@ impl std::fmt::Debug for WifiConfig {
     }
 }
 
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct EspTlsMaterials {
+    pub ca_pem: Option<String>,
+    pub node_cert_pem: Option<String>,
+    pub node_key_pem: Option<String>,
+}
+
+impl std::fmt::Debug for EspTlsMaterials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EspTlsMaterials")
+            .field("ca_pem_present", &self.ca_pem.is_some())
+            .field("node_cert_pem_present", &self.node_cert_pem.is_some())
+            .field(
+                "node_key_pem",
+                &self.node_key_pem.as_ref().map(|_| "<redacted>"),
+            )
+            .finish()
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EspBootstrapConfig {
     pub ipxe_url: Option<String>,
@@ -48,13 +163,68 @@ pub struct EspBootstrapConfig {
     pub authorized_keys: Option<String>,
     pub wifi: Option<WifiConfig>,
     pub raw_wpa_supplicant_conf: Option<String>,
+    pub protected_vgs: Vec<String>,
+    pub protected_part_labels: Vec<String>,
+    pub tls: EspTlsMaterials,
 }
 
-struct GptPartEntry {
-    number: u32,
-    type_guid: [u8; 16],
-    unique_guid: [u8; 16],
-    name: String,
+/// Classify a block device's transport bus from its canonical `/sys/block/<name>`
+/// (or `/sys/block/<name>/device`) sysfs path.
+pub fn classify_sysfs_transport(sysfs_canonical_path: &str) -> DiskTransport {
+    let lower = sysfs_canonical_path.to_ascii_lowercase();
+    let segments: Vec<&str> = lower.split('/').filter(|s| !s.is_empty()).collect();
+
+    if segments.iter().any(|s| {
+        (s.starts_with("usb") && s[3..].chars().all(|c| c.is_ascii_digit()) && s.len() > 3)
+            || s.contains("usb-storage")
+            || *s == "usb"
+    }) {
+        return DiskTransport::Usb;
+    }
+    if segments
+        .iter()
+        .any(|s| *s == "nvme" || (s.starts_with("nvme") && s.contains('n')))
+    {
+        return DiskTransport::Nvme;
+    }
+    if segments.iter().any(|s| s.starts_with("virtio")) {
+        return DiskTransport::Virtio;
+    }
+    if segments
+        .iter()
+        .any(|s| s.starts_with("mmc") || *s == "mmc_host")
+    {
+        return DiskTransport::Mmc;
+    }
+    if segments
+        .iter()
+        .any(|s| s.starts_with("ata") && s[3..].chars().all(|c| c.is_ascii_digit()) && s.len() > 3)
+    {
+        return DiskTransport::Sata;
+    }
+    if segments
+        .iter()
+        .any(|s| s.starts_with("host") || s.starts_with("target"))
+    {
+        return DiskTransport::Scsi;
+    }
+    DiskTransport::Unknown
+}
+
+/// Resolve the real transport bus for a Linux block device via sysfs symlinks.
+pub fn detect_disk_transport(disk_name: &str) -> DiskTransport {
+    let block_sys = format!("/sys/block/{disk_name}");
+    if let Ok(canon) = std::fs::canonicalize(&block_sys) {
+        let t = classify_sysfs_transport(&canon.to_string_lossy());
+        if t != DiskTransport::Unknown {
+            return t;
+        }
+    }
+    let dev_sys = format!("/sys/block/{disk_name}/device");
+    if let Ok(canon) = std::fs::canonicalize(&dev_sys) {
+        return classify_sysfs_transport(&canon.to_string_lossy());
+    }
+    DiskTransport::Unknown
 }
 
 /// Search common existing mount points for a `soft-bmc*.efi` UKI.
@@ -125,11 +295,11 @@ fn is_disk_removable(disk: &str) -> bool {
 }
 
 /// Discover the first GPT EFI System Partition block device by reading GPT
-/// partition tables directly from `/sys/block/*` (no external `blkid` needed).
+/// partition tables directly from `/sys/block/*` (supports both `512e` and `4Kn`).
 pub fn discover_esp_device() -> Option<PathBuf> {
     for disk in block_disk_names() {
         let dev_path = PathBuf::from(format!("/dev/{disk}"));
-        if let Some(part_num) = find_gpt_esp_partition_number(&dev_path) {
+        if let Some(part_num) = find_gpt_esp_partition_number_for_disk(&dev_path, Some(&disk)) {
             let part_dev = partition_dev_for_disk(&disk, part_num);
             if part_dev.exists() {
                 return Some(part_dev);
@@ -181,76 +351,26 @@ pub fn parse_loader_device_part_uuid(raw: &[u8]) -> Option<String> {
 
 /// Format a 16-byte UEFI/GPT mixed-endian GUID into lowercase hyphenated form.
 pub fn format_gpt_mixed_endian_guid(raw: &[u8; 16]) -> String {
-    let d1 = u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]);
-    let d2 = u16::from_le_bytes([raw[4], raw[5]]);
-    let d3 = u16::from_le_bytes([raw[6], raw[7]]);
-    format!(
-        "{d1:08x}-{d2:04x}-{d3:04x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
-        raw[8], raw[9], raw[10], raw[11], raw[12], raw[13], raw[14], raw[15]
-    )
+    format_gpt_guid_lower(raw)
 }
 
 /// Decode a GPT UTF-16LE partition name field (up to 72 bytes).
 pub fn parse_gpt_part_name(raw: &[u8]) -> String {
-    let mut u16s = Vec::with_capacity(raw.len() / 2);
-    for &[lo, hi] in raw.as_chunks::<2>().0 {
-        let code = u16::from_le_bytes([lo, hi]);
-        if code == 0 {
-            break;
-        }
-        u16s.push(code);
-    }
-    String::from_utf16_lossy(&u16s).trim().to_string()
+    gpt_parse_part_name(raw)
 }
 
-fn read_gpt_entries(disk_dev: &Path) -> Option<Vec<GptPartEntry>> {
-    use std::io::{Read, Seek, SeekFrom};
-
-    let mut f = std::fs::File::open(disk_dev).ok()?;
-    let mut hdr = [0u8; 92];
-    f.seek(SeekFrom::Start(512)).ok()?;
-    f.read_exact(&mut hdr).ok()?;
-    if &hdr[0..8] != b"EFI PART" {
-        return None;
-    }
-
-    let entries_lba = u64::from_le_bytes(hdr[72..80].try_into().ok()?);
-    let num_entries = u32::from_le_bytes(hdr[80..84].try_into().ok()?) as usize;
-    let entry_size = u32::from_le_bytes(hdr[84..88].try_into().ok()?) as usize;
-    if entry_size < 128 || num_entries == 0 || num_entries > 1024 {
-        return None;
-    }
-
-    f.seek(SeekFrom::Start(entries_lba * 512)).ok()?;
-    let mut entry = vec![0u8; entry_size];
-    let mut out = Vec::new();
-    for idx in 0..num_entries {
-        if f.read_exact(&mut entry).is_err() {
-            break;
-        }
-        if entry[0..16].iter().all(|&b| b == 0) {
-            continue;
-        }
-        let type_guid: [u8; 16] = entry[0..16].try_into().ok()?;
-        let unique_guid: [u8; 16] = entry[16..32].try_into().ok()?;
-        let name = parse_gpt_part_name(&entry[56..128]);
-        out.push(GptPartEntry {
-            number: (idx + 1) as u32,
-            type_guid,
-            unique_guid,
-            name,
-        });
-    }
-    Some(out)
-}
-
-/// Parse a GPT primary header at LBA 1 and return the 1-based partition index
-/// of the first EFI System Partition entry.
+/// Parse a GPT primary header (auto-detecting 512e vs 4Kn logical sector size)
+/// and return the 1-based partition index of the first EFI System Partition.
 pub fn find_gpt_esp_partition_number(disk_dev: &Path) -> Option<u32> {
-    let entries = read_gpt_entries(disk_dev)?;
-    entries
+    find_gpt_esp_partition_number_for_disk(disk_dev, None)
+}
+
+fn find_gpt_esp_partition_number_for_disk(disk_dev: &Path, disk_name: Option<&str>) -> Option<u32> {
+    let table = parse_gpt_auto(disk_dev, disk_name).ok()??;
+    table
+        .entries
         .into_iter()
-        .find(|e| e.type_guid == GPT_ESP_TYPE_GUID)
+        .find(|e| e.type_guid == GPT_ESP_TYPE_GUID_RAW)
         .map(|e| e.number)
 }
 
@@ -260,98 +380,155 @@ fn read_loader_device_part_uuid() -> Option<String> {
         .and_then(|raw| parse_loader_device_part_uuid(&raw))
 }
 
-fn scan_esps(target_uuid: Option<&str>) -> (Option<BootedEsp>, Vec<BootedEsp>) {
-    let mut fallback_esps: Vec<BootedEsp> = Vec::new();
-
+fn scan_live_gpt_partitions() -> Vec<ScannedGptPartition> {
+    let mut out = Vec::new();
     for disk in block_disk_names() {
         let disk_path = PathBuf::from(format!("/dev/{disk}"));
-        let Some(entries) = read_gpt_entries(&disk_path) else {
+        let Ok(Some(table)) = parse_gpt_auto(&disk_path, Some(&disk)) else {
             continue;
         };
+        if !table.primary.header_crc32_valid {
+            continue;
+        }
+        let disk_guid = format_gpt_guid_lower(&table.primary.disk_guid);
         let removable = is_disk_removable(&disk);
-        for entry in entries {
+        let transport = detect_disk_transport(&disk);
+
+        for entry in table.entries {
             let part_path = partition_dev_for_disk(&disk, entry.number);
             if !part_path.exists() {
                 continue;
             }
-            let is_usb_label = entry.name.eq_ignore_ascii_case("SOFTBMC-USB");
-            if let Some(uuid) = target_uuid {
-                let entry_uuid = format_gpt_mixed_endian_guid(&entry.unique_guid);
-                if entry_uuid == uuid {
-                    return (
-                        Some(BootedEsp {
-                            disk_name: disk,
-                            disk_path,
-                            part_path,
-                            part_name: entry.name,
-                            removable,
-                            is_usb_bootstrap: removable || is_usb_label,
-                            matched_by: "LoaderDevicePartUUID",
-                        }),
-                        fallback_esps,
-                    );
-                }
-            }
-            if entry.type_guid == GPT_ESP_TYPE_GUID {
-                fallback_esps.push(BootedEsp {
-                    disk_name: disk.clone(),
-                    disk_path: disk_path.clone(),
-                    part_path,
-                    part_name: entry.name,
-                    removable,
-                    is_usb_bootstrap: removable || is_usb_label,
-                    matched_by: "gpt-scan",
-                });
-            }
+            out.push(ScannedGptPartition {
+                disk_name: disk.clone(),
+                disk_path: disk_path.clone(),
+                disk_guid: disk_guid.clone(),
+                part_path,
+                part_name: entry.name,
+                part_uuid: format_gpt_guid_lower(&entry.unique_guid),
+                is_esp: entry.type_guid == GPT_ESP_TYPE_GUID_RAW,
+                sector_size: table.sector_size,
+                removable,
+                transport,
+            });
         }
     }
-
-    (None, fallback_esps)
+    out
 }
 
-fn pick_fallback_esp(fallback_esps: Vec<BootedEsp>) -> Option<BootedEsp> {
-    if let Some(usb) = fallback_esps.iter().find(|e| e.is_usb_bootstrap) {
-        return Some(usb.clone());
+fn to_booted_esp(p: &ScannedGptPartition, matched_by: &str) -> BootedEsp {
+    BootedEsp {
+        disk_name: p.disk_name.clone(),
+        disk_path: p.disk_path.clone(),
+        disk_guid: p.disk_guid.clone(),
+        part_path: p.part_path.clone(),
+        part_name: p.part_name.clone(),
+        part_uuid: p.part_uuid.clone(),
+        sector_size: p.sector_size,
+        removable: p.removable,
+        transport: p.transport,
+        // Prove USB bootstrap strictly from kernel bus/transport topology, never
+        // from partition label or removable flag alone.
+        is_usb_bootstrap: p.transport == DiskTransport::Usb,
+        matched_by: matched_by.to_string(),
     }
-    fallback_esps.into_iter().next()
 }
 
-/// Detect the ESP from which `soft-bmc` booted.
+/// Pure resolver for boot-media identity.
 ///
-/// Prefers `systemd-boot`'s `LoaderDevicePartUUID` efivar when available; falls
-/// back to scanning `/sys/block/*` GPT ESPs (preferring `SOFTBMC-USB` or
-/// removable media when multiple ESPs exist).
-pub fn detect_booted_esp() -> Option<BootedEsp> {
-    let efivar_uuid = read_loader_device_part_uuid();
-    let (exact, fallback_esps) = scan_esps(efivar_uuid.as_deref());
-    exact.or_else(|| pick_fallback_esp(fallback_esps))
+/// Fails closed (returns `Ambiguous` or `Unknown`) unless firmware
+/// `LoaderDevicePartUUID` uniquely identifies a single discovered GPT partition
+/// with a valid primary GPT header.
+pub fn resolve_boot_media_identity(
+    efivar_uuid: Option<&str>,
+    partitions: &[ScannedGptPartition],
+) -> BootMediaStatus {
+    let esp_candidates: Vec<BootedEsp> = partitions
+        .iter()
+        .filter(|p| p.is_esp)
+        .map(|p| to_booted_esp(p, "gpt-scan"))
+        .collect();
+
+    if let Some(target_uuid) = efivar_uuid {
+        let matches: Vec<BootedEsp> = partitions
+            .iter()
+            .filter(|p| p.part_uuid.eq_ignore_ascii_case(target_uuid))
+            .map(|p| to_booted_esp(p, "LoaderDevicePartUUID"))
+            .collect();
+
+        return match matches.len() {
+            1 => BootMediaStatus::Proven {
+                esp: matches.into_iter().next().unwrap(),
+            },
+            0 => BootMediaStatus::Unknown {
+                reason: format!(
+                    "LoaderDevicePartUUID {target_uuid} did not match any discovered GPT partition"
+                ),
+            },
+            n => BootMediaStatus::Ambiguous {
+                reason: format!(
+                    "LoaderDevicePartUUID {target_uuid} matched {n} partitions across attached disks"
+                ),
+                candidates: matches,
+            },
+        };
+    }
+
+    match esp_candidates.len() {
+        0 => BootMediaStatus::Unknown {
+            reason: "LoaderDevicePartUUID efivar unavailable and no GPT ESP found".to_string(),
+        },
+        n => BootMediaStatus::Ambiguous {
+            reason: format!(
+                "LoaderDevicePartUUID efivar unavailable; cannot prove which of {n} GPT ESP(s) booted"
+            ),
+            candidates: esp_candidates,
+        },
+    }
 }
 
-/// Retry booted ESP detection briefly to tolerate USB/NVMe asynchronous probing.
-///
-/// When `LoaderDevicePartUUID` is set, retries until the exact booted partition
-/// finishes enumerating (preventing a faster internal NVMe ESP from shadowing a
-/// slower USB stick) before falling back to generic GPT ESP scanning.
-pub fn detect_booted_esp_with_retry(attempts: usize, delay_ms: u64) -> Option<BootedEsp> {
+/// Resolve boot-media identity with retry to tolerate asynchronous USB/NVMe
+/// bus probing during early PID 1 startup.
+pub fn detect_boot_media_status_with_retry(attempts: usize, delay_ms: u64) -> BootMediaStatus {
     let efivar_uuid = read_loader_device_part_uuid();
-    let mut last_fallbacks = Vec::new();
+    let mut last_status = BootMediaStatus::Unknown {
+        reason: "no disks probed".to_string(),
+    };
+
     for attempt in 0..attempts {
-        let (exact, fallbacks) = scan_esps(efivar_uuid.as_deref());
-        if let Some(esp) = exact {
-            return Some(esp);
-        }
-        if efivar_uuid.is_none() {
-            if let Some(esp) = pick_fallback_esp(fallbacks) {
-                return Some(esp);
+        let parts = scan_live_gpt_partitions();
+        let status = resolve_boot_media_identity(efivar_uuid.as_deref(), &parts);
+        match &status {
+            BootMediaStatus::Proven { .. } => return status,
+            BootMediaStatus::Ambiguous { .. } if efivar_uuid.is_some() => return status,
+            _ => {
+                last_status = status;
             }
-        } else {
-            last_fallbacks = fallbacks;
         }
         if attempt + 1 < attempts {
             std::thread::sleep(std::time::Duration::from_millis(delay_ms));
         }
     }
-    pick_fallback_esp(last_fallbacks)
+    last_status
+}
+
+/// Select an ESP suitable for read-only bootstrap config loading (never used to
+/// authorize storage mutations unless `BootMediaStatus::Proven`).
+pub fn esp_for_readonly_config(status: &BootMediaStatus) -> Option<&BootedEsp> {
+    match status {
+        BootMediaStatus::Proven { esp } => Some(esp),
+        BootMediaStatus::Ambiguous { candidates, .. } if candidates.len() == 1 => {
+            candidates.first()
+        }
+        _ => None,
+    }
+}
+
+/// Legacy helper returning a proven booted ESP (or unambiguous single fallback
+/// for read-only UKI lookup).
+pub fn detect_booted_esp_with_retry(attempts: usize, delay_ms: u64) -> Option<BootedEsp> {
+    let status = detect_boot_media_status_with_retry(attempts, delay_ms);
+    esp_for_readonly_config(&status).cloned()
 }
 
 /// Parse `/soft-bmc/config.env` (`KEY=VALUE`, optional quotes, `#` comments).
@@ -383,6 +560,20 @@ pub fn parse_config_env(raw: &str) -> EspBootstrapConfig {
             "SOFTBMC_STATIC_IP" => cfg.static_ip = Some(val),
             "SOFTBMC_GATEWAY" => cfg.gateway = Some(val),
             "SOFTBMC_DNS" => cfg.dns = Some(val),
+            "SOFTBMC_PROTECTED_VGS" => {
+                cfg.protected_vgs = val
+                    .split(',')
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+            }
+            "SOFTBMC_PROTECTED_PART_LABELS" => {
+                cfg.protected_part_labels = val
+                    .split(',')
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+            }
             _ => {}
         }
     }
@@ -474,8 +665,9 @@ pub fn render_wpa_supplicant_conf(cfg: &WifiConfig) -> String {
 }
 
 /// Mount the given ESP partition read-only, read optional `/soft-bmc/config.env`,
-/// `/soft-bmc/authorized_keys`, `/soft-bmc/wifi.env`, and
-/// `/soft-bmc/wpa_supplicant.conf`, then unmount immediately.
+/// `/soft-bmc/authorized_keys`, `/soft-bmc/wifi.env`, `/soft-bmc/wpa_supplicant.conf`,
+/// and TLS credentials (`/soft-bmc/ca.pem`, `/soft-bmc/node.crt`, `/soft-bmc/node.key`),
+/// then unmount immediately.
 pub fn read_esp_bootstrap_config(
     esp_part: &Path,
     mount_point: &Path,
@@ -510,6 +702,22 @@ pub fn read_esp_bootstrap_config(
     if let Ok(raw_wpa) = std::fs::read_to_string(&wpa_path) {
         if !raw_wpa.trim().is_empty() {
             cfg.raw_wpa_supplicant_conf = Some(raw_wpa);
+        }
+    }
+
+    if let Ok(ca) = std::fs::read_to_string(softbmc_dir.join("ca.pem")) {
+        if !ca.trim().is_empty() {
+            cfg.tls.ca_pem = Some(ca);
+        }
+    }
+    if let Ok(cert) = std::fs::read_to_string(softbmc_dir.join("node.crt")) {
+        if !cert.trim().is_empty() {
+            cfg.tls.node_cert_pem = Some(cert);
+        }
+    }
+    if let Ok(key) = std::fs::read_to_string(softbmc_dir.join("node.key")) {
+        if !key.trim().is_empty() {
+            cfg.tls.node_key_pem = Some(key);
         }
     }
 
@@ -597,11 +805,12 @@ pub fn unmount_path(_target: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gpt::test_fixtures::{build_gpt_image, FixturePart};
 
     #[test]
     fn parses_loader_device_part_uuid_utf16le() {
         let uuid = "4A67B082-0A4C-41CF-B6C7-440B29BB8C4F";
-        let mut raw = vec![0x06, 0x00, 0x00, 0x00]; // EFI_VARIABLE_BOOTSERVICE_ACCESS | RUNTIME_ACCESS
+        let mut raw = vec![0x06, 0x00, 0x00, 0x00];
         for u in uuid.encode_utf16() {
             raw.extend_from_slice(&u.to_le_bytes());
         }
@@ -615,7 +824,7 @@ mod tests {
     #[test]
     fn formats_gpt_mixed_endian_guid() {
         assert_eq!(
-            format_gpt_mixed_endian_guid(&GPT_ESP_TYPE_GUID),
+            format_gpt_mixed_endian_guid(&GPT_ESP_TYPE_GUID_RAW),
             "c12a7328-f81f-11d2-ba4b-00a0c93ec93b"
         );
     }
@@ -630,7 +839,139 @@ mod tests {
     }
 
     #[test]
-    fn parses_config_env_with_comments_and_quotes() {
+    fn classifies_sysfs_transports_strictly_by_bus_path() {
+        assert_eq!(
+            classify_sysfs_transport(
+                "/sys/devices/pci0000:00/0000:00:14.0/usb2/2-1/2-1:1.0/host0/target0:0:0/0:0:0:0/block/sda"
+            ),
+            DiskTransport::Usb
+        );
+        assert_eq!(
+            classify_sysfs_transport("/sys/devices/pci0000:00/0000:00:04.0/nvme/nvme0/nvme0n1"),
+            DiskTransport::Nvme
+        );
+        assert_eq!(
+            classify_sysfs_transport("/sys/devices/pci0000:00/0000:00:03.0/virtio1/block/vda"),
+            DiskTransport::Virtio
+        );
+        assert_eq!(
+            classify_sysfs_transport(
+                "/sys/devices/pci0000:00/0000:00:1f.2/ata1/host0/target0:0:0/0:0:0:0/block/sda"
+            ),
+            DiskTransport::Sata
+        );
+        assert_eq!(
+            classify_sysfs_transport(
+                "/sys/devices/platform/soc/mmc_host/mmc0/mmc0:aaaa/block/mmcblk0"
+            ),
+            DiskTransport::Mmc
+        );
+    }
+
+    #[test]
+    fn detects_512e_and_4kn_esp_partition_numbers() {
+        for ssz in [512u64, 4096u64] {
+            let img = build_gpt_image(
+                ssz,
+                256,
+                [0xaa; 16],
+                &[FixturePart {
+                    number: 1,
+                    type_guid: GPT_ESP_TYPE_GUID_RAW,
+                    unique_guid: [0xbb; 16],
+                    start_lba: 40,
+                    end_lba: 100,
+                    name: "EFI System Partition".to_string(),
+                    payload: vec![],
+                }],
+            );
+            let p = std::env::temp_dir().join(format!(
+                "soft-bmc-esp-fixture-{}-{ssz}.img",
+                std::process::id()
+            ));
+            std::fs::write(&p, &img).unwrap();
+            assert_eq!(find_gpt_esp_partition_number(&p), Some(1));
+            let _ = std::fs::remove_file(&p);
+        }
+    }
+
+    #[test]
+    fn resolves_multi_esp_and_fails_closed_on_ambiguity() {
+        let nvme_esp = ScannedGptPartition {
+            disk_name: "nvme0n1".to_string(),
+            disk_path: PathBuf::from("/dev/nvme0n1"),
+            disk_guid: "11111111-1111-1111-1111-111111111111".to_string(),
+            part_path: PathBuf::from("/dev/nvme0n1p1"),
+            part_name: "SOFTBMC-USB".to_string(), // Spoofed label on NVMe!
+            part_uuid: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa".to_string(),
+            is_esp: true,
+            sector_size: 4096,
+            removable: false,
+            transport: DiskTransport::Nvme,
+        };
+        let usb_esp = ScannedGptPartition {
+            disk_name: "sda".to_string(),
+            disk_path: PathBuf::from("/dev/sda"),
+            disk_guid: "22222222-2222-2222-2222-222222222222".to_string(),
+            part_path: PathBuf::from("/dev/sda1"),
+            part_name: "EFI System Partition".to_string(),
+            part_uuid: "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb".to_string(),
+            is_esp: true,
+            sector_size: 512,
+            removable: true,
+            transport: DiskTransport::Usb,
+        };
+
+        // 1) Exact LoaderDevicePartUUID match on NVMe proves non-USB even with spoofed label.
+        let proven_nvme = resolve_boot_media_identity(
+            Some("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"),
+            &[nvme_esp.clone(), usb_esp.clone()],
+        );
+        match proven_nvme {
+            BootMediaStatus::Proven { esp } => {
+                assert_eq!(esp.disk_path, PathBuf::from("/dev/nvme0n1"));
+                assert_eq!(esp.sector_size, 4096);
+                assert_eq!(esp.transport, DiskTransport::Nvme);
+                assert!(!esp.is_usb_bootstrap);
+            }
+            other => panic!("expected Proven NVMe, got {other:?}"),
+        }
+
+        // 2) Exact match on USB proves USB strictly by transport path.
+        let proven_usb = resolve_boot_media_identity(
+            Some("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"),
+            &[nvme_esp.clone(), usb_esp.clone()],
+        );
+        match proven_usb {
+            BootMediaStatus::Proven { esp } => {
+                assert_eq!(esp.disk_path, PathBuf::from("/dev/sda"));
+                assert!(esp.is_usb_bootstrap);
+                assert_eq!(esp.transport, DiskTransport::Usb);
+            }
+            other => panic!("expected Proven USB, got {other:?}"),
+        }
+
+        // 3) Missing LoaderDevicePartUUID with multiple ESPs -> Ambiguous (fail closed).
+        let ambig_no_var = resolve_boot_media_identity(None, &[nvme_esp.clone(), usb_esp.clone()]);
+        assert!(matches!(ambig_no_var, BootMediaStatus::Ambiguous { .. }));
+        assert!(ambig_no_var.mutation_refusal_reason().is_some());
+
+        // 4) Duplicate PARTUUID across two disks -> Ambiguous (fail closed).
+        let mut dup_usb = usb_esp.clone();
+        dup_usb.part_uuid = nvme_esp.part_uuid.clone();
+        let ambig_dup =
+            resolve_boot_media_identity(Some(&nvme_esp.part_uuid), &[nvme_esp.clone(), dup_usb]);
+        assert!(matches!(ambig_dup, BootMediaStatus::Ambiguous { .. }));
+
+        // 5) Unmatched LoaderDevicePartUUID -> Unknown (fail closed).
+        let unknown =
+            resolve_boot_media_identity(Some("cccccccc-cccc-cccc-cccc-cccccccccccc"), &[nvme_esp]);
+        assert!(matches!(unknown, BootMediaStatus::Unknown { .. }));
+        assert!(unknown.mutation_refusal_reason().is_some());
+    }
+
+    #[test]
+    fn parses_config_env_with_comments_quotes_and_protected_lists() {
         let raw = r#"
 # soft-bmc USB bootstrap config
 SOFTBMC_IPXE_URL="http://192.0.2.10:8080/auto.ipxe"
@@ -638,6 +979,8 @@ SOFTBMC_WAIT=1
 SOFTBMC_STATIC_IP='192.0.2.50/24'
 SOFTBMC_GATEWAY=192.0.2.1
 SOFTBMC_DNS=192.0.2.1
+SOFTBMC_PROTECTED_VGS="vg_host, vg_backup"
+SOFTBMC_PROTECTED_PART_LABELS="STATE,EPHEMERAL"
 IGNORED_KEY=foo
 "#;
         let cfg = parse_config_env(raw);
@@ -649,6 +992,8 @@ IGNORED_KEY=foo
         assert_eq!(cfg.static_ip.as_deref(), Some("192.0.2.50/24"));
         assert_eq!(cfg.gateway.as_deref(), Some("192.0.2.1"));
         assert_eq!(cfg.dns.as_deref(), Some("192.0.2.1"));
+        assert_eq!(cfg.protected_vgs, vec!["vg_host", "vg_backup"]);
+        assert_eq!(cfg.protected_part_labels, vec!["STATE", "EPHEMERAL"]);
     }
 
     #[test]
@@ -679,6 +1024,15 @@ IGNORED_KEY=foo
             !dbg.contains("super-secret-psk"),
             "Debug output must never leak Wi-Fi PSK: {dbg}"
         );
+
+        let tls = EspTlsMaterials {
+            ca_pem: Some("CA".to_string()),
+            node_cert_pem: Some("CERT".to_string()),
+            node_key_pem: Some("PRIVATE-KEY-SECRET".to_string()),
+        };
+        let tls_dbg = format!("{tls:?}");
+        assert!(!tls_dbg.contains("PRIVATE-KEY-SECRET"));
+        assert!(tls_dbg.contains("<redacted>"));
 
         let conf = render_wpa_supplicant_conf(&cfg);
         assert!(conf.contains("country=US"));
