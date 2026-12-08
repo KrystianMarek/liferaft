@@ -320,8 +320,17 @@ for endpoint in "/v1/storage/plan" "/v1/storage/apply" "/v1/storage/apply?confir
 done
 echo "  [OK] Booted USB protection verified: /v1/storage/plan, preview apply, and confirmed apply rejected with HTTP 422"
 
-# 6) Trigger kexec using the iPXE URL loaded from /soft-bmc/config.env
+# 6) Verify malformed/empty POST /v1/boot/kexec returns 400 (no silent default fallback),
+#    then explicitly trigger kexec using the iPXE URL loaded from /soft-bmc/config.env
+BAD_KEXEC_CODE="$(curl -sS -o "${LOG_DIR}/kexec-bad.json" -w "%{http_code}" -X POST \
+  -H "Content-Type: application/json" -d '{bad-json' \
+  "http://127.0.0.1:${API_PORT}/v1/boot/kexec")"
+if [ "${BAD_KEXEC_CODE}" != "400" ]; then
+  echo "ERROR: expected HTTP 400 on malformed POST /v1/boot/kexec, got ${BAD_KEXEC_CODE}: $(cat "${LOG_DIR}/kexec-bad.json")" >&2
+  exit 1
+fi
 KEXEC_CODE="$(curl -sS -o "${LOG_DIR}/kexec-resp.json" -w "%{http_code}" -X POST \
+  -H "Content-Type: application/json" -d '{"useDefaultIpxeUrl": true}' \
   "http://127.0.0.1:${API_PORT}/v1/boot/kexec")"
 if [ "${KEXEC_CODE}" != "202" ]; then
   echo "ERROR: POST /v1/boot/kexec returned HTTP ${KEXEC_CODE}: $(cat "${LOG_DIR}/kexec-resp.json")" >&2

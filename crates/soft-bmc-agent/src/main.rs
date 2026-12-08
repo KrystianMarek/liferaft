@@ -1,14 +1,17 @@
+mod boot;
 mod tls;
 
+use boot::{
+    execute_ipxe_kexec, execute_local_kexec, resolve_kexec_request, resolve_local_spec,
+    stage_boot_target_live, BootInFlightGuard, BootRuntimeConfig, BootStatus, IpxeRunOutcome,
+    ResolvedKexecPlan, StageBootTargetRequest,
+};
 use rustls::{ServerConfig, ServerConnection, StreamOwned};
-use serde::{Deserialize, Serialize};
-use soft_bmc_core::cpio::{build_newc_archive, CpioFile};
+use serde::Serialize;
 use soft_bmc_core::esp::{
     detect_boot_media_status_with_retry, esp_for_readonly_config, read_esp_bootstrap_config,
-    read_local_esp_uki, render_wpa_supplicant_conf, BootMediaStatus, EspBootstrapConfig,
+    render_wpa_supplicant_conf, BootMediaStatus, EspBootstrapConfig,
 };
-use soft_bmc_core::ipxe::{evaluate, BootSpec, EvalContext, IpxeAction};
-use soft_bmc_core::kexec::kexec_file_load_and_boot;
 use soft_bmc_core::storage::{
     apply_plan_detailed, inspect_storage, plan_storage_with_policy, ApplyOutcome, ApplyReport,
     StoragePlan, StoragePolicy, StorageState, StorageTemplate,
@@ -18,6 +21,7 @@ use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
 use std::process::Command;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -70,6 +74,7 @@ struct AgentStatus {
     network: NetworkStatus,
     ipxe_url: Option<String>,
     state: String,
+    boot: BootStatus,
     #[serde(skip_serializing_if = "Option::is_none")]
     crash_report: Option<CrashReport>,
 }
@@ -237,14 +242,20 @@ fn main() {
         network: net_status.clone(),
         ipxe_url: ipxe_url.clone(),
         state: initial_state,
+        boot: BootStatus::default(),
         crash_report,
     }));
 
+    let boot_cfg =
+        BootRuntimeConfig::from_env(&profile, &esp_cfg, &params, Path::new("/etc/soft-bmc/pki"));
+    let boot_in_flight = Arc::new(AtomicBool::new(false));
     let storage_policy = build_storage_policy(&boot_media, &esp_cfg, &params);
     start_status_server(
         Arc::clone(&status),
         boot_media.clone(),
-        storage_policy,
+        storage_policy.clone(),
+        boot_cfg.clone(),
+        Arc::clone(&boot_in_flight),
         api_auth,
     );
 
@@ -263,19 +274,44 @@ fn main() {
     if crash_mode {
         println!("[SOFT-BMC] CRASH_RECOVERY_READY addr=0.0.0.0:8443");
     } else if !wait_only {
+        let mac = detect_primary_mac().unwrap_or_else(|| "52:54:00:12:34:56".to_string());
         if let Some(url) = ipxe_url {
-            {
-                let mut s = status.lock().unwrap();
-                s.state = format!("fetching-ipxe:{url}");
+            if let Some(_guard) = BootInFlightGuard::try_acquire(&boot_in_flight) {
+                let fallback_local = if boot_cfg.local_boot_fallback {
+                    resolve_local_spec(None, &boot_cfg).ok()
+                } else {
+                    None
+                };
+                run_boot_plan(
+                    ResolvedKexecPlan::Ipxe {
+                        url,
+                        fallback_local,
+                    },
+                    &mac,
+                    &status,
+                    &boot_media,
+                    &storage_policy,
+                    &boot_cfg,
+                );
             }
-            match run_ipxe_and_kexec(&url) {
-                Ok(()) => {
-                    let mut s = status.lock().unwrap();
-                    s.state = "ready".to_string();
+        } else if boot_cfg.local_boot_fallback {
+            match resolve_local_spec(None, &boot_cfg) {
+                Ok(local_spec) => {
+                    if let Some(_guard) = BootInFlightGuard::try_acquire(&boot_in_flight) {
+                        run_boot_plan(
+                            ResolvedKexecPlan::Local(local_spec),
+                            &mac,
+                            &status,
+                            &boot_media,
+                            &storage_policy,
+                            &boot_cfg,
+                        );
+                    }
                 }
                 Err(err) => {
-                    eprintln!("[SOFT-BMC] ERROR ipxe/kexec failed: {err}");
+                    eprintln!("[SOFT-BMC] ERROR local boot fallback unavailable: {err}");
                     let mut s = status.lock().unwrap();
+                    s.boot.mark_failed(&err);
                     s.state = format!("error:{err}");
                 }
             }
@@ -414,151 +450,129 @@ fn collect_crash_report() -> CrashReport {
     }
 }
 
-fn run_ipxe_and_kexec(initial_url: &str) -> Result<(), String> {
-    let mac = detect_primary_mac().unwrap_or_else(|| "52:54:00:12:34:56".to_string());
-    let ctx = EvalContext::default()
-        .with_var("mac", mac.clone())
-        .with_var("arch", std::env::consts::ARCH);
-
-    let mut current_url = initial_url.to_string();
-    let mut hops = 0usize;
-
-    let boot_spec: BootSpec = loop {
-        hops += 1;
-        if hops > 8 {
-            return Err("exceeded maximum iPXE chain hops (8)".to_string());
-        }
-
-        println!("[SOFT-BMC] IPXE_FETCH url={current_url} mac={mac}");
-        let script = http_get_text(&current_url)?;
-        match evaluate(&script, &ctx).map_err(|e| format!("iPXE eval error: {e}"))? {
-            IpxeAction::Chain { url, .. } => {
-                println!("[SOFT-BMC] IPXE_CHAIN next={url}");
-                current_url = url;
+fn run_boot_plan(
+    plan: ResolvedKexecPlan,
+    mac: &str,
+    status: &Arc<Mutex<AgentStatus>>,
+    boot_media: &BootMediaStatus,
+    storage_policy: &StoragePolicy,
+    boot_cfg: &BootRuntimeConfig,
+) {
+    match plan {
+        ResolvedKexecPlan::Ipxe {
+            url,
+            fallback_local,
+        } => {
+            {
+                let mut s = status.lock().unwrap();
+                s.state = format!("fetching-ipxe:{url}");
+                s.boot.mark_fetching(&url);
             }
-            IpxeAction::Boot(spec) => {
-                for line in &spec.echo_log {
-                    println!("[SOFT-BMC] IPXE_ECHO {line}");
-                }
-                break spec;
-            }
-            IpxeAction::Exit => {
-                println!(
-                    "[SOFT-BMC] IPXE_HOLD (script requested exit; staying in BMC control mode)"
-                );
-                return Ok(());
-            }
-        }
-    };
-
-    println!("[SOFT-BMC] IPXE_RESOLVED {boot_spec}");
-
-    println!("[SOFT-BMC] DOWNLOAD_KERNEL url={}", boot_spec.kernel_url);
-    let kernel_bytes = http_get_bytes(&boot_spec.kernel_url)?;
-    println!("[SOFT-BMC] DOWNLOADED_KERNEL bytes={}", kernel_bytes.len());
-
-    let mut initrds = Vec::with_capacity(boot_spec.initrd_urls.len());
-    for url in &boot_spec.initrd_urls {
-        println!("[SOFT-BMC] DOWNLOAD_INITRD url={url}");
-        let blob = http_get_bytes(url)?;
-        println!("[SOFT-BMC] DOWNLOADED_INITRD bytes={}", blob.len());
-        initrds.push(blob);
-    }
-
-    let mut final_cmdline = boot_spec.cmdline.clone();
-    let has_crashkernel = final_cmdline
-        .split_whitespace()
-        .any(|t| t.starts_with("crashkernel="));
-    let has_rdinit = final_cmdline
-        .split_whitespace()
-        .any(|t| t.starts_with("rdinit="));
-    let is_generic_test = final_cmdline
-        .split_whitespace()
-        .any(|t| t == "softbmc.target=generic-linux");
-
-    if has_crashkernel && !has_rdinit && !is_generic_test {
-        if let Ok(loader_bin) = std::fs::read("/sbin/soft-bmc-crashloader") {
-            let mut files = vec![CpioFile {
-                path: "soft-bmc-preinit",
-                mode: 0o755,
-                data: &loader_bin,
-            }];
-            let uki_bytes = match read_local_esp_uki(Path::new("/run/soft-bmc-esp")) {
-                Ok((p, bytes)) => {
-                    println!(
-                        "[SOFT-BMC] EMBED_CRASH_UKI path={} bytes={}",
-                        p.display(),
-                        bytes.len()
-                    );
-                    Some(bytes)
-                }
-                Err(e) => {
-                    eprintln!(
-                        "[SOFT-BMC] WARN could not read local ESP UKI for preinit overlay: {e}"
-                    );
-                    None
+            let mut on_progress = |phase: &str, bytes: u64| {
+                let mut s = status.lock().unwrap();
+                match phase {
+                    "fetching" => {
+                        if bytes > 0 {
+                            s.boot.add_bytes(bytes);
+                        } else {
+                            s.boot.mark_fetching(&url);
+                        }
+                    }
+                    "loading" => {
+                        s.state = format!("kexec-loading:{url}");
+                        s.boot.mark_loading(None);
+                    }
+                    "booting" => {
+                        s.state = format!("kexec-booting:{url}");
+                        s.boot.mark_booting();
+                    }
+                    _ => {}
                 }
             };
-            if let Some(ref uki) = uki_bytes {
-                files.push(CpioFile {
-                    path: "soft-bmc-crash.efi",
-                    mode: 0o644,
-                    data: uki,
-                });
-            }
-            let overlay = build_newc_archive(&files);
-            println!(
-                "[SOFT-BMC] INJECT_PREINIT rdinit=/soft-bmc-preinit overlay_bytes={}",
-                overlay.len()
-            );
-            initrds.push(overlay);
-            final_cmdline.push_str(" rdinit=/soft-bmc-preinit");
-        }
-    }
-
-    println!(
-        "[SOFT-BMC] KEXEC_LOAD kernel_bytes={} initrd_count={} cmdline={}",
-        kernel_bytes.len(),
-        initrds.len(),
-        final_cmdline
-    );
-
-    kexec_file_load_and_boot(kernel_bytes, &initrds, &final_cmdline)
-        .map_err(|e| format!("kexec failed: {e}"))
-}
-
-fn http_get_text(url: &str) -> Result<String, String> {
-    let bytes = http_get_bytes(url)?;
-    String::from_utf8(bytes).map_err(|e| format!("invalid UTF-8 from {url}: {e}"))
-}
-
-fn http_get_bytes(url: &str) -> Result<Vec<u8>, String> {
-    let mut last_err = String::new();
-    for attempt in 1..=5 {
-        match ureq::get(url).timeout(Duration::from_secs(60)).call() {
-            Ok(resp) => {
-                let mut reader = resp.into_reader();
-                let mut buf = Vec::new();
-                reader
-                    .read_to_end(&mut buf)
-                    .map_err(|e| format!("read error from {url}: {e}"))?;
-                return Ok(buf);
-            }
-            Err(e) => {
-                last_err = format!("GET {url} attempt {attempt}/5 failed: {e}");
-                eprintln!("[SOFT-BMC] {last_err}");
-                thread::sleep(Duration::from_secs(1));
+            match execute_ipxe_kexec(&url, mac, boot_cfg, &mut on_progress) {
+                Ok(IpxeRunOutcome::Booted) => {}
+                Ok(IpxeRunOutcome::Held) => {
+                    if let Some(local_spec) = fallback_local {
+                        println!(
+                            "[SOFT-BMC] IPXE_FALLBACK_LOCAL reason=ipxe-exit source={}",
+                            local_spec.source.describe()
+                        );
+                        run_boot_plan(
+                            ResolvedKexecPlan::Local(local_spec),
+                            mac,
+                            status,
+                            boot_media,
+                            storage_policy,
+                            boot_cfg,
+                        );
+                    } else {
+                        let mut s = status.lock().unwrap();
+                        s.state = "ready".to_string();
+                        s.boot.mark_held();
+                    }
+                }
+                Err(err) => {
+                    eprintln!("[SOFT-BMC] ERROR ipxe/kexec failed: {err}");
+                    if let Some(local_spec) = fallback_local {
+                        println!(
+                            "[SOFT-BMC] IPXE_FALLBACK_LOCAL reason=ipxe-error source={}",
+                            local_spec.source.describe()
+                        );
+                        run_boot_plan(
+                            ResolvedKexecPlan::Local(local_spec),
+                            mac,
+                            status,
+                            boot_media,
+                            storage_policy,
+                            boot_cfg,
+                        );
+                    } else {
+                        let mut s = status.lock().unwrap();
+                        s.state = format!("error:{err}");
+                        s.boot.mark_failed(err);
+                    }
+                }
             }
         }
+        ResolvedKexecPlan::Local(local_spec) => {
+            let desc = local_spec.source.describe();
+            {
+                let mut s = status.lock().unwrap();
+                s.state = format!("verifying-local-boot:{desc}");
+                s.boot.mark_verifying(&desc);
+            }
+            let mut on_phase = |phase: &str, sha: Option<String>| {
+                let mut s = status.lock().unwrap();
+                match phase {
+                    "verifying" => {
+                        s.state = format!("verifying-local-boot:{desc}");
+                        s.boot.mark_verifying(&desc);
+                    }
+                    "loading" => {
+                        s.state = format!("kexec-loading-local:{desc}");
+                        s.boot.mark_loading(sha);
+                    }
+                    "booting" => {
+                        s.state = format!("kexec-booting-local:{desc}");
+                        s.boot.mark_booting();
+                    }
+                    _ => {}
+                }
+            };
+            if let Err(err) = execute_local_kexec(
+                &local_spec,
+                boot_media,
+                storage_policy,
+                boot_cfg,
+                &mut on_phase,
+            ) {
+                eprintln!("[SOFT-BMC] ERROR local/kexec failed: {err}");
+                let mut s = status.lock().unwrap();
+                s.state = format!("error:{err}");
+                s.boot.mark_failed(err);
+            }
+        }
     }
-    Err(last_err)
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct KexecRequest {
-    #[serde(default)]
-    ipxe_url: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -886,6 +900,8 @@ fn start_status_server(
     status: Arc<Mutex<AgentStatus>>,
     boot_media: BootMediaStatus,
     storage_policy: StoragePolicy,
+    boot_cfg: BootRuntimeConfig,
+    boot_in_flight: Arc<AtomicBool>,
     api_auth: ApiAuthMode,
 ) {
     if let ApiAuthMode::DisabledMissingPki { ref reason } = api_auth {
@@ -919,17 +935,22 @@ fn start_status_server(
             boot_media,
             storage_policy,
             storage_lock,
+            boot_cfg,
+            boot_in_flight,
             api_auth,
         );
     });
 }
 
+#[allow(clippy::too_many_arguments)]
 fn serve_api_listener(
     listener: TcpListener,
     status: Arc<Mutex<AgentStatus>>,
     boot_media: BootMediaStatus,
     storage_policy: StoragePolicy,
     storage_lock: Arc<Mutex<()>>,
+    boot_cfg: BootRuntimeConfig,
+    boot_in_flight: Arc<AtomicBool>,
     api_auth: ApiAuthMode,
 ) {
     for stream in listener.incoming().flatten() {
@@ -941,6 +962,8 @@ fn serve_api_listener(
             &boot_media,
             &storage_policy,
             &storage_lock,
+            &boot_cfg,
+            &boot_in_flight,
             &api_auth,
         );
     }
@@ -956,12 +979,15 @@ fn write_http_json_response<W: Write>(stream: &mut W, status_line: &str, body: &
     let _ = stream.flush();
 }
 
+#[allow(clippy::too_many_arguments)]
 fn handle_api_connection(
     mut stream: TcpStream,
     status: &Arc<Mutex<AgentStatus>>,
     boot_media: &BootMediaStatus,
     storage_policy: &StoragePolicy,
     storage_lock: &Arc<Mutex<()>>,
+    boot_cfg: &BootRuntimeConfig,
+    boot_in_flight: &Arc<AtomicBool>,
     api_auth: &ApiAuthMode,
 ) {
     match api_auth {
@@ -986,6 +1012,8 @@ fn handle_api_connection(
                 boot_media,
                 storage_policy,
                 storage_lock,
+                boot_cfg,
+                boot_in_flight,
                 &auth,
             );
             write_http_json_response(&mut tls_stream, status_line, &body);
@@ -1007,6 +1035,8 @@ fn handle_api_connection(
                 boot_media,
                 storage_policy,
                 storage_lock,
+                boot_cfg,
+                boot_in_flight,
                 &auth,
             );
             write_http_json_response(&mut stream, status_line, &body);
@@ -1054,10 +1084,11 @@ fn required_role_for_route(req: &HttpRequest) -> Result<ApiRole, (&'static str, 
     match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/")
         | ("GET", "/v1/status")
+        | ("GET", "/v1/boot/status")
         | ("GET", "/v1/diagnostics/crash")
         | ("GET", "/v1/storage/inspect")
         | ("POST", "/v1/storage/plan") => Ok(ApiRole::ReadOnly),
-        ("POST", "/v1/storage/apply") => {
+        ("POST", "/v1/storage/apply") | ("POST", "/v1/boot/target/stage") => {
             if request_wants_storage_commit(&req.query) {
                 Ok(ApiRole::Admin)
             } else {
@@ -1069,10 +1100,12 @@ fn required_role_for_route(req: &HttpRequest) -> Result<ApiRole, (&'static str, 
             _,
             "/"
             | "/v1/status"
+            | "/v1/boot/status"
             | "/v1/diagnostics/crash"
             | "/v1/storage/inspect"
             | "/v1/storage/plan"
             | "/v1/storage/apply"
+            | "/v1/boot/target/stage"
             | "/v1/boot/kexec",
         ) => Err((
             "HTTP/1.1 405 Method Not Allowed",
@@ -1132,12 +1165,15 @@ fn authorize_request(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn handle_http_request(
     req: &HttpRequest,
     status: &Arc<Mutex<AgentStatus>>,
     boot_media: &BootMediaStatus,
     storage_policy: &StoragePolicy,
     storage_lock: &Arc<Mutex<()>>,
+    boot_cfg: &BootRuntimeConfig,
+    boot_in_flight: &Arc<AtomicBool>,
     auth: &RequestAuth,
 ) -> (&'static str, String) {
     if let Err(resp) = authorize_request(req, auth) {
@@ -1218,39 +1254,97 @@ fn handle_http_request(
             inspect_storage,
             apply_plan_detailed,
         ),
-        ("POST", "/v1/boot/kexec") => {
-            let parsed_url = if req.body.trim().is_empty() {
-                None
-            } else {
-                serde_json::from_str::<KexecRequest>(&req.body)
-                    .ok()
-                    .and_then(|r| r.ipxe_url)
+        ("GET", "/v1/boot/status") => {
+            let s = status.lock().unwrap();
+            (
+                "HTTP/1.1 200 OK",
+                serde_json::to_string_pretty(&s.boot).unwrap_or_else(|_| "{}".to_string()),
+            )
+        }
+        ("POST", "/v1/boot/target/stage") => {
+            let intent = match parse_storage_apply_intent(&req.query, &req.headers) {
+                Ok(i) => i,
+                Err(e) => return ("HTTP/1.1 400 Bad Request", json_error(e)),
             };
-            let target_url = parsed_url.or_else(|| status.lock().unwrap().ipxe_url.clone());
-            let Some(url) = target_url else {
+            let stage_req: StageBootTargetRequest = match serde_json::from_str(&req.body) {
+                Ok(r) => r,
+                Err(e) => {
+                    return (
+                        "HTTP/1.1 400 Bad Request",
+                        json_error(format!("invalid POST /v1/boot/target/stage JSON: {e}")),
+                    );
+                }
+            };
+            let mac = detect_primary_mac().unwrap_or_else(|| "52:54:00:12:34:56".to_string());
+            match stage_boot_target_live(
+                &stage_req,
+                &mac,
+                boot_media,
+                storage_policy,
+                storage_lock,
+                intent.state_digest.as_deref(),
+                intent.commit,
+                boot_cfg,
+            ) {
+                Ok((val, code)) => (
+                    code,
+                    serde_json::to_string_pretty(&val).unwrap_or_else(|_| "{}".to_string()),
+                ),
+                Err((code, msg)) => (code, json_error(msg)),
+            }
+        }
+        ("POST", "/v1/boot/kexec") => {
+            let default_ipxe = status.lock().unwrap().ipxe_url.clone();
+            let plan = match resolve_kexec_request(&req.body, default_ipxe.as_deref(), boot_cfg) {
+                Ok(p) => p,
+                Err(e) => return ("HTTP/1.1 400 Bad Request", json_error(e)),
+            };
+            let Some(guard) = BootInFlightGuard::try_acquire(boot_in_flight) else {
                 return (
-                    "HTTP/1.1 400 Bad Request",
-                    json_error("no ipxeUrl provided and no default softbmc.ipxe_url configured"),
+                    "HTTP/1.1 409 Conflict",
+                    json_error("a boot/kexec transition is already in progress"),
                 );
             };
+            let (mode_str, target_str, resp_payload) = match &plan {
+                ResolvedKexecPlan::Ipxe {
+                    url,
+                    fallback_local,
+                } => (
+                    "ipxe",
+                    url.clone(),
+                    serde_json::json!({
+                        "status": "kexec-scheduled",
+                        "mode": "ipxe",
+                        "ipxeUrl": url,
+                        "fallbackToLocal": fallback_local.is_some(),
+                    }),
+                ),
+                ResolvedKexecPlan::Local(local) => (
+                    "local",
+                    local.source.describe(),
+                    serde_json::json!({
+                        "status": "kexec-scheduled",
+                        "mode": "local",
+                        "source": local.source,
+                    }),
+                ),
+            };
+            {
+                let mut s = status.lock().unwrap();
+                s.state = format!("kexec-scheduled:{target_str}");
+                s.boot.mark_scheduled(mode_str, &target_str);
+            }
             let status_clone = Arc::clone(status);
-            let url_clone = url.clone();
+            let bm_clone = boot_media.clone();
+            let pol_clone = storage_policy.clone();
+            let cfg_clone = boot_cfg.clone();
+            let mac = detect_primary_mac().unwrap_or_else(|| "52:54:00:12:34:56".to_string());
             thread::spawn(move || {
+                let _guard = guard;
                 thread::sleep(Duration::from_millis(250));
-                {
-                    let mut s = status_clone.lock().unwrap();
-                    s.state = format!("fetching-ipxe:{url_clone}");
-                }
-                if let Err(err) = run_ipxe_and_kexec(&url_clone) {
-                    eprintln!("[SOFT-BMC] ERROR triggered ipxe/kexec failed: {err}");
-                    let mut s = status_clone.lock().unwrap();
-                    s.state = format!("error:{err}");
-                }
+                run_boot_plan(plan, &mac, &status_clone, &bm_clone, &pol_clone, &cfg_clone);
             });
-            (
-                "HTTP/1.1 202 Accepted",
-                serde_json::json!({ "status": "kexec-scheduled", "ipxeUrl": url }).to_string(),
-            )
+            ("HTTP/1.1 202 Accepted", resp_payload.to_string())
         }
         _ => (
             "HTTP/1.1 404 Not Found",
@@ -2406,6 +2500,7 @@ spec:
             network: NetworkStatus::default(),
             ipxe_url: None,
             state: "ready".to_string(),
+            boot: BootStatus::default(),
             crash_report: None,
         }));
         let boot_media = BootMediaStatus::Unknown {
@@ -2413,6 +2508,8 @@ spec:
         };
         let policy = StoragePolicy::default();
         let lock = Arc::new(Mutex::new(()));
+        let boot_cfg = BootRuntimeConfig::from_env("dev", &empty_cfg, &params, &nonexistent_dir);
+        let boot_in_flight = Arc::new(AtomicBool::new(false));
         let dev_ro_auth = RequestAuth::DevHttp {
             allow_insecure_writes: false,
         };
@@ -2427,6 +2524,8 @@ spec:
                 &boot_media,
                 &policy,
                 &lock,
+                &boot_cfg,
+                &boot_in_flight,
                 &dev_ro_auth,
             )
             .0,
@@ -2443,6 +2542,8 @@ spec:
                 &boot_media,
                 &policy,
                 &lock,
+                &boot_cfg,
+                &boot_in_flight,
                 &dev_ro_auth,
             )
             .0,
@@ -2459,6 +2560,8 @@ spec:
                 &boot_media,
                 &policy,
                 &lock,
+                &boot_cfg,
+                &boot_in_flight,
                 &dev_ro_auth,
             )
             .0,
@@ -2475,6 +2578,8 @@ spec:
                 &boot_media,
                 &policy,
                 &lock,
+                &boot_cfg,
+                &boot_in_flight,
                 &dev_ro_auth,
             )
             .0,
@@ -2500,8 +2605,12 @@ spec:
         let srv_bm = boot_media.clone();
         let srv_pol = policy.clone();
         let srv_lock = Arc::clone(&lock);
+        let srv_bcfg = boot_cfg.clone();
+        let srv_bif = Arc::clone(&boot_in_flight);
         thread::spawn(move || {
-            serve_api_listener(listener, srv_status, srv_bm, srv_pol, srv_lock, mtls_auth);
+            serve_api_listener(
+                listener, srv_status, srv_bm, srv_pol, srv_lock, srv_bcfg, srv_bif, mtls_auth,
+            );
         });
 
         let provider = tls::ring_crypto_provider();

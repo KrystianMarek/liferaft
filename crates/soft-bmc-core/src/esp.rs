@@ -166,6 +166,13 @@ pub struct EspBootstrapConfig {
     pub protected_vgs: Vec<String>,
     pub protected_part_labels: Vec<String>,
     pub allow_insecure_dev_api: Option<bool>,
+    pub download_timeout_secs: Option<u64>,
+    pub local_boot_fallback: Option<bool>,
+    pub local_boot_part_label: Option<String>,
+    pub local_boot_lv: Option<String>,
+    pub local_boot_manifest_sha256: Option<String>,
+    pub local_boot_allow_unsigned: Option<bool>,
+    pub boot_signing_pub: Option<String>,
     pub tls: EspTlsMaterials,
 }
 
@@ -578,6 +585,23 @@ pub fn parse_config_env(raw: &str) -> EspBootstrapConfig {
             "SOFTBMC_ALLOW_INSECURE_DEV_API" => {
                 cfg.allow_insecure_dev_api = Some(val == "1" || val.eq_ignore_ascii_case("true"));
             }
+            "SOFTBMC_DOWNLOAD_TIMEOUT_SECS" => {
+                if let Ok(secs) = val.parse::<u64>() {
+                    if secs >= 10 {
+                        cfg.download_timeout_secs = Some(secs);
+                    }
+                }
+            }
+            "SOFTBMC_LOCAL_BOOT_FALLBACK" => {
+                cfg.local_boot_fallback = Some(val == "1" || val.eq_ignore_ascii_case("true"));
+            }
+            "SOFTBMC_LOCAL_BOOT_PART_LABEL" => cfg.local_boot_part_label = Some(val),
+            "SOFTBMC_LOCAL_BOOT_LV" => cfg.local_boot_lv = Some(val),
+            "SOFTBMC_LOCAL_BOOT_MANIFEST_SHA256" => cfg.local_boot_manifest_sha256 = Some(val),
+            "SOFTBMC_LOCAL_BOOT_ALLOW_UNSIGNED" => {
+                cfg.local_boot_allow_unsigned =
+                    Some(val == "1" || val.eq_ignore_ascii_case("true"));
+            }
             _ => {}
         }
     }
@@ -743,6 +767,15 @@ pub fn read_esp_bootstrap_config(
     }
 
     cfg.tls = read_esp_tls_from_dir(&softbmc_dir);
+    cfg.boot_signing_pub =
+        std::fs::read_to_string(softbmc_dir.join("pki").join("boot-signing.pub"))
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                std::fs::read_to_string(softbmc_dir.join("boot-signing.pub"))
+                    .ok()
+                    .filter(|s| !s.trim().is_empty())
+            });
 
     let _ = unmount_path(mount_point);
     Ok(cfg)

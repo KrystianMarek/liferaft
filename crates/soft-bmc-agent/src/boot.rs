@@ -1,0 +1,1300 @@
+use base64::Engine;
+use ring::signature::{UnparsedPublicKey, ED25519};
+use serde::{Deserialize, Serialize};
+use soft_bmc_core::boot_target::{
+    load_verified_local_boot_from_dir, mount_boot_source, resolve_local_boot_source, sha256_hex,
+    unmount_boot_source, validate_sha256_hex, write_staged_local_boot_to_dir, BootArtifactRef,
+    BootTargetError, BootTargetManifest, BootTargetSource, LocalBootTrustAnchor,
+    ResolvedLocalBootSource, BOOT_TARGET_API_VERSION, BOOT_TARGET_KIND,
+    DEFAULT_LOCAL_BOOT_PART_LABEL, DEFAULT_MAX_BOOT_ARTIFACT_BYTES,
+};
+use soft_bmc_core::cpio::{build_newc_archive, CpioFile};
+use soft_bmc_core::esp::{BootMediaStatus, EspBootstrapConfig};
+use soft_bmc_core::ipxe::{evaluate, BootSpec, EvalContext, IpxeAction};
+use soft_bmc_core::kexec::kexec_file_load_and_boot;
+use soft_bmc_core::storage::{
+    activate_scoped_vg, deactivate_scoped_vg, inspect_storage, StoragePolicy,
+};
+use std::collections::HashMap;
+use std::io::Read;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+pub const DEFAULT_DOWNLOAD_TIMEOUT_SECS: u64 = 600;
+pub const HTTP_CONNECT_TIMEOUT_SECS: u64 = 15;
+pub const HTTP_READ_STALL_TIMEOUT_SECS: u64 = 60;
+
+fn now_unix() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BootStatus {
+    pub phase: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub manifest_sha256: Option<String>,
+    pub bytes_downloaded: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub started_at_unix: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub updated_at_unix: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+impl Default for BootStatus {
+    fn default() -> Self {
+        Self {
+            phase: "idle".to_string(),
+            mode: None,
+            target: None,
+            manifest_sha256: None,
+            bytes_downloaded: 0,
+            started_at_unix: None,
+            updated_at_unix: None,
+            error: None,
+        }
+    }
+}
+
+impl BootStatus {
+    pub fn mark_scheduled(&mut self, mode: &str, target: &str) {
+        let ts = now_unix();
+        self.phase = "scheduled".to_string();
+        self.mode = Some(mode.to_string());
+        self.target = Some(target.to_string());
+        self.manifest_sha256 = None;
+        self.bytes_downloaded = 0;
+        self.started_at_unix = Some(ts);
+        self.updated_at_unix = Some(ts);
+        self.error = None;
+    }
+
+    pub fn mark_fetching(&mut self, target: &str) {
+        self.phase = "fetching".to_string();
+        self.target = Some(target.to_string());
+        self.updated_at_unix = Some(now_unix());
+    }
+
+    pub fn add_bytes(&mut self, delta: u64) {
+        self.bytes_downloaded = self.bytes_downloaded.saturating_add(delta);
+        self.updated_at_unix = Some(now_unix());
+    }
+
+    pub fn mark_verifying(&mut self, target: &str) {
+        self.phase = "verifying".to_string();
+        self.target = Some(target.to_string());
+        self.updated_at_unix = Some(now_unix());
+    }
+
+    pub fn mark_loading(&mut self, manifest_sha: Option<String>) {
+        self.phase = "loading".to_string();
+        if let Some(sha) = manifest_sha {
+            self.manifest_sha256 = Some(sha);
+        }
+        self.updated_at_unix = Some(now_unix());
+    }
+
+    pub fn mark_booting(&mut self) {
+        self.phase = "booting".to_string();
+        self.updated_at_unix = Some(now_unix());
+    }
+
+    pub fn mark_held(&mut self) {
+        self.phase = "held".to_string();
+        self.error = None;
+        self.updated_at_unix = Some(now_unix());
+    }
+
+    pub fn mark_failed(&mut self, err: impl Into<String>) {
+        self.phase = "failed".to_string();
+        self.error = Some(err.into());
+        self.updated_at_unix = Some(now_unix());
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct BootRuntimeConfig {
+    pub profile: String,
+    pub download_timeout: Duration,
+    pub max_artifact_bytes: usize,
+    pub local_boot_fallback: bool,
+    pub default_local_source: Option<BootTargetSource>,
+    pub default_local_manifest_sha256: Option<String>,
+    pub boot_signing_pubkey: Option<Vec<u8>>,
+    pub allow_unsigned_dev: bool,
+}
+
+impl BootRuntimeConfig {
+    pub fn from_env(
+        profile: &str,
+        esp_cfg: &EspBootstrapConfig,
+        params: &HashMap<String, String>,
+        initramfs_pki_dir: &Path,
+    ) -> Self {
+        let download_timeout_secs = esp_cfg
+            .download_timeout_secs
+            .or_else(|| {
+                params
+                    .get("softbmc.download_timeout_secs")
+                    .and_then(|v| v.parse::<u64>().ok())
+                    .filter(|&s| s >= 10)
+            })
+            .unwrap_or(DEFAULT_DOWNLOAD_TIMEOUT_SECS);
+
+        let local_boot_fallback = esp_cfg.local_boot_fallback.unwrap_or_else(|| {
+            params
+                .get("softbmc.local_boot_fallback")
+                .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+                .unwrap_or(false)
+        });
+
+        let local_lv = esp_cfg
+            .local_boot_lv
+            .clone()
+            .or_else(|| params.get("softbmc.local_boot_lv").cloned());
+        let local_part_label = esp_cfg
+            .local_boot_part_label
+            .clone()
+            .or_else(|| params.get("softbmc.local_boot_part_label").cloned());
+
+        let default_local_source = if let Some(lv) = local_lv {
+            Some(BootTargetSource {
+                lv: Some(lv),
+                ..Default::default()
+            })
+        } else if let Some(lbl) = local_part_label {
+            Some(BootTargetSource {
+                part_label: Some(lbl),
+                ..Default::default()
+            })
+        } else if local_boot_fallback {
+            Some(BootTargetSource {
+                part_label: Some(DEFAULT_LOCAL_BOOT_PART_LABEL.to_string()),
+                ..Default::default()
+            })
+        } else {
+            None
+        };
+
+        let default_local_manifest_sha256 = esp_cfg
+            .local_boot_manifest_sha256
+            .clone()
+            .or_else(|| params.get("softbmc.local_boot_manifest_sha256").cloned())
+            .and_then(|raw| validate_sha256_hex(&raw, "local_boot_manifest_sha256").ok());
+
+        let raw_pub = esp_cfg.boot_signing_pub.clone().or_else(|| {
+            std::fs::read_to_string(initramfs_pki_dir.join("boot-signing.pub"))
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+        });
+        let boot_signing_pubkey = raw_pub.and_then(|text| match parse_ed25519_public_key(&text) {
+            Ok(bytes) => Some(bytes),
+            Err(e) => {
+                eprintln!("[SOFT-BMC] WARN invalid boot-signing.pub ignored: {e}");
+                None
+            }
+        });
+
+        let allow_unsigned_dev = profile != "prod"
+            && esp_cfg.local_boot_allow_unsigned.unwrap_or_else(|| {
+                params
+                    .get("softbmc.local_boot_allow_unsigned")
+                    .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+                    .unwrap_or(false)
+            });
+
+        Self {
+            profile: profile.to_string(),
+            download_timeout: Duration::from_secs(download_timeout_secs),
+            max_artifact_bytes: DEFAULT_MAX_BOOT_ARTIFACT_BYTES,
+            local_boot_fallback,
+            default_local_source,
+            default_local_manifest_sha256,
+            boot_signing_pubkey,
+            allow_unsigned_dev,
+        }
+    }
+}
+
+/// Parse an Ed25519 32-byte public key from PEM SPKI (`-----BEGIN PUBLIC KEY-----`),
+/// 64-char hex, or standard base64.
+pub fn parse_ed25519_public_key(raw: &str) -> Result<Vec<u8>, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("empty public key".to_string());
+    }
+    if trimmed.contains("-----BEGIN PUBLIC KEY-----") {
+        let b64: String = trimmed
+            .lines()
+            .filter(|l| !l.trim().starts_with("-----"))
+            .map(str::trim)
+            .collect();
+        let der = base64::engine::general_purpose::STANDARD
+            .decode(b64)
+            .map_err(|e| format!("invalid PEM base64: {e}"))?;
+        // RFC 8410 Ed25519 SPKI DER prefix: 30 2a 30 05 06 03 2b 65 70 03 21 00 (12 bytes) + 32 bytes key
+        const ED25519_SPKI_PREFIX: [u8; 12] = [
+            0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
+        ];
+        if der.len() == 44 && der[..12] == ED25519_SPKI_PREFIX {
+            return Ok(der[12..].to_vec());
+        }
+        return Err(format!(
+            "unsupported SPKI public key length/header (expected 44-byte Ed25519 SPKI DER, got {} bytes)",
+            der.len()
+        ));
+    }
+    if trimmed.len() == 64 && trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+        let mut out = Vec::with_capacity(32);
+        for i in (0..64).step_by(2) {
+            let byte = u8::from_str_radix(&trimmed[i..i + 2], 16)
+                .map_err(|e| format!("invalid hex key: {e}"))?;
+            out.push(byte);
+        }
+        return Ok(out);
+    }
+    let decoded = base64::engine::general_purpose::STANDARD
+        .decode(trimmed)
+        .map_err(|e| format!("invalid base64 Ed25519 key: {e}"))?;
+    if decoded.len() == 32 {
+        Ok(decoded)
+    } else {
+        Err(format!(
+            "expected 32-byte Ed25519 public key, got {} bytes",
+            decoded.len()
+        ))
+    }
+}
+
+/// Decode a 64-byte Ed25519 signature from raw bytes, 128-char hex, or base64,
+/// and verify `msg` against `pubkey`.
+pub fn verify_ed25519_signature(pubkey: &[u8], msg: &[u8], sig_input: &[u8]) -> Result<(), String> {
+    let sig_bytes: Vec<u8> = if sig_input.len() == 64 {
+        sig_input.to_vec()
+    } else {
+        let s = std::str::from_utf8(sig_input)
+            .map_err(|_| "signature must be 64 raw bytes, 128-char hex, or base64".to_string())?
+            .trim();
+        if s.len() == 128 && s.bytes().all(|b| b.is_ascii_hexdigit()) {
+            let mut out = Vec::with_capacity(64);
+            for i in (0..128).step_by(2) {
+                let byte = u8::from_str_radix(&s[i..i + 2], 16)
+                    .map_err(|e| format!("invalid hex signature: {e}"))?;
+                out.push(byte);
+            }
+            out
+        } else {
+            let decoded = base64::engine::general_purpose::STANDARD
+                .decode(s)
+                .map_err(|e| format!("invalid base64 signature: {e}"))?;
+            if decoded.len() != 64 {
+                return Err(format!(
+                    "expected 64-byte Ed25519 signature, got {} bytes",
+                    decoded.len()
+                ));
+            }
+            decoded
+        }
+    };
+
+    let key = UnparsedPublicKey::new(&ED25519, pubkey);
+    key.verify(msg, &sig_bytes)
+        .map_err(|_| "Ed25519 signature verification failed".to_string())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BootRequestMode {
+    Ipxe,
+    Local,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LocalBootRequest {
+    #[serde(default)]
+    pub source: Option<BootTargetSource>,
+    #[serde(default)]
+    pub expected_manifest_sha256: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct KexecRequest {
+    #[serde(default)]
+    pub mode: Option<BootRequestMode>,
+    #[serde(default)]
+    pub ipxe_url: Option<String>,
+    #[serde(default)]
+    pub use_default_ipxe_url: Option<bool>,
+    #[serde(default)]
+    pub local: Option<LocalBootRequest>,
+    #[serde(default)]
+    pub fallback_to_local: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedLocalKexec {
+    pub source: BootTargetSource,
+    pub expected_manifest_sha256: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ResolvedKexecPlan {
+    Ipxe {
+        url: String,
+        fallback_local: Option<ResolvedLocalKexec>,
+    },
+    Local(ResolvedLocalKexec),
+}
+
+fn validate_http_url(url: &str, field: &str) -> Result<String, String> {
+    let trimmed = url.trim();
+    if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
+        return Err(format!("{field} must start with http:// or https://"));
+    }
+    if trimmed.len() <= 8 || trimmed.chars().any(char::is_whitespace) {
+        return Err(format!("invalid URL for {field}"));
+    }
+    Ok(trimmed.to_string())
+}
+
+/// Strictly parse and validate a `POST /v1/boot/kexec` JSON body.
+///
+/// Never silently falls back to the configured default `ipxeUrl` on empty or
+/// malformed bodies; callers must either pass `"ipxeUrl": "..."`,
+/// `"useDefaultIpxeUrl": true`, or `"mode": "local"`.
+pub fn resolve_kexec_request(
+    body: &str,
+    default_ipxe_url: Option<&str>,
+    cfg: &BootRuntimeConfig,
+) -> Result<ResolvedKexecPlan, String> {
+    if body.trim().is_empty() {
+        return Err(
+            "POST /v1/boot/kexec requires a JSON body (e.g. {\"ipxeUrl\": \"...\"}, {\"useDefaultIpxeUrl\": true}, or {\"mode\": \"local\"})"
+                .to_string(),
+        );
+    }
+
+    let req: KexecRequest = serde_json::from_str(body)
+        .map_err(|e| format!("invalid POST /v1/boot/kexec JSON body: {e}"))?;
+
+    let mode = match req.mode {
+        Some(m) => m,
+        None => {
+            if req.local.is_some()
+                && req.ipxe_url.is_none()
+                && req.use_default_ipxe_url != Some(true)
+            {
+                BootRequestMode::Local
+            } else {
+                BootRequestMode::Ipxe
+            }
+        }
+    };
+
+    match mode {
+        BootRequestMode::Ipxe => {
+            if req.ipxe_url.is_some() && req.use_default_ipxe_url == Some(true) {
+                return Err("cannot combine 'ipxeUrl' with 'useDefaultIpxeUrl: true'".to_string());
+            }
+            let url = if let Some(ref explicit) = req.ipxe_url {
+                validate_http_url(explicit, "ipxeUrl")?
+            } else if req.use_default_ipxe_url == Some(true) {
+                let def = default_ipxe_url.ok_or_else(|| {
+                    "useDefaultIpxeUrl requested but no default softbmc.ipxe_url is configured"
+                        .to_string()
+                })?;
+                validate_http_url(def, "softbmc.ipxe_url")?
+            } else {
+                return Err(
+                    "ipxe boot requires explicit 'ipxeUrl' or 'useDefaultIpxeUrl: true'"
+                        .to_string(),
+                );
+            };
+
+            let fallback_local = if req.fallback_to_local == Some(true) {
+                Some(resolve_local_spec(req.local.as_ref(), cfg)?)
+            } else if req.local.is_some() {
+                return Err(
+                    "'local' configuration in ipxe mode requires 'fallbackToLocal: true'"
+                        .to_string(),
+                );
+            } else {
+                None
+            };
+
+            Ok(ResolvedKexecPlan::Ipxe {
+                url,
+                fallback_local,
+            })
+        }
+        BootRequestMode::Local => {
+            if req.ipxe_url.is_some() || req.use_default_ipxe_url == Some(true) {
+                return Err(
+                    "cannot specify 'ipxeUrl' or 'useDefaultIpxeUrl' when mode is 'local'"
+                        .to_string(),
+                );
+            }
+            let local = resolve_local_spec(req.local.as_ref(), cfg)?;
+            Ok(ResolvedKexecPlan::Local(local))
+        }
+    }
+}
+
+pub fn resolve_local_spec(
+    req_local: Option<&LocalBootRequest>,
+    cfg: &BootRuntimeConfig,
+) -> Result<ResolvedLocalKexec, String> {
+    let source = req_local
+        .and_then(|l| l.source.clone())
+        .or_else(|| cfg.default_local_source.clone())
+        .ok_or_else(|| {
+            "local boot requires 'local.source' or configured SOFTBMC_LOCAL_BOOT_PART_LABEL / SOFTBMC_LOCAL_BOOT_LV"
+                .to_string()
+        })?;
+    source.validate().map_err(|e| e.to_string())?;
+
+    let expected_manifest_sha256 = match req_local
+        .and_then(|l| l.expected_manifest_sha256.as_deref())
+    {
+        Some(raw) => Some(
+            validate_sha256_hex(raw, "local.expectedManifestSha256").map_err(|e| e.to_string())?,
+        ),
+        None => cfg.default_local_manifest_sha256.clone(),
+    };
+
+    if expected_manifest_sha256.is_none()
+        && cfg.boot_signing_pubkey.is_none()
+        && !cfg.allow_unsigned_dev
+    {
+        return Err(
+            "local boot requires a verification trust anchor: pass local.expectedManifestSha256, configure SOFTBMC_LOCAL_BOOT_MANIFEST_SHA256, or provision boot-signing.pub"
+                .to_string(),
+        );
+    }
+
+    Ok(ResolvedLocalKexec {
+        source,
+        expected_manifest_sha256,
+    })
+}
+
+/// RAII guard for tracking an active boot transition without holding a Mutex
+/// across slow network or kexec work.
+pub struct BootInFlightGuard {
+    flag: Arc<AtomicBool>,
+}
+
+impl BootInFlightGuard {
+    pub fn try_acquire(flag: &Arc<AtomicBool>) -> Option<Self> {
+        if flag
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        {
+            Some(Self {
+                flag: Arc::clone(flag),
+            })
+        } else {
+            None
+        }
+    }
+}
+
+impl Drop for BootInFlightGuard {
+    fn drop(&mut self) {
+        self.flag.store(false, Ordering::Release);
+    }
+}
+
+/// Streaming HTTP GET with separate connect timeout (15s), per-read idle stall
+/// timeout (60s), configurable overall transfer deadline (default 600s), and
+/// safety byte cap so large kernel/initrd images over Wi-Fi do not hit a fixed
+/// 60s total timeout.
+pub fn http_get_bytes_streaming<F>(
+    url: &str,
+    overall_timeout: Duration,
+    max_bytes: usize,
+    mut on_chunk: F,
+) -> Result<Vec<u8>, String>
+where
+    F: FnMut(u64),
+{
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(HTTP_CONNECT_TIMEOUT_SECS))
+        .timeout_read(Duration::from_secs(HTTP_READ_STALL_TIMEOUT_SECS))
+        .timeout_write(Duration::from_secs(30))
+        .build();
+
+    let mut last_err = String::new();
+    for attempt in 1..=5 {
+        let start = Instant::now();
+        match agent.get(url).call() {
+            Ok(resp) => {
+                if let Some(cl) = resp
+                    .header("Content-Length")
+                    .and_then(|v| v.parse::<usize>().ok())
+                {
+                    if cl > max_bytes {
+                        return Err(format!(
+                            "artifact {url} Content-Length ({cl} bytes) exceeds limit ({max_bytes} bytes)"
+                        ));
+                    }
+                }
+                let mut reader = resp.into_reader();
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 64 * 1024];
+                let mut read_err: Option<String> = None;
+                loop {
+                    if start.elapsed() > overall_timeout {
+                        read_err = Some(format!(
+                            "download of {url} exceeded overall timeout of {}s after {} bytes",
+                            overall_timeout.as_secs(),
+                            buf.len()
+                        ));
+                        break;
+                    }
+                    match reader.read(&mut chunk) {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            if buf.len().saturating_add(n) > max_bytes {
+                                return Err(format!(
+                                    "artifact {url} exceeded maximum allowed size ({max_bytes} bytes)"
+                                ));
+                            }
+                            buf.extend_from_slice(&chunk[..n]);
+                            on_chunk(n as u64);
+                        }
+                        Err(e) => {
+                            read_err = Some(format!(
+                                "stream read error from {url} after {} bytes: {e}",
+                                buf.len()
+                            ));
+                            break;
+                        }
+                    }
+                }
+                if let Some(err) = read_err {
+                    last_err = format!("GET {url} attempt {attempt}/5 failed: {err}");
+                    eprintln!("[SOFT-BMC] {last_err}");
+                    thread::sleep(Duration::from_secs(1));
+                    continue;
+                }
+                return Ok(buf);
+            }
+            Err(ureq::Error::Status(code, _)) if (400..500).contains(&code) => {
+                return Err(format!("GET {url} failed with HTTP {code}"));
+            }
+            Err(e) => {
+                last_err = format!("GET {url} attempt {attempt}/5 failed: {e}");
+                eprintln!("[SOFT-BMC] {last_err}");
+                thread::sleep(Duration::from_secs(1));
+            }
+        }
+    }
+    Err(last_err)
+}
+
+pub fn http_get_text_streaming(url: &str, overall_timeout: Duration) -> Result<String, String> {
+    let bytes = http_get_bytes_streaming(url, overall_timeout, 1024 * 1024, |_| {})?;
+    String::from_utf8(bytes).map_err(|e| format!("invalid UTF-8 from {url}: {e}"))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IpxeRunOutcome {
+    Held,
+    Booted,
+}
+
+pub fn resolve_ipxe_chain(
+    initial_url: &str,
+    mac: &str,
+    overall_timeout: Duration,
+) -> Result<Option<BootSpec>, String> {
+    let ctx = EvalContext::default()
+        .with_var("mac", mac.to_string())
+        .with_var("arch", std::env::consts::ARCH);
+
+    let mut current_url = initial_url.to_string();
+    let mut hops = 0usize;
+
+    loop {
+        hops += 1;
+        if hops > 8 {
+            return Err("exceeded maximum iPXE chain hops (8)".to_string());
+        }
+        println!("[SOFT-BMC] IPXE_FETCH url={current_url} mac={mac}");
+        let script = http_get_text_streaming(&current_url, overall_timeout)?;
+        match evaluate(&script, &ctx).map_err(|e| format!("iPXE eval error: {e}"))? {
+            IpxeAction::Chain { url, .. } => {
+                println!("[SOFT-BMC] IPXE_CHAIN next={url}");
+                current_url = url;
+            }
+            IpxeAction::Boot(spec) => {
+                for line in &spec.echo_log {
+                    println!("[SOFT-BMC] IPXE_ECHO {line}");
+                }
+                return Ok(Some(spec));
+            }
+            IpxeAction::Exit => {
+                println!(
+                    "[SOFT-BMC] IPXE_HOLD (script requested exit; staying in BMC control mode)"
+                );
+                return Ok(None);
+            }
+        }
+    }
+}
+
+pub fn prepare_kexec_initrds_and_cmdline(
+    mut initrds: Vec<Vec<u8>>,
+    cmdline: &str,
+) -> (Vec<Vec<u8>>, String) {
+    let mut final_cmdline = cmdline.to_string();
+    let has_crashkernel = final_cmdline
+        .split_whitespace()
+        .any(|t| t.starts_with("crashkernel="));
+    let has_rdinit = final_cmdline
+        .split_whitespace()
+        .any(|t| t.starts_with("rdinit="));
+    let is_generic_test = final_cmdline
+        .split_whitespace()
+        .any(|t| t == "softbmc.target=generic-linux");
+
+    if has_crashkernel && !has_rdinit && !is_generic_test {
+        if let Ok(loader_bin) = std::fs::read("/sbin/soft-bmc-crashloader") {
+            let mut files = vec![CpioFile {
+                path: "soft-bmc-preinit",
+                mode: 0o755,
+                data: &loader_bin,
+            }];
+            let uki_bytes =
+                match soft_bmc_core::esp::read_local_esp_uki(Path::new("/run/soft-bmc-esp")) {
+                    Ok((p, bytes)) => {
+                        println!(
+                            "[SOFT-BMC] EMBED_CRASH_UKI path={} bytes={}",
+                            p.display(),
+                            bytes.len()
+                        );
+                        Some(bytes)
+                    }
+                    Err(e) => {
+                        eprintln!(
+                            "[SOFT-BMC] WARN could not read local ESP UKI for preinit overlay: {e}"
+                        );
+                        None
+                    }
+                };
+            if let Some(ref uki) = uki_bytes {
+                files.push(CpioFile {
+                    path: "soft-bmc-crash.efi",
+                    mode: 0o644,
+                    data: uki,
+                });
+            }
+            let overlay = build_newc_archive(&files);
+            println!(
+                "[SOFT-BMC] INJECT_PREINIT rdinit=/soft-bmc-preinit overlay_bytes={}",
+                overlay.len()
+            );
+            initrds.push(overlay);
+            final_cmdline.push_str(" rdinit=/soft-bmc-preinit");
+        }
+    }
+    (initrds, final_cmdline)
+}
+
+pub fn execute_ipxe_kexec(
+    initial_url: &str,
+    mac: &str,
+    cfg: &BootRuntimeConfig,
+    on_progress: &mut dyn FnMut(&str, u64),
+) -> Result<IpxeRunOutcome, String> {
+    on_progress("fetching", 0);
+    let Some(boot_spec) = resolve_ipxe_chain(initial_url, mac, cfg.download_timeout)? else {
+        return Ok(IpxeRunOutcome::Held);
+    };
+    println!("[SOFT-BMC] IPXE_RESOLVED {boot_spec}");
+
+    println!("[SOFT-BMC] DOWNLOAD_KERNEL url={}", boot_spec.kernel_url);
+    let kernel_bytes = http_get_bytes_streaming(
+        &boot_spec.kernel_url,
+        cfg.download_timeout,
+        cfg.max_artifact_bytes,
+        |n| on_progress("fetching", n),
+    )?;
+    println!("[SOFT-BMC] DOWNLOADED_KERNEL bytes={}", kernel_bytes.len());
+
+    let mut initrds = Vec::with_capacity(boot_spec.initrd_urls.len());
+    for url in &boot_spec.initrd_urls {
+        println!("[SOFT-BMC] DOWNLOAD_INITRD url={url}");
+        let blob =
+            http_get_bytes_streaming(url, cfg.download_timeout, cfg.max_artifact_bytes, |n| {
+                on_progress("fetching", n)
+            })?;
+        println!("[SOFT-BMC] DOWNLOADED_INITRD bytes={}", blob.len());
+        initrds.push(blob);
+    }
+
+    on_progress("loading", 0);
+    let (final_initrds, final_cmdline) =
+        prepare_kexec_initrds_and_cmdline(initrds, &boot_spec.cmdline);
+    println!(
+        "[SOFT-BMC] KEXEC_LOAD mode=ipxe kernel_bytes={} initrd_count={} cmdline={}",
+        kernel_bytes.len(),
+        final_initrds.len(),
+        final_cmdline
+    );
+
+    on_progress("booting", 0);
+    kexec_file_load_and_boot(kernel_bytes, &final_initrds, &final_cmdline)
+        .map_err(|e| format!("kexec failed: {e}"))?;
+    Ok(IpxeRunOutcome::Booted)
+}
+
+pub fn execute_local_kexec(
+    spec: &ResolvedLocalKexec,
+    boot_media: &BootMediaStatus,
+    storage_policy: &StoragePolicy,
+    cfg: &BootRuntimeConfig,
+    on_phase: &mut dyn FnMut(&str, Option<String>),
+) -> Result<(), String> {
+    on_phase("verifying", None);
+    let state = inspect_storage()?;
+    let resolved = resolve_local_boot_source(&spec.source, &state, boot_media, storage_policy)
+        .map_err(|e| e.to_string())?;
+
+    let mut activated_vg: Option<String> = None;
+    if let (Some(ref vg), Some(ref lv_name)) = (&resolved.lv_vg, &resolved.lv_name) {
+        let already_active = state
+            .lvs
+            .iter()
+            .find(|l| l.vg_name == *vg && l.lv_name == *lv_name)
+            .is_some_and(|l| l.active);
+        if !already_active {
+            activate_scoped_vg(vg)?;
+            activated_vg = Some(vg.clone());
+        }
+    }
+
+    let mount_dir = Path::new("/run/soft-bmc-local-boot");
+    let load_result = (|| -> Result<_, String> {
+        let fs_type =
+            mount_boot_source(&resolved.device_path, mount_dir, true).map_err(|e| e.to_string())?;
+        println!(
+            "[SOFT-BMC] LOCAL_BOOT_MOUNTED dev={} fs={fs_type} ro=true",
+            resolved.device_path.display()
+        );
+
+        let verify_cb = |msg: &[u8], sig: &[u8]| -> Result<(), String> {
+            let pk = cfg
+                .boot_signing_pubkey
+                .as_deref()
+                .ok_or_else(|| "boot signing public key not configured".to_string())?;
+            verify_ed25519_signature(pk, msg, sig)
+        };
+
+        let trust = if let Some(ref pinned) = spec.expected_manifest_sha256 {
+            LocalBootTrustAnchor::PinnedSha256(pinned.clone())
+        } else if cfg.boot_signing_pubkey.is_some() {
+            LocalBootTrustAnchor::SignatureVerifier(&verify_cb)
+        } else if cfg.allow_unsigned_dev && cfg.profile != "prod" {
+            LocalBootTrustAnchor::AllowUnsignedDev
+        } else {
+            return Err("no valid trust anchor for local boot verification".to_string());
+        };
+
+        let payload = load_verified_local_boot_from_dir(
+            mount_dir,
+            std::env::consts::ARCH,
+            &trust,
+            cfg.max_artifact_bytes,
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(payload)
+    })();
+
+    let _ = unmount_boot_source(mount_dir);
+    if let Some(ref vg) = activated_vg {
+        let _ = deactivate_scoped_vg(vg);
+    }
+
+    let payload = load_result?;
+    println!(
+        "[SOFT-BMC] LOCAL_BOOT_VERIFIED name={} manifest_sha256={} kernel_bytes={} initrd_count={}",
+        payload.manifest.name,
+        payload.manifest_sha256,
+        payload.kernel.len(),
+        payload.initrds.len()
+    );
+
+    on_phase("loading", Some(payload.manifest_sha256.clone()));
+    let (final_initrds, final_cmdline) =
+        prepare_kexec_initrds_and_cmdline(payload.initrds, &payload.cmdline);
+    println!(
+        "[SOFT-BMC] KEXEC_LOAD mode=local name={} kernel_bytes={} initrd_count={} cmdline={}",
+        payload.manifest.name,
+        payload.kernel.len(),
+        final_initrds.len(),
+        final_cmdline
+    );
+
+    on_phase("booting", Some(payload.manifest_sha256));
+    kexec_file_load_and_boot(payload.kernel, &final_initrds, &final_cmdline)
+        .map_err(|e| format!("local kexec failed: {e}"))
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StageBootTargetRequest {
+    pub source: BootTargetSource,
+    pub name: String,
+    #[serde(default)]
+    pub ipxe_url: Option<String>,
+    #[serde(default)]
+    pub uki_url: Option<String>,
+    #[serde(default)]
+    pub kernel_url: Option<String>,
+    #[serde(default)]
+    pub initrd_urls: Vec<String>,
+    #[serde(default)]
+    pub cmdline: Option<String>,
+    #[serde(default)]
+    pub extra_cmdline: Option<String>,
+    #[serde(default)]
+    pub expected_kernel_sha256: Option<String>,
+    #[serde(default)]
+    pub expected_uki_sha256: Option<String>,
+    #[serde(default)]
+    pub signature_base64: Option<String>,
+}
+
+impl StageBootTargetRequest {
+    pub fn validate(&self) -> Result<(), String> {
+        self.source.validate().map_err(|e| e.to_string())?;
+        if self.name.trim().is_empty()
+            || !self
+                .name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        {
+            return Err(format!("invalid target name '{}'", self.name));
+        }
+        let modes = usize::from(self.ipxe_url.is_some())
+            + usize::from(self.uki_url.is_some())
+            + usize::from(self.kernel_url.is_some());
+        if modes != 1 {
+            return Err(
+                "must specify exactly one of 'ipxeUrl', 'ukiUrl', or 'kernelUrl'".to_string(),
+            );
+        }
+        if let Some(ref u) = self.ipxe_url {
+            validate_http_url(u, "ipxeUrl")?;
+        }
+        if let Some(ref u) = self.uki_url {
+            validate_http_url(u, "ukiUrl")?;
+            if !self.initrd_urls.is_empty() {
+                return Err("cannot specify 'initrdUrls' with 'ukiUrl'".to_string());
+            }
+        }
+        if let Some(ref u) = self.kernel_url {
+            validate_http_url(u, "kernelUrl")?;
+            for (i, iu) in self.initrd_urls.iter().enumerate() {
+                validate_http_url(iu, &format!("initrdUrls[{i}]"))?;
+            }
+        }
+        if let Some(ref sha) = self.expected_kernel_sha256 {
+            validate_sha256_hex(sha, "expectedKernelSha256").map_err(|e| e.to_string())?;
+        }
+        if let Some(ref sha) = self.expected_uki_sha256 {
+            validate_sha256_hex(sha, "expectedUkiSha256").map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+}
+
+pub struct StageResult {
+    pub manifest: BootTargetManifest,
+    pub manifest_sha256: String,
+    pub source: ResolvedLocalBootSource,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn stage_boot_target_live(
+    req: &StageBootTargetRequest,
+    mac: &str,
+    boot_media: &BootMediaStatus,
+    storage_policy: &StoragePolicy,
+    storage_lock: &Arc<Mutex<()>>,
+    expected_state_digest: Option<&str>,
+    commit: bool,
+    cfg: &BootRuntimeConfig,
+) -> Result<(serde_json::Value, &'static str), (&'static str, String)> {
+    req.validate()
+        .map_err(|e| ("HTTP/1.1 400 Bad Request", e))?;
+
+    let pre_state = inspect_storage().map_err(|e| ("HTTP/1.1 500 Internal Server Error", e))?;
+    let pre_digest = pre_state.state_digest();
+    let resolved = resolve_local_boot_source(&req.source, &pre_state, boot_media, storage_policy)
+        .map_err(|e| {
+        let status = match e {
+            BootTargetError::Schema(_) => "HTTP/1.1 400 Bad Request",
+            BootTargetError::NotFound(_)
+            | BootTargetError::BootMediaUnproven(_)
+            | BootTargetError::BootedUsbProtected(_)
+            | BootTargetError::EspProtected(_)
+            | BootTargetError::PolicyViolation(_)
+            | BootTargetError::VerificationFailed(_) => "HTTP/1.1 422 Unprocessable Entity",
+            BootTargetError::Io(_) => "HTTP/1.1 500 Internal Server Error",
+        };
+        (status, e.to_string())
+    })?;
+
+    if !commit {
+        return Ok((
+            serde_json::json!({
+                "outcome": "preview",
+                "stateDigest": pre_digest,
+                "source": resolved,
+                "name": req.name,
+                "espPreserved": true,
+            }),
+            "HTTP/1.1 200 OK",
+        ));
+    }
+
+    let _guard = storage_lock.try_lock().map_err(|_| {
+        (
+            "HTTP/1.1 409 Conflict",
+            "another storage mutation is already in progress".to_string(),
+        )
+    })?;
+
+    let live_state = inspect_storage().map_err(|e| ("HTTP/1.1 500 Internal Server Error", e))?;
+    let live_digest = live_state.state_digest();
+    if let Some(exp) = expected_state_digest {
+        if exp != live_digest {
+            return Err((
+                "HTTP/1.1 409 Conflict",
+                format!(
+                    "storage state drifted before staging boot target (expected {exp}, actual {live_digest})"
+                ),
+            ));
+        }
+    }
+    let resolved = resolve_local_boot_source(&req.source, &live_state, boot_media, storage_policy)
+        .map_err(|e| ("HTTP/1.1 422 Unprocessable Entity", e.to_string()))?;
+
+    // Download artifacts before touching the target filesystem.
+    let stage = download_and_stage_artifacts(req, mac, &resolved, &live_state, cfg)?;
+    Ok((
+        serde_json::json!({
+            "outcome": "committed",
+            "stateDigest": live_digest,
+            "manifestSha256": stage.manifest_sha256,
+            "manifest": stage.manifest,
+            "source": stage.source,
+            "espPreserved": true,
+        }),
+        "HTTP/1.1 200 OK",
+    ))
+}
+
+fn download_and_stage_artifacts(
+    req: &StageBootTargetRequest,
+    mac: &str,
+    resolved: &ResolvedLocalBootSource,
+    live_state: &soft_bmc_core::storage::StorageState,
+    cfg: &BootRuntimeConfig,
+) -> Result<StageResult, (&'static str, String)> {
+    let mut owned_artifacts: Vec<(String, Vec<u8>)> = Vec::new();
+
+    let manifest = if let Some(ref uki_url) = req.uki_url {
+        let uki_bytes = http_get_bytes_streaming(
+            uki_url,
+            cfg.download_timeout,
+            cfg.max_artifact_bytes,
+            |_| {},
+        )
+        .map_err(|e| ("HTTP/1.1 502 Bad Gateway", e))?;
+        let sha = sha256_hex(&uki_bytes);
+        if let Some(ref exp) = req.expected_uki_sha256 {
+            if !sha.eq_ignore_ascii_case(exp) {
+                return Err((
+                    "HTTP/1.1 422 Unprocessable Entity",
+                    format!("downloaded UKI SHA-256 mismatch: expected {exp}, got {sha}"),
+                ));
+            }
+        }
+        owned_artifacts.push(("workload.efi".to_string(), uki_bytes));
+        BootTargetManifest {
+            api_version: BOOT_TARGET_API_VERSION.to_string(),
+            kind: BOOT_TARGET_KIND.to_string(),
+            name: req.name.clone(),
+            arch: std::env::consts::ARCH.to_string(),
+            uki: Some(BootArtifactRef {
+                path: "workload.efi".to_string(),
+                sha256: sha,
+            }),
+            kernel: None,
+            initrds: Vec::new(),
+            cmdline: None,
+            extra_cmdline: req.extra_cmdline.clone(),
+        }
+    } else {
+        let (kernel_url, initrd_urls, cmdline) = if let Some(ref ipxe_url) = req.ipxe_url {
+            let Some(spec) = resolve_ipxe_chain(ipxe_url, mac, cfg.download_timeout)
+                .map_err(|e| ("HTTP/1.1 502 Bad Gateway", e))?
+            else {
+                return Err((
+                    "HTTP/1.1 422 Unprocessable Entity",
+                    "iPXE script requested exit; no boot artifacts to stage".to_string(),
+                ));
+            };
+            (spec.kernel_url, spec.initrd_urls, Some(spec.cmdline))
+        } else {
+            (
+                req.kernel_url.clone().unwrap(),
+                req.initrd_urls.clone(),
+                req.cmdline.clone(),
+            )
+        };
+
+        let kernel_bytes = http_get_bytes_streaming(
+            &kernel_url,
+            cfg.download_timeout,
+            cfg.max_artifact_bytes,
+            |_| {},
+        )
+        .map_err(|e| ("HTTP/1.1 502 Bad Gateway", e))?;
+        let kernel_sha = sha256_hex(&kernel_bytes);
+        if let Some(ref exp) = req.expected_kernel_sha256 {
+            if !kernel_sha.eq_ignore_ascii_case(exp) {
+                return Err((
+                    "HTTP/1.1 422 Unprocessable Entity",
+                    format!("downloaded kernel SHA-256 mismatch: expected {exp}, got {kernel_sha}"),
+                ));
+            }
+        }
+        owned_artifacts.push(("vmlinuz".to_string(), kernel_bytes));
+
+        let mut initrd_refs = Vec::with_capacity(initrd_urls.len());
+        for (idx, url) in initrd_urls.iter().enumerate() {
+            let blob =
+                http_get_bytes_streaming(url, cfg.download_timeout, cfg.max_artifact_bytes, |_| {})
+                    .map_err(|e| ("HTTP/1.1 502 Bad Gateway", e))?;
+            let sha = sha256_hex(&blob);
+            let rel = format!("initrd-{idx}.img");
+            owned_artifacts.push((rel.clone(), blob));
+            initrd_refs.push(BootArtifactRef {
+                path: rel,
+                sha256: sha,
+            });
+        }
+
+        BootTargetManifest {
+            api_version: BOOT_TARGET_API_VERSION.to_string(),
+            kind: BOOT_TARGET_KIND.to_string(),
+            name: req.name.clone(),
+            arch: std::env::consts::ARCH.to_string(),
+            uki: None,
+            kernel: Some(BootArtifactRef {
+                path: "vmlinuz".to_string(),
+                sha256: kernel_sha,
+            }),
+            initrds: initrd_refs,
+            cmdline,
+            extra_cmdline: req.extra_cmdline.clone(),
+        }
+    };
+
+    let sig_bytes = match req.signature_base64 {
+        Some(ref b64) => Some(
+            base64::engine::general_purpose::STANDARD
+                .decode(b64.trim())
+                .map_err(|e| {
+                    (
+                        "HTTP/1.1 400 Bad Request",
+                        format!("invalid signatureBase64: {e}"),
+                    )
+                })?,
+        ),
+        None => None,
+    };
+
+    let mut activated_vg: Option<String> = None;
+    if let (Some(ref vg), Some(ref lv_name)) = (&resolved.lv_vg, &resolved.lv_name) {
+        let already_active = live_state
+            .lvs
+            .iter()
+            .find(|l| l.vg_name == *vg && l.lv_name == *lv_name)
+            .is_some_and(|l| l.active);
+        if !already_active {
+            activate_scoped_vg(vg).map_err(|e| ("HTTP/1.1 500 Internal Server Error", e))?;
+            activated_vg = Some(vg.clone());
+        }
+    }
+
+    let mount_dir = Path::new("/run/soft-bmc-stage-boot");
+    let stage_res = (|| -> Result<String, String> {
+        let _ = mount_boot_source(&resolved.device_path, mount_dir, false)
+            .map_err(|e| e.to_string())?;
+        let artifact_slices: Vec<(&str, &[u8])> = owned_artifacts
+            .iter()
+            .map(|(p, b)| (p.as_str(), b.as_slice()))
+            .collect();
+        let sha = write_staged_local_boot_to_dir(
+            mount_dir,
+            std::env::consts::ARCH,
+            &manifest,
+            &artifact_slices,
+            sig_bytes.as_deref(),
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(sha)
+    })();
+
+    let _ = unmount_boot_source(mount_dir);
+    if let Some(ref vg) = activated_vg {
+        let _ = deactivate_scoped_vg(vg);
+    }
+
+    let manifest_sha256 = stage_res.map_err(|e| ("HTTP/1.1 500 Internal Server Error", e))?;
+    Ok(StageResult {
+        manifest,
+        manifest_sha256,
+        source: resolved.clone(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ring::rand::SystemRandom;
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+    use std::io::Write;
+    use std::net::TcpListener;
+
+    fn sample_cfg() -> BootRuntimeConfig {
+        BootRuntimeConfig {
+            profile: "prod".to_string(),
+            download_timeout: Duration::from_secs(600),
+            max_artifact_bytes: 512 * 1024 * 1024,
+            local_boot_fallback: false,
+            default_local_source: Some(BootTargetSource {
+                part_label: Some("SOFTBMC-BOOT".to_string()),
+                ..Default::default()
+            }),
+            default_local_manifest_sha256: Some("a".repeat(64)),
+            boot_signing_pubkey: None,
+            allow_unsigned_dev: false,
+        }
+    }
+
+    #[test]
+    fn kexec_request_rejects_empty_malformed_and_unknown_fields() {
+        let cfg = sample_cfg();
+        let def = Some("http://10.0.2.2:8080/auto.ipxe");
+
+        // Empty body must fail with error (never silently fall back!)
+        assert!(resolve_kexec_request("", def, &cfg).is_err());
+        assert!(resolve_kexec_request("   ", def, &cfg).is_err());
+
+        // Malformed JSON must fail (never silently fall back!)
+        assert!(resolve_kexec_request("{bad-json", def, &cfg).is_err());
+
+        // Unknown fields must fail
+        assert!(resolve_kexec_request(
+            r#"{"ipxeUrl":"http://10.0.2.2/a.ipxe","bogus":1}"#,
+            def,
+            &cfg
+        )
+        .is_err());
+
+        // Empty JSON object without useDefaultIpxeUrl must fail
+        assert!(resolve_kexec_request("{}", def, &cfg).is_err());
+
+        // Explicit useDefaultIpxeUrl succeeds
+        let resolved = resolve_kexec_request(r#"{"useDefaultIpxeUrl":true}"#, def, &cfg).unwrap();
+        assert_eq!(
+            resolved,
+            ResolvedKexecPlan::Ipxe {
+                url: "http://10.0.2.2:8080/auto.ipxe".to_string(),
+                fallback_local: None,
+            }
+        );
+
+        // Explicit local mode succeeds when trust anchor present
+        let local_res = resolve_kexec_request(r#"{"mode":"local"}"#, def, &cfg).unwrap();
+        assert!(matches!(local_res, ResolvedKexecPlan::Local(_)));
+
+        // Local mode without trust anchor fails closed
+        let mut untrusted_cfg = sample_cfg();
+        untrusted_cfg.default_local_manifest_sha256 = None;
+        assert!(resolve_kexec_request(r#"{"mode":"local"}"#, def, &untrusted_cfg).is_err());
+    }
+
+    #[test]
+    fn ed25519_sign_and_verify_roundtrip() {
+        let rng = SystemRandom::new();
+        let pkcs8 = Ed25519KeyPair::generate_pkcs8(&rng).unwrap();
+        let kp = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap();
+        let pub_b64 = base64::engine::general_purpose::STANDARD.encode(kp.public_key().as_ref());
+        let parsed_pub = parse_ed25519_public_key(&pub_b64).unwrap();
+
+        let msg = br#"{"apiVersion":"soft-bmc.io/v1alpha1","kind":"BootTarget"}"#;
+        let sig = kp.sign(msg);
+        let sig_b64 = base64::engine::general_purpose::STANDARD.encode(sig.as_ref());
+        verify_ed25519_signature(&parsed_pub, msg, sig_b64.as_bytes()).unwrap();
+        assert!(verify_ed25519_signature(&parsed_pub, b"tampered", sig_b64.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn streaming_download_enforces_size_limit_and_reports_progress() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = thread::spawn(move || {
+            for _ in 0..2 {
+                if let Ok((mut stream, _)) = listener.accept() {
+                    let mut req_buf = [0u8; 512];
+                    let _ = stream.read(&mut req_buf);
+                    let body = vec![b'X'; 4096];
+                    let hdr = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = stream.write_all(hdr.as_bytes());
+                    let _ = stream.write_all(&body);
+                }
+            }
+        });
+
+        let url = format!("http://127.0.0.1:{port}/blob");
+        let mut reported = 0u64;
+        let data = http_get_bytes_streaming(&url, Duration::from_secs(10), 8192, |n| {
+            reported += n;
+        })
+        .unwrap();
+        assert_eq!(data.len(), 4096);
+        assert_eq!(reported, 4096);
+
+        // Size cap enforcement
+        let err =
+            http_get_bytes_streaming(&url, Duration::from_secs(10), 1024, |_| {}).unwrap_err();
+        assert!(err.contains("exceeds limit"));
+
+        let _ = server.join();
+    }
+}
