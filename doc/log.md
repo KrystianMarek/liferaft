@@ -13,6 +13,13 @@ Timeline: `grep "^## \[" doc/log.md | head`.
 
 ---
 
+## [2026-12-08] progress | Completed bare-metal USB bootstrap image & QEMU USB+NVMe E2E (`soft-bmc-usb-bootstrap`)
+
+- Implemented `SOFT_BMC_TARGET=baremetal` in `tools/builder/Dockerfile` and `scripts/build-uki.sh` (full `linux-image-amd64`/`linux-image-arm64` kernels, NVMe/SATA/USB storage, wired & USB-C Ethernet drivers, `simpledrm`/`fbcon`/keyboard, `console=tty0`, GPU blacklist, and automatic Dockerfile SHA-256 rebuild check), producing a `26.8 MiB` `x86_64` bare-metal UKI.
+- Implemented `LoaderDevicePartUUID`-aware ESP detection (with retry before fallback so fast internal NVMe ESPs cannot shadow slower USB sticks), `/soft-bmc/config.env` + key-only Dropbear (`-s -g`) `/soft-bmc/authorized_keys`, multi-NIC carrier-aware DHCP with background retry, `tty0` + serial status banner, and HTTP `422` booted-USB wipe protection across `soft-bmc-core` and `soft-bmc-agent` (26 passing unit tests).
+- Built `scripts/build-usb-image.sh` (`make build-usb`) generating `build/<arch>/soft-bmc-usb-<profile>.img` (520 MiB raw GPT with a 512 MiB 4 KiB-cluster FAT32 ESP `SOFTBMC-USB`) and `scripts/test-qemu-usb.sh` (`make test-qemu-usb`), passing E2E in QEMU/OVMF with virtual USB storage + blank 2 GiB NVMe + Intel `e1000e` NIC plus zero regressions across `aarch64` QEMU `kexec`, `crashkernel`, and `lvm` suites.
+- Added [doc/runbooks/usb-bootstrap.md](runbooks/usb-bootstrap.md), marked [doc/plans/2026-12-08-bare-metal-usb-bootstrap-image.md](plans/2026-12-08-bare-metal-usb-bootstrap-image.md) complete, updated [doc/status.md](status.md) and [README.md](../README.md), and closed `soft-bmc-usb-bootstrap` in `bd`.
+
 ## [2026-12-08] progress | Drafted bare-metal USB bootstrap image plan (`soft-bmc-usb-bootstrap`)
 
 - Saved implementation plan to [doc/plans/2026-12-08-bare-metal-usb-bootstrap-image.md](plans/2026-12-08-bare-metal-usb-bootstrap-image.md) covering bare-metal kernel/NIC/NVMe/USB/framebuffer drivers, multi-NIC carrier-aware DHCP, editable FAT32 `/soft-bmc/config.env` + key-only `authorized_keys`, 512 MiB 4 KiB-cluster ESP GPT USB image for `dd`, booted-USB wipe protection, and QEMU USB+NVMe E2E verification.

@@ -31,6 +31,7 @@ Status: ✅ live · 🚧 stub / planned
 | [plans/2026-12-07-crashkernel-spike.md](plans/2026-12-07-crashkernel-spike.md) | Implementation plan for UKI crash-kernel recovery (`crashkernel=` + `KEXEC_FILE_ON_CRASH`) spike (`soft-bmc-arch-crashkernel`) | ✅ |
 | [plans/2026-12-07-lvm-storage-spike.md](plans/2026-12-07-lvm-storage-spike.md) | Implementation plan for generic LVM partitioning template, OS positioning, resizing & Talos hybrid GPT+LVM spike (`soft-bmc-arch-lvm`) | ✅ |
 | [plans/2026-12-08-bare-metal-usb-bootstrap-image.md](plans/2026-12-08-bare-metal-usb-bootstrap-image.md) | Implementation plan for `dd`-able bare-metal USB bootstrap image (`soft-bmc-usb-bootstrap`) | ✅ |
+| [runbooks/usb-bootstrap.md](runbooks/usb-bootstrap.md) | Operational runbook: build, customize, `dd`-flash, boot, and verify the bare-metal USB bootstrap stick | ✅ |
 | [considerations/boot-crash-and-capi-risks.md](considerations/boot-crash-and-capi-risks.md) | Open technical unknowns and Phase 0 spikes across crashkernel, kexec, LVM, control plane, RPi 5/arm64, and CAPI/Tinkerbell | ✅ |
 | [development/2026-12-06-ecosystem-analysis.md](development/2026-12-06-ecosystem-analysis.md) | Code-level analysis of 10 similar open-source projects (`u-root`, `stboot`, `tinkerbell`, `boot-to-talos`, `bmc-shim`, `qemu-bmc`, etc.) | ✅ |
 | [development/2026-12-06-qemu-kexec-spike.md](development/2026-12-06-qemu-kexec-spike.md) | QEMU UEFI virtual target quick start, measured UKI sizes & E2E `kexec` results, and 6 kernel/platform findings (`soft-bmc-arch-kexec`) | ✅ |

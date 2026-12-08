@@ -6,6 +6,38 @@ const GPT_ESP_TYPE_GUID: [u8; 16] = [
     0x28, 0x73, 0x2a, 0xc1, 0x1f, 0xf8, 0xd2, 0x11, 0xba, 0x4b, 0x00, 0xa0, 0xc9, 0x3e, 0xc9, 0x3b,
 ];
 
+/// systemd-boot EFI variable path recording the GPT PARTUUID of the booted ESP.
+const LOADER_DEVICE_PART_UUID_VAR: &str =
+    "/sys/firmware/efi/efivars/LoaderDevicePartUUID-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BootedEsp {
+    pub disk_name: String,
+    pub disk_path: PathBuf,
+    pub part_path: PathBuf,
+    pub part_name: String,
+    pub removable: bool,
+    pub is_usb_bootstrap: bool,
+    pub matched_by: &'static str,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EspBootstrapConfig {
+    pub ipxe_url: Option<String>,
+    pub wait: Option<bool>,
+    pub static_ip: Option<String>,
+    pub gateway: Option<String>,
+    pub dns: Option<String>,
+    pub authorized_keys: Option<String>,
+}
+
+struct GptPartEntry {
+    number: u32,
+    type_guid: [u8; 16],
+    unique_guid: [u8; 16],
+    name: String,
+}
+
 /// Search common existing mount points for a `soft-bmc*.efi` UKI.
 pub fn find_uki_in_existing_mounts() -> Option<PathBuf> {
     for candidate in ["/boot/efi", "/efi", "/boot/EFI", "/mnt/esp"] {
@@ -35,10 +67,10 @@ pub fn find_uki_in_esp(esp_root: &Path) -> Option<PathBuf> {
     candidates.into_iter().next()
 }
 
-/// Discover the first GPT EFI System Partition block device by reading GPT
-/// partition tables directly from `/sys/block/*` (no external `blkid` needed).
-pub fn discover_esp_device() -> Option<PathBuf> {
-    let entries = std::fs::read_dir("/sys/block").ok()?;
+fn block_disk_names() -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir("/sys/block") else {
+        return Vec::new();
+    };
     let mut disks: Vec<String> = entries
         .flatten()
         .filter_map(|e| e.file_name().into_string().ok())
@@ -47,23 +79,39 @@ pub fn discover_esp_device() -> Option<PathBuf> {
                 && !name.starts_with("ram")
                 && !name.starts_with("dm-")
                 && !name.starts_with("zram")
+                && !name.starts_with("sr")
         })
         .collect();
     disks.sort();
+    disks
+}
 
-    for disk in disks {
+fn partition_dev_for_disk(disk: &str, part_num: u32) -> PathBuf {
+    let needs_p = disk
+        .chars()
+        .last()
+        .map(|c| c.is_ascii_digit())
+        .unwrap_or(false);
+    if needs_p {
+        PathBuf::from(format!("/dev/{disk}p{part_num}"))
+    } else {
+        PathBuf::from(format!("/dev/{disk}{part_num}"))
+    }
+}
+
+fn is_disk_removable(disk: &str) -> bool {
+    std::fs::read_to_string(format!("/sys/block/{disk}/removable"))
+        .map(|s| s.trim() == "1")
+        .unwrap_or(false)
+}
+
+/// Discover the first GPT EFI System Partition block device by reading GPT
+/// partition tables directly from `/sys/block/*` (no external `blkid` needed).
+pub fn discover_esp_device() -> Option<PathBuf> {
+    for disk in block_disk_names() {
         let dev_path = PathBuf::from(format!("/dev/{disk}"));
         if let Some(part_num) = find_gpt_esp_partition_number(&dev_path) {
-            let needs_p = disk
-                .chars()
-                .last()
-                .map(|c| c.is_ascii_digit())
-                .unwrap_or(false);
-            let part_dev = if needs_p {
-                PathBuf::from(format!("/dev/{disk}p{part_num}"))
-            } else {
-                PathBuf::from(format!("/dev/{disk}{part_num}"))
-            };
+            let part_dev = partition_dev_for_disk(&disk, part_num);
             if part_dev.exists() {
                 return Some(part_dev);
             }
@@ -85,9 +133,58 @@ pub fn discover_esp_device_with_retry(attempts: usize, delay_ms: u64) -> Option<
     None
 }
 
-/// Parse a GPT primary header at LBA 1 and return the 1-based partition index
-/// of the first EFI System Partition entry.
-pub fn find_gpt_esp_partition_number(disk_dev: &Path) -> Option<u32> {
+/// Parse `systemd-boot`'s `LoaderDevicePartUUID` efivar raw bytes (4-byte EFI
+/// variable attribute header followed by UTF-16LE UUID string).
+pub fn parse_loader_device_part_uuid(raw: &[u8]) -> Option<String> {
+    if raw.len() < 6 {
+        return None;
+    }
+    let payload = &raw[4..];
+    let mut u16s = Vec::with_capacity(payload.len() / 2);
+    for &[lo, hi] in payload.as_chunks::<2>().0 {
+        let code = u16::from_le_bytes([lo, hi]);
+        if code == 0 {
+            break;
+        }
+        u16s.push(code);
+    }
+    let decoded = String::from_utf16(&u16s).ok()?;
+    let trimmed = decoded
+        .trim()
+        .trim_matches(|c| c == '{' || c == '}')
+        .to_ascii_lowercase();
+    if trimmed.len() == 36 && trimmed.chars().filter(|&c| c == '-').count() == 4 {
+        Some(trimmed)
+    } else {
+        None
+    }
+}
+
+/// Format a 16-byte UEFI/GPT mixed-endian GUID into lowercase hyphenated form.
+pub fn format_gpt_mixed_endian_guid(raw: &[u8; 16]) -> String {
+    let d1 = u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]);
+    let d2 = u16::from_le_bytes([raw[4], raw[5]]);
+    let d3 = u16::from_le_bytes([raw[6], raw[7]]);
+    format!(
+        "{d1:08x}-{d2:04x}-{d3:04x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        raw[8], raw[9], raw[10], raw[11], raw[12], raw[13], raw[14], raw[15]
+    )
+}
+
+/// Decode a GPT UTF-16LE partition name field (up to 72 bytes).
+pub fn parse_gpt_part_name(raw: &[u8]) -> String {
+    let mut u16s = Vec::with_capacity(raw.len() / 2);
+    for &[lo, hi] in raw.as_chunks::<2>().0 {
+        let code = u16::from_le_bytes([lo, hi]);
+        if code == 0 {
+            break;
+        }
+        u16s.push(code);
+    }
+    String::from_utf16_lossy(&u16s).trim().to_string()
+}
+
+fn read_gpt_entries(disk_dev: &Path) -> Option<Vec<GptPartEntry>> {
     use std::io::{Read, Seek, SeekFrom};
 
     let mut f = std::fs::File::open(disk_dev).ok()?;
@@ -107,15 +204,200 @@ pub fn find_gpt_esp_partition_number(disk_dev: &Path) -> Option<u32> {
 
     f.seek(SeekFrom::Start(entries_lba * 512)).ok()?;
     let mut entry = vec![0u8; entry_size];
+    let mut out = Vec::new();
     for idx in 0..num_entries {
         if f.read_exact(&mut entry).is_err() {
             break;
         }
-        if entry[0..16] == GPT_ESP_TYPE_GUID {
-            return Some((idx + 1) as u32);
+        if entry[0..16].iter().all(|&b| b == 0) {
+            continue;
+        }
+        let type_guid: [u8; 16] = entry[0..16].try_into().ok()?;
+        let unique_guid: [u8; 16] = entry[16..32].try_into().ok()?;
+        let name = parse_gpt_part_name(&entry[56..128]);
+        out.push(GptPartEntry {
+            number: (idx + 1) as u32,
+            type_guid,
+            unique_guid,
+            name,
+        });
+    }
+    Some(out)
+}
+
+/// Parse a GPT primary header at LBA 1 and return the 1-based partition index
+/// of the first EFI System Partition entry.
+pub fn find_gpt_esp_partition_number(disk_dev: &Path) -> Option<u32> {
+    let entries = read_gpt_entries(disk_dev)?;
+    entries
+        .into_iter()
+        .find(|e| e.type_guid == GPT_ESP_TYPE_GUID)
+        .map(|e| e.number)
+}
+
+fn read_loader_device_part_uuid() -> Option<String> {
+    std::fs::read(LOADER_DEVICE_PART_UUID_VAR)
+        .ok()
+        .and_then(|raw| parse_loader_device_part_uuid(&raw))
+}
+
+fn scan_esps(target_uuid: Option<&str>) -> (Option<BootedEsp>, Vec<BootedEsp>) {
+    let mut fallback_esps: Vec<BootedEsp> = Vec::new();
+
+    for disk in block_disk_names() {
+        let disk_path = PathBuf::from(format!("/dev/{disk}"));
+        let Some(entries) = read_gpt_entries(&disk_path) else {
+            continue;
+        };
+        let removable = is_disk_removable(&disk);
+        for entry in entries {
+            let part_path = partition_dev_for_disk(&disk, entry.number);
+            if !part_path.exists() {
+                continue;
+            }
+            let is_usb_label = entry.name.eq_ignore_ascii_case("SOFTBMC-USB");
+            if let Some(uuid) = target_uuid {
+                let entry_uuid = format_gpt_mixed_endian_guid(&entry.unique_guid);
+                if entry_uuid == uuid {
+                    return (
+                        Some(BootedEsp {
+                            disk_name: disk,
+                            disk_path,
+                            part_path,
+                            part_name: entry.name,
+                            removable,
+                            is_usb_bootstrap: removable || is_usb_label,
+                            matched_by: "LoaderDevicePartUUID",
+                        }),
+                        fallback_esps,
+                    );
+                }
+            }
+            if entry.type_guid == GPT_ESP_TYPE_GUID {
+                fallback_esps.push(BootedEsp {
+                    disk_name: disk.clone(),
+                    disk_path: disk_path.clone(),
+                    part_path,
+                    part_name: entry.name,
+                    removable,
+                    is_usb_bootstrap: removable || is_usb_label,
+                    matched_by: "gpt-scan",
+                });
+            }
         }
     }
-    None
+
+    (None, fallback_esps)
+}
+
+fn pick_fallback_esp(fallback_esps: Vec<BootedEsp>) -> Option<BootedEsp> {
+    if let Some(usb) = fallback_esps.iter().find(|e| e.is_usb_bootstrap) {
+        return Some(usb.clone());
+    }
+    fallback_esps.into_iter().next()
+}
+
+/// Detect the ESP from which `soft-bmc` booted.
+///
+/// Prefers `systemd-boot`'s `LoaderDevicePartUUID` efivar when available; falls
+/// back to scanning `/sys/block/*` GPT ESPs (preferring `SOFTBMC-USB` or
+/// removable media when multiple ESPs exist).
+pub fn detect_booted_esp() -> Option<BootedEsp> {
+    let efivar_uuid = read_loader_device_part_uuid();
+    let (exact, fallback_esps) = scan_esps(efivar_uuid.as_deref());
+    exact.or_else(|| pick_fallback_esp(fallback_esps))
+}
+
+/// Retry booted ESP detection briefly to tolerate USB/NVMe asynchronous probing.
+///
+/// When `LoaderDevicePartUUID` is set, retries until the exact booted partition
+/// finishes enumerating (preventing a faster internal NVMe ESP from shadowing a
+/// slower USB stick) before falling back to generic GPT ESP scanning.
+pub fn detect_booted_esp_with_retry(attempts: usize, delay_ms: u64) -> Option<BootedEsp> {
+    let efivar_uuid = read_loader_device_part_uuid();
+    let mut last_fallbacks = Vec::new();
+    for attempt in 0..attempts {
+        let (exact, fallbacks) = scan_esps(efivar_uuid.as_deref());
+        if let Some(esp) = exact {
+            return Some(esp);
+        }
+        if efivar_uuid.is_none() {
+            if let Some(esp) = pick_fallback_esp(fallbacks) {
+                return Some(esp);
+            }
+        } else {
+            last_fallbacks = fallbacks;
+        }
+        if attempt + 1 < attempts {
+            std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+        }
+    }
+    pick_fallback_esp(last_fallbacks)
+}
+
+/// Parse `/soft-bmc/config.env` (`KEY=VALUE`, optional quotes, `#` comments).
+pub fn parse_config_env(raw: &str) -> EspBootstrapConfig {
+    let mut cfg = EspBootstrapConfig::default();
+    for raw_line in raw.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((k, v)) = line.split_once('=') else {
+            continue;
+        };
+        let key = k.trim();
+        let val = v
+            .trim()
+            .trim_matches('"')
+            .trim_matches('\'')
+            .trim()
+            .to_string();
+        if val.is_empty() {
+            continue;
+        }
+        match key {
+            "SOFTBMC_IPXE_URL" => cfg.ipxe_url = Some(val),
+            "SOFTBMC_WAIT" => {
+                cfg.wait = Some(val == "1" || val.eq_ignore_ascii_case("true"));
+            }
+            "SOFTBMC_STATIC_IP" => cfg.static_ip = Some(val),
+            "SOFTBMC_GATEWAY" => cfg.gateway = Some(val),
+            "SOFTBMC_DNS" => cfg.dns = Some(val),
+            _ => {}
+        }
+    }
+    cfg
+}
+
+/// Mount the given ESP partition read-only, read optional `/soft-bmc/config.env`
+/// and `/soft-bmc/authorized_keys`, and unmount immediately.
+pub fn read_esp_bootstrap_config(
+    esp_part: &Path,
+    mount_point: &Path,
+) -> Result<EspBootstrapConfig, String> {
+    mount_vfat_ro(esp_part, mount_point)?;
+    let cfg_path = mount_point.join("soft-bmc").join("config.env");
+    let keys_path = mount_point.join("soft-bmc").join("authorized_keys");
+
+    let mut cfg = match std::fs::read_to_string(&cfg_path) {
+        Ok(raw) => parse_config_env(&raw),
+        Err(_) => EspBootstrapConfig::default(),
+    };
+
+    if let Ok(keys) = std::fs::read_to_string(&keys_path) {
+        let cleaned: Vec<&str> = keys
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .collect();
+        if !cleaned.is_empty() {
+            cfg.authorized_keys = Some(format!("{}\n", cleaned.join("\n")));
+        }
+    }
+
+    let _ = unmount_path(mount_point);
+    Ok(cfg)
 }
 
 /// Read the `soft-bmc*.efi` UKI bytes from the local GPT ESP (mounting read-only
@@ -127,7 +409,9 @@ pub fn read_local_esp_uki(mount_point: &Path) -> Result<(PathBuf, Vec<u8>), Stri
         return Ok((existing, bytes));
     }
 
-    let dev = discover_esp_device_with_retry(10, 200)
+    let dev = detect_booted_esp_with_retry(10, 200)
+        .map(|b| b.part_path)
+        .or_else(|| discover_esp_device_with_retry(10, 200))
         .ok_or_else(|| "could not locate GPT EFI System Partition device".to_string())?;
     mount_vfat_ro(&dev, mount_point)?;
     let res = match find_uki_in_esp(mount_point) {
@@ -191,4 +475,62 @@ pub fn unmount_path(target: &Path) -> Result<(), String> {
 #[cfg(not(target_os = "linux"))]
 pub fn unmount_path(_target: &Path) -> Result<(), String> {
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_loader_device_part_uuid_utf16le() {
+        let uuid = "4A67B082-0A4C-41CF-B6C7-440B29BB8C4F";
+        let mut raw = vec![0x06, 0x00, 0x00, 0x00]; // EFI_VARIABLE_BOOTSERVICE_ACCESS | RUNTIME_ACCESS
+        for u in uuid.encode_utf16() {
+            raw.extend_from_slice(&u.to_le_bytes());
+        }
+        raw.extend_from_slice(&0u16.to_le_bytes());
+        assert_eq!(
+            parse_loader_device_part_uuid(&raw).as_deref(),
+            Some("4a67b082-0a4c-41cf-b6c7-440b29bb8c4f")
+        );
+    }
+
+    #[test]
+    fn formats_gpt_mixed_endian_guid() {
+        assert_eq!(
+            format_gpt_mixed_endian_guid(&GPT_ESP_TYPE_GUID),
+            "c12a7328-f81f-11d2-ba4b-00a0c93ec93b"
+        );
+    }
+
+    #[test]
+    fn parses_gpt_part_name() {
+        let mut buf = vec![0u8; 72];
+        for (i, u) in "SOFTBMC-USB".encode_utf16().enumerate() {
+            buf[i * 2..i * 2 + 2].copy_from_slice(&u.to_le_bytes());
+        }
+        assert_eq!(parse_gpt_part_name(&buf), "SOFTBMC-USB");
+    }
+
+    #[test]
+    fn parses_config_env_with_comments_and_quotes() {
+        let raw = r#"
+# soft-bmc USB bootstrap config
+SOFTBMC_IPXE_URL="http://192.0.2.10:8080/auto.ipxe"
+SOFTBMC_WAIT=1
+SOFTBMC_STATIC_IP='192.0.2.50/24'
+SOFTBMC_GATEWAY=192.0.2.1
+SOFTBMC_DNS=192.0.2.1
+IGNORED_KEY=foo
+"#;
+        let cfg = parse_config_env(raw);
+        assert_eq!(
+            cfg.ipxe_url.as_deref(),
+            Some("http://192.0.2.10:8080/auto.ipxe")
+        );
+        assert_eq!(cfg.wait, Some(true));
+        assert_eq!(cfg.static_ip.as_deref(), Some("192.0.2.50/24"));
+        assert_eq!(cfg.gateway.as_deref(), Some("192.0.2.1"));
+        assert_eq!(cfg.dns.as_deref(), Some("192.0.2.1"));
+    }
 }

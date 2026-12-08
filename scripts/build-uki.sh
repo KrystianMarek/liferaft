@@ -8,27 +8,52 @@ set -euo pipefail
 
 ARCH="${1:-aarch64}"
 PROFILE="${SOFT_BMC_PROFILE:-dev}"
-IPXE_URL="${SOFT_BMC_IPXE_URL:-http://10.0.2.2:18080/auto.ipxe}"
-WAIT_ONLY="${SOFT_BMC_WAIT:-0}"
+TARGET="${SOFT_BMC_TARGET:-qemu}"
+if [ "${TARGET}" = "baremetal" ]; then
+  IPXE_URL="${SOFT_BMC_IPXE_URL-}"
+  WAIT_ONLY="${SOFT_BMC_WAIT:-1}"
+else
+  IPXE_URL="${SOFT_BMC_IPXE_URL:-http://10.0.2.2:18080/auto.ipxe}"
+  WAIT_ONLY="${SOFT_BMC_WAIT:-0}"
+fi
 TALOS_VERSION="${TALOS_VERSION:-v1.9.5}"
 SOFT_BMC_KERNEL="${SOFT_BMC_KERNEL:-}"
+
+case "${TARGET}" in
+  qemu|baremetal) ;;
+  *)
+    echo "Unsupported SOFT_BMC_TARGET: ${TARGET} (expected qemu or baremetal)" >&2
+    exit 1
+    ;;
+esac
 
 case "${ARCH}" in
   aarch64)
     DOCKER_PLATFORM="linux/arm64"
     RUST_TARGET="aarch64-unknown-linux-musl"
     EFI_STUB="/usr/lib/systemd/boot/efi/linuxaa64.efi.stub"
-    CONSOLE_ARG="console=ttyAMA0,115200"
-    EXTRA_KARGS=""
+    if [ "${TARGET}" = "baremetal" ]; then
+      CONSOLE_ARG="console=tty0 console=ttyAMA0,115200"
+      EXTRA_KARGS="modprobe.blacklist=nouveau,nvidia,amdgpu"
+    else
+      CONSOLE_ARG="console=ttyAMA0,115200"
+      EXTRA_KARGS=""
+    fi
     DEFAULT_CUSTOM_KERNEL=".cache/talos/${TALOS_VERSION}/vmlinuz-arm64"
     ;;
   x86_64)
     DOCKER_PLATFORM="linux/amd64"
     RUST_TARGET="x86_64-unknown-linux-musl"
     EFI_STUB="/usr/lib/systemd/boot/efi/linuxx64.efi.stub"
-    CONSOLE_ARG="console=ttyS0,115200"
-    # Required for kexec into Talos/4-level-paging x86_64 kernels (ADR-0002)
-    EXTRA_KARGS="no5lvl"
+    if [ "${TARGET}" = "baremetal" ]; then
+      CONSOLE_ARG="console=tty0 console=ttyS0,115200"
+      # Keep 4-level paging (ADR-0002) and avoid binding discrete GPUs for VFIO safety
+      EXTRA_KARGS="no5lvl modprobe.blacklist=nouveau,nvidia,amdgpu"
+    else
+      CONSOLE_ARG="console=ttyS0,115200"
+      # Required for kexec into Talos/4-level-paging x86_64 kernels (ADR-0002)
+      EXTRA_KARGS="no5lvl"
+    fi
     DEFAULT_CUSTOM_KERNEL=""
     ;;
   *)
@@ -42,16 +67,23 @@ BUILDER_IMAGE="soft-bmc-builder:${ARCH}"
 OUT_DIR="build/${ARCH}"
 
 mkdir -p "${REPO_ROOT}/${OUT_DIR}"
-if [ -z "${SOFT_BMC_KERNEL}" ] && [ -f "${REPO_ROOT}/${DEFAULT_CUSTOM_KERNEL}" ]; then
+if [ -z "${SOFT_BMC_KERNEL}" ] && [ -n "${DEFAULT_CUSTOM_KERNEL}" ] && [ -f "${REPO_ROOT}/${DEFAULT_CUSTOM_KERNEL}" ]; then
   SOFT_BMC_KERNEL="${DEFAULT_CUSTOM_KERNEL}"
 fi
 
-if ! docker image inspect "${BUILDER_IMAGE}" >/dev/null 2>&1; then
+if command -v sha256sum >/dev/null 2>&1; then
+  DOCKERFILE_SHA="$(sha256sum "${REPO_ROOT}/tools/builder/Dockerfile" | awk '{print $1}')"
+else
+  DOCKERFILE_SHA="$(shasum -a 256 "${REPO_ROOT}/tools/builder/Dockerfile" | awk '{print $1}')"
+fi
+CURRENT_LABEL="$(docker image inspect --format '{{index .Config.Labels "soft-bmc.dockerfile-sha256"}}' "${BUILDER_IMAGE}" 2>/dev/null || true)"
+
+if [ "${CURRENT_LABEL}" != "${DOCKERFILE_SHA}" ]; then
   echo "==> Building ${BUILDER_IMAGE} (${DOCKER_PLATFORM})..."
-  docker build --platform "${DOCKER_PLATFORM}" -t "${BUILDER_IMAGE}" "${REPO_ROOT}/tools/builder"
+  docker build --platform "${DOCKER_PLATFORM}"     --label "soft-bmc.dockerfile-sha256=${DOCKERFILE_SHA}"     -t "${BUILDER_IMAGE}" "${REPO_ROOT}/tools/builder"
 fi
 
-echo "==> Building soft-bmc UKI (${ARCH}, profile=${PROFILE}) inside ${BUILDER_IMAGE}..."
+echo "==> Building soft-bmc UKI (${ARCH}, target=${TARGET}, profile=${PROFILE}) inside ${BUILDER_IMAGE}..."
 docker run --rm \
   --platform "${DOCKER_PLATFORM}" \
   -v "${REPO_ROOT}:/workspace" \
@@ -60,6 +92,7 @@ docker run --rm \
   -w /workspace \
   -e "ARCH=${ARCH}" \
   -e "PROFILE=${PROFILE}" \
+  -e "TARGET=${TARGET}" \
   -e "RUST_TARGET=${RUST_TARGET}" \
   -e "EFI_STUB=${EFI_STUB}" \
   -e "CONSOLE_ARG=${CONSOLE_ARG}" \
@@ -80,16 +113,24 @@ docker run --rm \
     CRASHLOADER_BIN="${CARGO_TARGET_DIR}/${RUST_TARGET}/release/soft-bmc-crashloader"
     cp -f "${CRASHLOADER_BIN}" "${OUT_DIR}/soft-bmc-crashloader"
     chmod 0755 "${OUT_DIR}/soft-bmc-crashloader"
-    DEB_KERNEL="$(ls -1 /boot/vmlinuz-* | sort -V | tail -n 1)"
+
+    CLOUD_KERNEL="$(find /boot -maxdepth 1 -name "vmlinuz-*-cloud-*" | sort -V | tail -n 1 || true)"
+    FULL_KERNEL="$(find /boot -maxdepth 1 -name "vmlinuz-*" ! -name "*-cloud-*" | sort -V | tail -n 1 || true)"
+    DEB_KERNEL="${CLOUD_KERNEL:-${FULL_KERNEL}}"
     DEB_KVER="$(basename "${DEB_KERNEL}" | sed "s/^vmlinuz-//")"
+
     if [ -n "${SOFT_BMC_KERNEL:-}" ] && [ -f "${SOFT_BMC_KERNEL}" ]; then
       KERNEL="${SOFT_BMC_KERNEL}"
       KVER=""
       echo "Using custom UKI kernel: ${KERNEL} (generic target kernel: ${DEB_KERNEL})"
+    elif [ "${TARGET}" = "baremetal" ] && [ -n "${FULL_KERNEL}" ]; then
+      KERNEL="${FULL_KERNEL}"
+      KVER="$(basename "${FULL_KERNEL}" | sed "s/^vmlinuz-//")"
+      echo "Using Debian bare-metal kernel: ${KERNEL} (kver=${KVER})"
     else
       KERNEL="${DEB_KERNEL}"
       KVER="${DEB_KVER}"
-      echo "Using Debian kernel: ${KERNEL} (kver=${KVER})"
+      echo "Using Debian cloud kernel: ${KERNEL} (kver=${KVER})"
     fi
 
     # 1) Build soft-bmc initramfs
@@ -198,7 +239,15 @@ LVMCONF
         [ -f "${MOD_SRC}/${f}" ] && cp -f "${MOD_SRC}/${f}" "${MOD_DST}/${f}"
       done
 
-      for mod in virtio virtio_ring virtio_pci virtio_pci_modern_dev virtio_pci_legacy_dev virtio_mmio virtio_net virtio_blk virtio_rng failover net_failover efivarfs vfat fat nls_cp437 nls_ascii nls_iso8859_1 nls_utf8 dm_mod dm_snapshot ext4 xfs crc32c_generic libcrc32c; do
+      BASE_MODS="virtio virtio_ring virtio_pci virtio_pci_modern_dev virtio_pci_legacy_dev virtio_mmio virtio_net virtio_blk virtio_scsi virtio_rng failover net_failover efivarfs vfat fat nls_cp437 nls_ascii nls_iso8859_1 nls_utf8 dm_mod dm_snapshot ext4 xfs crc32c_generic libcrc32c"
+      if [ "${TARGET}" = "baremetal" ]; then
+        BM_MODS="nvme nvme_core ahci libahci sd_mod sr_mod usb_storage uas xhci_pci xhci_hcd ehci_pci ehci_hcd ohci_pci uhci_hcd usbhid hid_generic hid_multitouch e1000e e1000 igb igc ixgbe r8169 r8152 cdc_ether cdc_ncm ax88179_178a asix aqc111 smsc95xx alx tg3 bnx2 simpledrm efifb fbcon atkbd i8042 psmouse crc32c_intel"
+        ALL_MODS="${BASE_MODS} ${BM_MODS}"
+      else
+        ALL_MODS="${BASE_MODS}"
+      fi
+
+      for mod in ${ALL_MODS}; do
         for dep in $(modprobe -S "${KVER}" --show-depends "${mod}" 2>/dev/null | awk "/^insmod / {print \$2}"); do
           rel="${dep#*/lib/modules/${KVER}/}"
           mkdir -p "${MOD_DST}/$(dirname "${rel}")"
@@ -208,17 +257,42 @@ LVMCONF
       depmod -b "${ROOTFS}" "${KVER}"
     fi
 
-    cat > "${ROOTFS}/sbin/init-modules.sh" <<'"'"'MODSH'"'"'
+    if [ "${TARGET}" = "baremetal" ]; then
+      cat > "${ROOTFS}/sbin/init-modules.sh" <<'"'"'MODSH'"'"'
+#!/bin/busybox sh
+for m in xhci_pci ehci_pci usb_storage uas sd_mod nvme ahci virtio_pci virtio_mmio virtio_blk virtio_scsi virtio_rng efivarfs vfat nls_cp437 nls_ascii nls_utf8 dm_mod crc32c_generic ext4 xfs simpledrm efifb fbcon i8042 atkbd usbhid hid_generic e1000e e1000 igb igc ixgbe r8169 r8152 cdc_ether cdc_ncm ax88179_178a asix tg3 virtio_net; do
+  /sbin/modprobe -b "$m" 2>/dev/null || true
+done
+for alias in $(/bin/busybox cat /sys/bus/pci/devices/*/modalias 2>/dev/null); do
+  /sbin/modprobe -b "$alias" 2>/dev/null || true
+done
+/bin/busybox sleep 1
+for alias in $(/bin/busybox cat /sys/bus/usb/devices/*/modalias 2>/dev/null); do
+  /sbin/modprobe -b "$alias" 2>/dev/null || true
+done
+MODSH
+    else
+      cat > "${ROOTFS}/sbin/init-modules.sh" <<'"'"'MODSH'"'"'
 #!/bin/busybox sh
 for m in virtio_pci virtio_mmio virtio_net virtio_blk virtio_rng efivarfs vfat nls_cp437 nls_ascii dm_mod crc32c_generic ext4 xfs; do
   /sbin/modprobe "$m" 2>/dev/null || true
 done
 MODSH
+    fi
     chmod 0755 "${ROOTFS}/sbin/init-modules.sh"
 
     (cd "${ROOTFS}" && find . | cpio -o -H newc --quiet | zstd -19 -T0 > "${WORK}/initramfs.cpio.zst")
 
-    CMDLINE="${CONSOLE_ARG} ${EXTRA_KARGS} quiet loglevel=4 softbmc.profile=${PROFILE} softbmc.ipxe_url=${IPXE_URL} softbmc.wait=${WAIT_ONLY}"
+    CMDLINE="${CONSOLE_ARG} ${EXTRA_KARGS} quiet loglevel=4 softbmc.profile=${PROFILE} softbmc.wait=${WAIT_ONLY}"
+    if [ -n "${IPXE_URL}" ]; then
+      CMDLINE="${CMDLINE} softbmc.ipxe_url=${IPXE_URL}"
+    fi
+
+    if [ "${TARGET}" = "baremetal" ]; then
+      UKI_OUT="${OUT_DIR}/soft-bmc-baremetal-${PROFILE}.efi"
+    else
+      UKI_OUT="${OUT_DIR}/soft-bmc-${PROFILE}.efi"
+    fi
 
     ukify build \
       --linux="${KERNEL}" \
@@ -227,8 +301,8 @@ MODSH
       --stub="${EFI_STUB}" \
       --os-release="ID=soft-bmc
 NAME=soft-bmc
-PRETTY_NAME=soft-bmc (${PROFILE} ${ARCH})" \
-      --output="${OUT_DIR}/soft-bmc-${PROFILE}.efi"
+PRETTY_NAME=soft-bmc (${TARGET} ${PROFILE} ${ARCH})" \
+      --output="${UKI_OUT}"
 
     if [ "${ARCH}" = "aarch64" ]; then
       cp -f /usr/lib/systemd/boot/efi/systemd-bootaa64.efi "${OUT_DIR}/systemd-boot.efi"

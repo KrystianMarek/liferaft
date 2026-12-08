@@ -13,6 +13,7 @@ These are living documents — update them when configuration changes.
 | Runbook | Description |
 |---------|-------------|
 | [wiki-lint.md](wiki-lint.md) | Health-check the `doc/` LLM Wiki: freshness, contradictions, orphans, coverage, ticket↔wiki consistency |
+| [usb-bootstrap.md](usb-bootstrap.md) | Build, customize, flash via `dd`, and verify the bare-metal USB bootstrap image |
 
 ## Runbook Template
 

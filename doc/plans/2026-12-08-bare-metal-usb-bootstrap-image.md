@@ -81,21 +81,22 @@ without a built-in BMC or BIOS/UEFI iPXE support.
 
 ## Tasks
 
-- [ ] **M1 — Bare-metal kernel & module builder:** Update
+- [x] **M1 — Bare-metal kernel & module builder:** Update
   `tools/builder/Dockerfile` and `scripts/build-uki.sh` to support
   `TARGET=baremetal` with `linux-image-amd64` (and `aarch64` 48-bit VA),
   NVMe/SATA/USB/wired-NIC/framebuffer/keyboard modules, and `console=tty0`.
-- [ ] **M2 — USB-aware `soft-bmc-agent` & booted-disk guard:** Implement
+- [x] **M2 — USB-aware `soft-bmc-agent` & booted-disk guard:** Implement
   multi-NIC carrier-aware DHCP + static config, `LoaderDevicePartUUID` ESP
   config loader (`/soft-bmc/config.env` + key-only `authorized_keys`), `tty0`
   status banner, and booted-USB protection in `soft-bmc-core` / `soft-bmc-agent`
   with unit tests.
-- [ ] **M3 — `dd`-able USB image builder:** Create `scripts/build-usb-image.sh`
+- [x] **M3 — `dd`-able USB image builder:** Create `scripts/build-usb-image.sh`
   (512 MiB 4 KiB-cluster FAT32 ESP GPT image) and wire `make build-usb`.
-- [ ] **M4 — Automated QEMU UEFI USB + NVMe verification & regression:** Add
+- [x] **M4 — Automated QEMU UEFI USB + NVMe verification & regression:** Add
   `scripts/test-qemu-usb.sh` (`make test-qemu-usb`), verify zero regressions on
   `cargo test`, `test-qemu-kexec`, `test-qemu-crashkernel`, and `test-qemu-lvm`,
-  and document the USB `dd` flashing workflow.
+  and document the USB `dd` flashing workflow in
+  [doc/runbooks/usb-bootstrap.md](../runbooks/usb-bootstrap.md).
 
 ## Milestones
 

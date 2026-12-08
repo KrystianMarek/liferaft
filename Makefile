@@ -1,19 +1,21 @@
 ARCH ?= aarch64
 PROFILE ?= dev
 
-.PHONY: help lint test-unit build-uki build-disk qemu-boot test-qemu-generic test-qemu-talos test-qemu-crash-generic test-qemu-crash-talos test-qemu-lvm clean
+.PHONY: help lint test-unit build-uki build-disk build-usb qemu-boot test-qemu-generic test-qemu-talos test-qemu-crash-generic test-qemu-crash-talos test-qemu-lvm test-qemu-usb clean
 
 help:
 	@echo "soft-bmc development & QEMU virtual target pipeline"
 	@echo "  make test-unit                     Run Rust workspace unit tests"
 	@echo "  make build-uki ARCH=aarch64|x86_64 Build soft-bmc UKI via Docker builder"
 	@echo "  make build-disk ARCH=aarch64|x86_64 Build EFI-only GRUB-less GPT ESP disk"
+	@echo "  make build-usb ARCH=x86_64|aarch64 Build dd-able bare-metal USB bootstrap image"
 	@echo "  make qemu-boot ARCH=aarch64|x86_64 Boot QEMU UEFI virtual target interactively"
 	@echo "  make test-qemu-generic ARCH=...    E2E QEMU test: UKI -> iPXE -> kexec generic Linux"
 	@echo "  make test-qemu-talos ARCH=...      E2E QEMU test: UKI -> iPXE -> kexec Talos Linux"
 	@echo "  make test-qemu-crash-generic ...   E2E QEMU test: Generic Linux panic -> soft-bmc crash UKI"
 	@echo "  make test-qemu-crash-talos ...     E2E QEMU test: Talos Linux panic -> soft-bmc crash UKI"
 	@echo "  make test-qemu-lvm ARCH=...        E2E QEMU test: LVM partitioning, OS positioning, resize & Talos hybrid"
+	@echo "  make test-qemu-usb ARCH=x86_64     E2E QEMU test: USB bootstrap image + NVMe + e1000e + key-only SSH"
 
 lint:
 	cargo fmt --all -- --check
@@ -27,6 +29,10 @@ build-uki:
 
 build-disk: build-uki
 	./scripts/build-esp-disk.sh $(ARCH)
+
+build-usb:
+	SOFT_BMC_TARGET=baremetal ./scripts/build-uki.sh $(ARCH)
+	./scripts/build-usb-image.sh $(ARCH)
 
 qemu-boot:
 	./scripts/qemu-run.sh --arch $(ARCH)
@@ -49,6 +55,9 @@ test-qemu-crash-talos: build-disk
 LVM_MODE ?= all
 test-qemu-lvm: build-disk
 	./scripts/test-qemu-lvm.sh $(LVM_MODE) $(ARCH)
+
+test-qemu-usb: build-usb
+	./scripts/test-qemu-usb.sh $(ARCH)
 
 clean:
 	rm -rf build/

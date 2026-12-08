@@ -50,4 +50,17 @@ RUN set -eux; \
     apt-get install -y --no-install-recommends squashfs-tools lvm2 e2fsprogs xfsprogs; \
     rm -rf /var/lib/apt/lists/*
 
+# Full bare-metal kernels & drivers (NVMe, USB, wired/USB-C NICs, framebuffer)
+# installed alongside the lean cloud kernels used for QEMU CI builds.
+RUN set -eux; \
+    arch="$(dpkg --print-architecture)"; \
+    case "$arch" in \
+      arm64) bm_kpkg="linux-image-arm64" ;; \
+      amd64) bm_kpkg="linux-image-amd64" ;; \
+      *) echo "Unsupported arch: $arch" >&2; exit 1 ;; \
+    esac; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends "$bm_kpkg"; \
+    rm -rf /var/lib/apt/lists/*
+
 WORKDIR /workspace

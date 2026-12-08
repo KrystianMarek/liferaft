@@ -4,13 +4,25 @@ Current progress snapshot — the narrative complement to `bd status`. Refresh o
 any status change and during each [wiki-lint](runbooks/wiki-lint.md) pass. For
 the live work queue, run `bd ready` and `bd status`.
 
-_Last updated: 2026-12-07_
+_Last updated: 2026-12-08_
 
 ## In Progress
 
 - `soft-bmc-arch` (P1 epic) — Phase 0 architecture design & spikes active (4/6 child tasks complete).
 
 ## Done Recently
+
+- Completed `soft-bmc-usb-bootstrap`: built the `dd`-able bare-metal USB
+  bootstrap image pipeline (`make build-usb ARCH=x86_64`, 520 MiB raw GPT with a
+  512 MiB 4 KiB-cluster FAT32 ESP `SOFTBMC-USB`), bare-metal `TARGET=baremetal`
+  UKI (`26.8 MiB` `x86_64` with `linux-image-amd64`, NVMe/SATA/USB storage,
+  wired/USB-C NICs, `simpledrm`/`fbcon`, keyboard, GPU blacklist),
+  `LoaderDevicePartUUID`-aware runtime `/soft-bmc/config.env` and key-only SSH
+  `/soft-bmc/authorized_keys`, multi-NIC carrier-aware DHCP with background
+  retry, `tty0` status banner, and HTTP `422` booted-USB wipe protection.
+  Passed full automated QEMU UEFI E2E (`make test-qemu-usb ARCH=x86_64`) with
+  virtual xHCI USB storage, blank 2 GiB NVMe, and Intel `e1000e` NIC (see
+  [doc/runbooks/usb-bootstrap.md](runbooks/usb-bootstrap.md)).
 
 - Completed `soft-bmc-arch-lvm`: implemented declarative YAML/JSON
   `StorageTemplate` engine (`soft-bmc-core::storage`), live GPT/LVM/FS

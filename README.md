@@ -59,6 +59,10 @@ make test-qemu-crash-talos   ARCH=x86_64  CRASHKERNEL=128M
 # E2E generic LVM provisioning, OS positioning, resize & Talos hybrid GPT+LVM
 make test-qemu-lvm ARCH=aarch64
 make test-qemu-lvm ARCH=x86_64
+
+# Build & E2E-verify the dd-able bare-metal USB bootstrap stick (USB + NVMe + e1000e)
+make build-usb     ARCH=x86_64
+make test-qemu-usb ARCH=x86_64
 ```
 
 ## Documentation
@@ -75,5 +79,6 @@ LLM Wiki under [`doc/`](doc/index.md):
 - [QEMU UEFI & `kexec` Spike](doc/development/2026-12-06-qemu-kexec-spike.md) — E2E EFI-only iPXE/`kexec` results (`aarch64` & `x86_64`)
 - [Crash-Kernel Recovery Spike](doc/development/2026-12-07-crashkernel-spike.md) — `rdinit` pre-init `KEXEC_FILE_ON_CRASH` and `crashkernel=` RAM sweep
 - [LVM Storage Template Spike](doc/development/2026-12-07-lvm-storage-spike.md) — declarative LVM engine, OS positioning, safe resize & Talos hybrid GPT+LVM
+- [Bare-Metal USB Bootstrap Runbook](doc/runbooks/usb-bootstrap.md) — build, customize, `dd`-flash, and verify the bare-metal USB bootstrap stick
 - [Ecosystem Analysis](doc/development/2026-12-06-ecosystem-analysis.md) — code-level review of 10 related open-source projects
 - [AGENTS.md](AGENTS.md) — workflow, issue tracking (`bd`), and wiki conventions

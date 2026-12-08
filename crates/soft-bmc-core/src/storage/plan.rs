@@ -660,6 +660,7 @@ mod tests {
                 name: "vda".to_string(),
                 size_bytes: disk_gib * 1024 * MIB,
                 sector_size: 512,
+                removable: false,
                 has_gpt: true,
                 last_usable_lba: (disk_gib * 1024 * MIB / 512) - 34,
                 partitions: vec![GptPartInfo {

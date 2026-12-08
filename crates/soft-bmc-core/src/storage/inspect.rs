@@ -20,6 +20,8 @@ pub struct DiskInfo {
     pub name: String,
     pub size_bytes: u64,
     pub sector_size: u64,
+    #[serde(default)]
+    pub removable: bool,
     pub has_gpt: bool,
     pub last_usable_lba: u64,
     pub partitions: Vec<GptPartInfo>,
@@ -116,6 +118,9 @@ fn inspect_disks() -> Result<Vec<DiskInfo>, String> {
                 .unwrap_or(512);
         let size_bytes = size_sectors.saturating_mul(512);
         let path = format!("/dev/{name}");
+        let removable = std::fs::read_to_string(format!("/sys/block/{name}/removable"))
+            .map(|s| s.trim() == "1")
+            .unwrap_or(false);
 
         let (has_gpt, last_usable_lba, partitions) =
             parse_gpt_table(Path::new(&path), &name, sector_size).unwrap_or((false, 0, Vec::new()));
@@ -125,6 +130,7 @@ fn inspect_disks() -> Result<Vec<DiskInfo>, String> {
             name,
             size_bytes,
             sector_size,
+            removable,
             has_gpt,
             last_usable_lba,
             partitions,
