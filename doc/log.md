@@ -13,6 +13,10 @@ Timeline: `grep "^## \[" doc/log.md | head`.
 
 ---
 
+## [2026-12-08] progress | Drafted bare-metal USB Wi-Fi bootstrap plan (`soft-bmc-usb-wifi`)
+
+- Created `bd` ticket `soft-bmc-usb-wifi` (P1) and saved implementation plan to [doc/plans/2026-12-08-bare-metal-usb-wifi-bootstrap.md](plans/2026-12-08-bare-metal-usb-wifi-bootstrap.md) covering `wpa_supplicant`, `rfkill`, `wireless-regdb`, Wi-Fi kernel modules and Intel/Broadcom firmware in `TARGET=baremetal`, gitignored `SOFT_BMC_WIFI_FILE` injection into `/soft-bmc/wifi.env`, and wired-first Wi-Fi fallback in `soft-bmc-agent`.
+
 ## [2026-12-08] progress | Completed bare-metal USB bootstrap image & QEMU USB+NVMe E2E (`soft-bmc-usb-bootstrap`)
 
 - Implemented `SOFT_BMC_TARGET=baremetal` in `tools/builder/Dockerfile` and `scripts/build-uki.sh` (full `linux-image-amd64`/`linux-image-arm64` kernels, NVMe/SATA/USB storage, wired & USB-C Ethernet drivers, `simpledrm`/`fbcon`/keyboard, `console=tty0`, GPU blacklist, and automatic Dockerfile SHA-256 rebuild check), producing a `26.8 MiB` `x86_64` bare-metal UKI.
