@@ -7,7 +7,8 @@ use soft_bmc_core::esp::{
 use soft_bmc_core::ipxe::{evaluate, BootSpec, EvalContext, IpxeAction};
 use soft_bmc_core::kexec::kexec_file_load_and_boot;
 use soft_bmc_core::storage::{
-    apply_plan, inspect_storage, plan_storage_with_policy, StoragePolicy, StorageTemplate,
+    apply_plan_detailed, inspect_storage, plan_storage_with_policy, ApplyOutcome, ApplyReport,
+    StoragePlan, StoragePolicy, StorageState, StorageTemplate,
 };
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -528,10 +529,12 @@ struct KexecRequest {
     ipxe_url: Option<String>,
 }
 
+#[derive(Debug, Default)]
 struct HttpRequest {
     method: String,
     path: String,
     query: String,
+    headers: HashMap<String, String>,
     body: String,
 }
 
@@ -563,11 +566,15 @@ fn read_http_request(stream: &mut TcpStream) -> Option<HttpRequest> {
     };
 
     let mut content_len: usize = 0;
+    let mut headers = HashMap::new();
     for line in lines {
         if let Some((k, v)) = line.split_once(':') {
-            if k.trim().eq_ignore_ascii_case("content-length") {
-                content_len = v.trim().parse().unwrap_or(0).min(256 * 1024);
+            let key = k.trim().to_ascii_lowercase();
+            let val = v.trim().to_string();
+            if key == "content-length" {
+                content_len = val.parse().unwrap_or(0).min(256 * 1024);
             }
+            headers.insert(key, val);
         }
     }
 
@@ -587,17 +594,139 @@ fn read_http_request(stream: &mut TcpStream) -> Option<HttpRequest> {
         method,
         path,
         query,
+        headers,
         body: String::from_utf8_lossy(&body_bytes).into_owned(),
     })
 }
 
-fn query_flag_true(query: &str, key: &str) -> bool {
-    query.split('&').any(|pair| {
-        if let Some((k, v)) = pair.split_once('=') {
-            k == key && (v == "1" || v.eq_ignore_ascii_case("true"))
-        } else {
-            pair == key
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct StorageApplyIntent {
+    commit: bool,
+    plan_digest: Option<String>,
+    state_digest: Option<String>,
+}
+
+fn parse_strict_bool(raw: &str, key: &str) -> Result<bool, String> {
+    match raw.to_ascii_lowercase().as_str() {
+        "true" | "1" => Ok(true),
+        "false" | "0" => Ok(false),
+        _ => Err(format!(
+            "invalid boolean value '{raw}' for query parameter '{key}' (expected true/false or 1/0)"
+        )),
+    }
+}
+
+fn validate_sha256_hex(raw: &str, name: &str) -> Result<String, String> {
+    let normalized = raw.trim().to_ascii_lowercase();
+    if normalized.len() != 64 || !normalized.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(format!(
+            "invalid {name} '{raw}' (expected 64-character SHA-256 hex digest)"
+        ));
+    }
+    Ok(normalized)
+}
+
+fn parse_storage_apply_intent(
+    query: &str,
+    headers: &HashMap<String, String>,
+) -> Result<StorageApplyIntent, String> {
+    let mut confirm: Option<bool> = None;
+    let mut dry_run: Option<bool> = None;
+    let mut q_plan_digest: Option<String> = None;
+    let mut q_state_digest: Option<String> = None;
+
+    if !query.is_empty() {
+        for pair in query.split('&') {
+            if pair.is_empty() {
+                continue;
+            }
+            let (k, v) = pair
+                .split_once('=')
+                .ok_or_else(|| format!("malformed query parameter '{pair}': expected key=value"))?;
+            match k {
+                "confirm" => {
+                    if confirm.is_some() {
+                        return Err("duplicate query parameter 'confirm'".to_string());
+                    }
+                    confirm = Some(parse_strict_bool(v, "confirm")?);
+                }
+                "dry_run" => {
+                    if dry_run.is_some() {
+                        return Err("duplicate query parameter 'dry_run'".to_string());
+                    }
+                    dry_run = Some(parse_strict_bool(v, "dry_run")?);
+                }
+                "plan_digest" => {
+                    if q_plan_digest.is_some() {
+                        return Err("duplicate query parameter 'plan_digest'".to_string());
+                    }
+                    q_plan_digest = Some(validate_sha256_hex(v, "plan_digest")?);
+                }
+                "state_digest" => {
+                    if q_state_digest.is_some() {
+                        return Err("duplicate query parameter 'state_digest'".to_string());
+                    }
+                    q_state_digest = Some(validate_sha256_hex(v, "state_digest")?);
+                }
+                other => {
+                    return Err(format!(
+                        "unsupported query parameter '{other}' on POST /v1/storage/apply"
+                    ));
+                }
+            }
         }
+    }
+
+    let h_plan_digest = match headers.get("x-soft-bmc-plan-digest") {
+        Some(v) => Some(validate_sha256_hex(v, "X-Soft-BMC-Plan-Digest")?),
+        None => None,
+    };
+    let h_state_digest = match headers.get("x-soft-bmc-state-digest") {
+        Some(v) => Some(validate_sha256_hex(v, "X-Soft-BMC-State-Digest")?),
+        None => None,
+    };
+
+    let plan_digest = match (q_plan_digest, h_plan_digest) {
+        (Some(q), Some(h)) if q != h => {
+            return Err(
+                "conflicting plan_digest query parameter and X-Soft-BMC-Plan-Digest header"
+                    .to_string(),
+            );
+        }
+        (Some(q), _) => Some(q),
+        (None, Some(h)) => Some(h),
+        (None, None) => None,
+    };
+    let state_digest = match (q_state_digest, h_state_digest) {
+        (Some(q), Some(h)) if q != h => {
+            return Err(
+                "conflicting state_digest query parameter and X-Soft-BMC-State-Digest header"
+                    .to_string(),
+            );
+        }
+        (Some(q), _) => Some(q),
+        (None, Some(h)) => Some(h),
+        (None, None) => None,
+    };
+
+    if confirm == Some(true) && dry_run == Some(true) {
+        return Err(
+            "conflicting parameters: confirm=true cannot be combined with dry_run=true".to_string(),
+        );
+    }
+
+    let commit = confirm == Some(true);
+    if commit && plan_digest.is_none() && state_digest.is_none() {
+        return Err(
+            "confirm=true requires plan_digest (or X-Soft-BMC-Plan-Digest) or state_digest (or X-Soft-BMC-State-Digest)"
+                .to_string(),
+        );
+    }
+
+    Ok(StorageApplyIntent {
+        commit,
+        plan_digest,
+        state_digest,
     })
 }
 
@@ -642,6 +771,7 @@ fn start_status_server(
     boot_media: BootMediaStatus,
     storage_policy: StoragePolicy,
 ) {
+    let storage_lock = Arc::new(Mutex::new(()));
     thread::spawn(move || {
         let Ok(listener) = TcpListener::bind("0.0.0.0:8443") else {
             eprintln!("[SOFT-BMC] WARN could not bind status HTTP listener on :8443");
@@ -655,7 +785,7 @@ fn start_status_server(
             };
 
             let (status_line, body) =
-                handle_http_request(&req, &status, &boot_media, &storage_policy);
+                handle_http_request(&req, &status, &boot_media, &storage_policy, &storage_lock);
 
             let resp = format!(
                 "{status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -687,11 +817,20 @@ fn check_boot_media_allows_target(
     Ok(())
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct StorageInspectResponse {
+    state_digest: String,
+    #[serde(flatten)]
+    state: StorageState,
+}
+
 fn handle_http_request(
     req: &HttpRequest,
     status: &Arc<Mutex<AgentStatus>>,
     boot_media: &BootMediaStatus,
     storage_policy: &StoragePolicy,
+    storage_lock: &Arc<Mutex<()>>,
 ) -> (&'static str, String) {
     match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/v1/diagnostics/crash") => {
@@ -708,10 +847,16 @@ fn handle_http_request(
             }
         }
         ("GET", "/v1/storage/inspect") => match inspect_storage() {
-            Ok(state) => (
-                "HTTP/1.1 200 OK",
-                serde_json::to_string_pretty(&state).unwrap_or_else(|_| "{}".to_string()),
-            ),
+            Ok(state) => {
+                let resp = StorageInspectResponse {
+                    state_digest: state.state_digest(),
+                    state,
+                };
+                (
+                    "HTTP/1.1 200 OK",
+                    serde_json::to_string_pretty(&resp).unwrap_or_else(|_| "{}".to_string()),
+                )
+            }
             Err(e) => ("HTTP/1.1 500 Internal Server Error", json_error(e)),
         },
         ("POST", "/v1/storage/plan") => {
@@ -746,50 +891,14 @@ fn handle_http_request(
                 ),
             }
         }
-        ("POST", "/v1/storage/apply") => {
-            let dry_run = query_flag_true(&req.query, "dry_run");
-            let tpl = match StorageTemplate::parse_str(&req.body) {
-                Ok(t) => t,
-                Err(e) => return ("HTTP/1.1 400 Bad Request", json_error(e.to_string())),
-            };
-            if let Err(reason) =
-                check_boot_media_allows_target(boot_media, tpl.spec.disk.by_path.as_deref())
-            {
-                return ("HTTP/1.1 422 Unprocessable Entity", json_error(reason));
-            }
-            let state = match inspect_storage() {
-                Ok(s) => s,
-                Err(e) => return ("HTTP/1.1 500 Internal Server Error", json_error(e)),
-            };
-            let plan = match plan_storage_with_policy(&tpl, &state, storage_policy) {
-                Ok(p) => p,
-                Err(e) => {
-                    return (
-                        "HTTP/1.1 422 Unprocessable Entity",
-                        json_error(e.to_string()),
-                    )
-                }
-            };
-            if let Err(reason) = check_boot_media_allows_target(boot_media, Some(&plan.target_disk))
-            {
-                return ("HTTP/1.1 422 Unprocessable Entity", json_error(reason));
-            }
-            match apply_plan(&plan, dry_run) {
-                Ok(report) => {
-                    let post_state = inspect_storage().ok();
-                    let payload = serde_json::json!({
-                        "plan": plan,
-                        "report": report,
-                        "state": post_state,
-                    });
-                    (
-                        "HTTP/1.1 200 OK",
-                        serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_string()),
-                    )
-                }
-                Err(e) => ("HTTP/1.1 500 Internal Server Error", json_error(e)),
-            }
-        }
+        ("POST", "/v1/storage/apply") => handle_storage_apply(
+            req,
+            boot_media,
+            storage_policy,
+            storage_lock,
+            inspect_storage,
+            apply_plan_detailed,
+        ),
         ("POST", "/v1/boot/kexec") => {
             let parsed_url = if req.body.trim().is_empty() {
                 None
@@ -832,6 +941,139 @@ fn handle_http_request(
             )
         }
     }
+}
+
+fn handle_storage_apply<FInspect, FApply>(
+    req: &HttpRequest,
+    boot_media: &BootMediaStatus,
+    storage_policy: &StoragePolicy,
+    storage_lock: &Arc<Mutex<()>>,
+    mut inspect_fn: FInspect,
+    mut apply_fn: FApply,
+) -> (&'static str, String)
+where
+    FInspect: FnMut() -> Result<StorageState, String>,
+    FApply: FnMut(&StoragePlan, bool) -> ApplyReport,
+{
+    let intent = match parse_storage_apply_intent(&req.query, &req.headers) {
+        Ok(i) => i,
+        Err(e) => return ("HTTP/1.1 400 Bad Request", json_error(e)),
+    };
+    let tpl = match StorageTemplate::parse_str(&req.body) {
+        Ok(t) => t,
+        Err(e) => return ("HTTP/1.1 400 Bad Request", json_error(e.to_string())),
+    };
+    if let Err(reason) =
+        check_boot_media_allows_target(boot_media, tpl.spec.disk.by_path.as_deref())
+    {
+        return ("HTTP/1.1 422 Unprocessable Entity", json_error(reason));
+    }
+
+    if !intent.commit {
+        let state = match inspect_fn() {
+            Ok(s) => s,
+            Err(e) => return ("HTTP/1.1 500 Internal Server Error", json_error(e)),
+        };
+        let plan = match plan_storage_with_policy(&tpl, &state, storage_policy) {
+            Ok(p) => p,
+            Err(e) => {
+                return (
+                    "HTTP/1.1 422 Unprocessable Entity",
+                    json_error(e.to_string()),
+                );
+            }
+        };
+        if let Err(reason) = check_boot_media_allows_target(boot_media, Some(&plan.target_disk)) {
+            return ("HTTP/1.1 422 Unprocessable Entity", json_error(reason));
+        }
+        let report = apply_fn(&plan, true);
+        let payload = serde_json::json!({
+            "outcome": report.outcome,
+            "stateDigest": plan.state_digest,
+            "planDigest": plan.plan_digest,
+            "plan": plan,
+            "report": report,
+            "state": state,
+        });
+        return (
+            "HTTP/1.1 200 OK",
+            serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_string()),
+        );
+    }
+
+    // Serialize live storage mutations; fail fast with 409 Conflict if another
+    // storage apply is already in flight.
+    let _guard = match storage_lock.try_lock() {
+        Ok(g) => g,
+        Err(_) => {
+            return (
+                "HTTP/1.1 409 Conflict",
+                json_error("another storage apply mutation is already in progress"),
+            );
+        }
+    };
+
+    let live_state = match inspect_fn() {
+        Ok(s) => s,
+        Err(e) => return ("HTTP/1.1 500 Internal Server Error", json_error(e)),
+    };
+    let live_state_digest = live_state.state_digest();
+    let live_plan = match plan_storage_with_policy(&tpl, &live_state, storage_policy) {
+        Ok(p) => p,
+        Err(e) => {
+            return (
+                "HTTP/1.1 422 Unprocessable Entity",
+                json_error(e.to_string()),
+            );
+        }
+    };
+    if let Err(reason) = check_boot_media_allows_target(boot_media, Some(&live_plan.target_disk)) {
+        return ("HTTP/1.1 422 Unprocessable Entity", json_error(reason));
+    }
+
+    let state_mismatch = intent
+        .state_digest
+        .as_deref()
+        .is_some_and(|expected| expected != live_state_digest);
+    let plan_mismatch = intent
+        .plan_digest
+        .as_deref()
+        .is_some_and(|expected| expected != live_plan.plan_digest);
+
+    if state_mismatch || plan_mismatch {
+        let payload = serde_json::json!({
+            "error": "storage state or plan drifted since inspection; re-inspect and re-plan before applying",
+            "expectedStateDigest": intent.state_digest,
+            "actualStateDigest": live_state_digest,
+            "expectedPlanDigest": intent.plan_digest,
+            "actualPlanDigest": live_plan.plan_digest,
+        });
+        return (
+            "HTTP/1.1 409 Conflict",
+            serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_string()),
+        );
+    }
+
+    let report = apply_fn(&live_plan, false);
+    let post_state = inspect_fn().ok();
+    let post_state_digest = post_state.as_ref().map(StorageState::state_digest);
+    let payload = serde_json::json!({
+        "outcome": report.outcome,
+        "stateDigest": post_state_digest.unwrap_or_else(|| live_plan.state_digest.clone()),
+        "planDigest": live_plan.plan_digest,
+        "plan": live_plan,
+        "report": report,
+        "state": post_state,
+        "error": report.error,
+    });
+    let status_line = match report.outcome {
+        ApplyOutcome::Committed | ApplyOutcome::Preview => "HTTP/1.1 200 OK",
+        ApplyOutcome::PartialFailure => "HTTP/1.1 500 Internal Server Error",
+    };
+    (
+        status_line,
+        serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_string()),
+    )
 }
 
 fn parse_proc_cmdline() -> HashMap<String, String> {
@@ -1548,5 +1790,246 @@ mod tests {
             esp: sample_esp("/dev/nvme0n1", DiskTransport::Nvme),
         };
         assert!(check_boot_media_allows_target(&nvme, Some("/dev/nvme0n1")).is_ok());
+    }
+
+    #[test]
+    fn storage_apply_defaults_to_preview_enforces_digests_400_409_and_partial_failure() {
+        use soft_bmc_core::storage::{
+            DiskInfo, EspAttestation, EspObservationStatus, FsProbeStatus, GptPartInfo,
+            StorageProbes, GPT_ESP_TYPE_GUID_STR, MIB,
+        };
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let sample_state = |disk_gib: u64| StorageState {
+            probe_complete: true,
+            probes: StorageProbes::default(),
+            disks: vec![DiskInfo {
+                path: "/dev/vda".to_string(),
+                name: "vda".to_string(),
+                size_bytes: disk_gib * 1024 * MIB,
+                sector_size: 512,
+                removable: false,
+                transport: DiskTransport::Virtio,
+                has_gpt: true,
+                disk_guid: Some("11111111-1111-1111-1111-111111111111".to_string()),
+                gpt_header_valid: true,
+                backup_gpt_valid: true,
+                backup_at_disk_end: true,
+                gpt_errors: vec![],
+                esp_attestation: Some(EspAttestation {
+                    part_number: 1,
+                    part_path: "/dev/vda1".to_string(),
+                    part_uuid: "22222222-2222-2222-2222-222222222222".to_string(),
+                    start_lba: 2048,
+                    end_lba: 526335,
+                    start_byte: 2048 * 512,
+                    end_byte: 526336 * 512 - 1,
+                    size_bytes: 256 * MIB,
+                    raw_sha256: Some("a".repeat(64)),
+                    observation_status: EspObservationStatus::Observed,
+                    observation_error: None,
+                }),
+                last_usable_lba: (disk_gib * 1024 * MIB / 512) - 34,
+                partitions: vec![GptPartInfo {
+                    number: 1,
+                    path: "/dev/vda1".to_string(),
+                    name: "EFI System Partition".to_string(),
+                    type_guid: GPT_ESP_TYPE_GUID_STR.to_string(),
+                    part_uuid: "22222222-2222-2222-2222-222222222222".to_string(),
+                    start_lba: 2048,
+                    end_lba: 526335,
+                    start_byte: 2048 * 512,
+                    end_byte: 526336 * 512 - 1,
+                    size_bytes: 256 * MIB,
+                    is_esp: true,
+                    detected_fs: Some("vfat".to_string()),
+                    fs_probe_status: FsProbeStatus::Probed,
+                }],
+            }],
+            pvs: vec![],
+            vgs: vec![],
+            lvs: vec![],
+        };
+
+        let tpl_yaml = r#"
+apiVersion: soft-bmc.io/v1alpha1
+kind: StorageTemplate
+metadata:
+  name: test-apply
+spec:
+  disk:
+    byPath: /dev/vda
+  esp:
+    preserve: true
+    minSizeMiB: 256
+  lvm:
+    volumeGroup: vg_sys
+    logicalVolumes:
+      - name: root
+        size: 512MiB
+        filesystem: ext4
+"#;
+        let boot_media = BootMediaStatus::Proven {
+            esp: sample_esp("/dev/vda", DiskTransport::Virtio),
+        };
+        let policy = StoragePolicy::default();
+        let lock = Arc::new(Mutex::new(()));
+        let writes = AtomicUsize::new(0);
+
+        // 1) Default POST /v1/storage/apply (no confirm) returns preview and executes 0 writes.
+        let req_default = HttpRequest {
+            method: "POST".to_string(),
+            path: "/v1/storage/apply".to_string(),
+            body: tpl_yaml.to_string(),
+            ..Default::default()
+        };
+        let (code, body) = handle_storage_apply(
+            &req_default,
+            &boot_media,
+            &policy,
+            &lock,
+            || Ok(sample_state(2)),
+            |plan, dry| {
+                assert!(dry);
+                apply_plan_detailed(plan, true)
+            },
+        );
+        assert_eq!(code, "HTTP/1.1 200 OK");
+        let parsed: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(parsed["outcome"], "preview");
+        let plan_digest = parsed["planDigest"].as_str().unwrap().to_string();
+        assert_eq!(plan_digest.len(), 64);
+
+        // 2) Malformed query or confirm=true without digest returns 400 Bad Request.
+        for bad_q in [
+            "confirm=maybe",
+            "confirm=true",
+            "confirm=true&dry_run=true",
+            "unknown=1",
+            "confirm=true&plan_digest=not-a-sha",
+        ] {
+            let req = HttpRequest {
+                method: "POST".to_string(),
+                path: "/v1/storage/apply".to_string(),
+                query: bad_q.to_string(),
+                body: tpl_yaml.to_string(),
+                ..Default::default()
+            };
+            let (code, _) = handle_storage_apply(
+                &req,
+                &boot_media,
+                &policy,
+                &lock,
+                || Ok(sample_state(2)),
+                |_, _| panic!("apply must not run on 400"),
+            );
+            assert_eq!(code, "HTTP/1.1 400 Bad Request", "query={bad_q}");
+        }
+
+        // 3) Stale digest (disk grew from 2 GiB to 4 GiB) returns 409 Conflict and 0 writes.
+        let req_stale = HttpRequest {
+            method: "POST".to_string(),
+            path: "/v1/storage/apply".to_string(),
+            query: format!("confirm=true&plan_digest={plan_digest}"),
+            body: tpl_yaml.to_string(),
+            ..Default::default()
+        };
+        let (code, body) = handle_storage_apply(
+            &req_stale,
+            &boot_media,
+            &policy,
+            &lock,
+            || Ok(sample_state(4)),
+            |_, _| panic!("apply must not run on drift"),
+        );
+        assert_eq!(code, "HTTP/1.1 409 Conflict");
+        let conflict: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(conflict["expectedPlanDigest"], plan_digest);
+        assert_ne!(conflict["actualPlanDigest"], plan_digest);
+
+        // 4) Matching digest via header commits and returns 200 with outcome=committed.
+        let mut hdrs = HashMap::new();
+        hdrs.insert("x-soft-bmc-plan-digest".to_string(), plan_digest.clone());
+        let req_commit = HttpRequest {
+            method: "POST".to_string(),
+            path: "/v1/storage/apply".to_string(),
+            query: "confirm=true".to_string(),
+            headers: hdrs,
+            body: tpl_yaml.to_string(),
+        };
+        let (code, body) = handle_storage_apply(
+            &req_commit,
+            &boot_media,
+            &policy,
+            &lock,
+            || Ok(sample_state(2)),
+            |plan, dry| {
+                assert!(!dry);
+                writes.fetch_add(1, Ordering::SeqCst);
+                ApplyReport {
+                    outcome: ApplyOutcome::Committed,
+                    template_name: plan.template_name.clone(),
+                    target_disk: plan.target_disk.clone(),
+                    esp_partition: plan.esp_partition.clone(),
+                    esp_before: plan.esp_before.clone(),
+                    esp_after: Some(plan.esp_before.clone()),
+                    esp_verified_unchanged: true,
+                    dry_run: false,
+                    actions_planned: plan.actions.len(),
+                    actions_executed: plan.actions.len(),
+                    failed_action_index: None,
+                    failed_action: None,
+                    error: None,
+                    log: vec!["OK".to_string()],
+                }
+            },
+        );
+        assert_eq!(code, "HTTP/1.1 200 OK");
+        assert_eq!(writes.load(Ordering::SeqCst), 1);
+        let ok_json: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(ok_json["outcome"], "committed");
+
+        // 5) Concurrent mutation lock held -> 409 Conflict.
+        let _held = lock.lock().unwrap();
+        let (code, _) = handle_storage_apply(
+            &req_commit,
+            &boot_media,
+            &policy,
+            &lock,
+            || Ok(sample_state(2)),
+            |_, _| panic!("apply must not run while locked"),
+        );
+        assert_eq!(code, "HTTP/1.1 409 Conflict");
+        drop(_held);
+
+        // 6) Partial failure returns 500 with structured outcome=partial-failure.
+        let (code, body) = handle_storage_apply(
+            &req_commit,
+            &boot_media,
+            &policy,
+            &lock,
+            || Ok(sample_state(2)),
+            |plan, _| ApplyReport {
+                outcome: ApplyOutcome::PartialFailure,
+                template_name: plan.template_name.clone(),
+                target_disk: plan.target_disk.clone(),
+                esp_partition: plan.esp_partition.clone(),
+                esp_before: plan.esp_before.clone(),
+                esp_after: Some(plan.esp_before.clone()),
+                esp_verified_unchanged: true,
+                dry_run: false,
+                actions_planned: plan.actions.len(),
+                actions_executed: 1,
+                failed_action_index: Some(1),
+                failed_action: plan.actions.get(1).cloned(),
+                error: Some("simulated pvcreate failure".to_string()),
+                log: vec!["CREATED_GPT_PART".to_string()],
+            },
+        );
+        assert_eq!(code, "HTTP/1.1 500 Internal Server Error");
+        let pf: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(pf["outcome"], "partial-failure");
+        assert_eq!(pf["report"]["actionsExecuted"], 1);
+        assert_eq!(pf["report"]["failedActionIndex"], 1);
     }
 }

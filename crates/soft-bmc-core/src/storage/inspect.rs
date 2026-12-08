@@ -5,6 +5,7 @@ use crate::gpt::{
 };
 use crate::storage::GPT_ESP_TYPE_GUID_STR;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::io::Read;
 use std::path::Path;
 use std::process::Command;
@@ -134,6 +135,21 @@ pub struct StorageState {
     pub lvs: Vec<LvInfo>,
 }
 
+impl StorageState {
+    /// Compute a canonical lowercase SHA-256 hex digest of this inspected storage
+    /// state snapshot so write-intent callers can bind apply calls to live state.
+    pub fn state_digest(&self) -> String {
+        let bytes = serde_json::to_vec(self).unwrap_or_default();
+        let digest = Sha256::digest(&bytes);
+        let mut out = String::with_capacity(64);
+        for b in digest {
+            use std::fmt::Write as _;
+            let _ = write!(&mut out, "{b:02x}");
+        }
+        out
+    }
+}
+
 impl Default for StorageState {
     fn default() -> Self {
         Self {
@@ -245,9 +261,12 @@ fn default_true() -> bool {
 /// empty inventories.
 pub fn inspect_storage() -> Result<StorageState, String> {
     let (disks, disk_probe) = inspect_disks();
-    let (pvs, pv_probe) = inspect_lvm_pvs();
-    let (vgs, vg_probe) = inspect_lvm_vgs();
-    let (lvs, lv_probe) = inspect_lvm_lvs();
+    let (mut pvs, pv_probe) = inspect_lvm_pvs();
+    pvs.sort_by(|a, b| a.pv_name.cmp(&b.pv_name));
+    let (mut vgs, vg_probe) = inspect_lvm_vgs();
+    vgs.sort_by(|a, b| a.vg_name.cmp(&b.vg_name));
+    let (mut lvs, lv_probe) = inspect_lvm_lvs();
+    lvs.sort_by(|a, b| (&a.vg_name, &a.lv_name).cmp(&(&b.vg_name, &b.lv_name)));
     let probes = StorageProbes {
         disks: disk_probe,
         pvs: pv_probe,

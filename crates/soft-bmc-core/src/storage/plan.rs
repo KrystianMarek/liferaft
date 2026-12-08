@@ -6,6 +6,7 @@ use crate::storage::schema::{
 };
 use crate::storage::{GPT_LVM_TYPE_GUID_STR, MIB};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use thiserror::Error;
 
@@ -220,6 +221,8 @@ pub struct StoragePlan {
     pub esp_preserved: bool,
     pub untouched_partitions: Vec<PartitionIdentitySnapshot>,
     pub already_converged: bool,
+    pub state_digest: String,
+    pub plan_digest: String,
     pub actions: Vec<StorageAction>,
 }
 
@@ -876,7 +879,8 @@ pub fn plan_storage_with_policy(
             | StorageAction::ShrinkLv { .. } => false,
         });
 
-    Ok(StoragePlan {
+    let state_digest = state.state_digest();
+    let mut plan = StoragePlan {
         template_name: template.metadata.name.clone(),
         target_disk: disk.path.clone(),
         target_disk_name: disk.name.clone(),
@@ -888,8 +892,27 @@ pub fn plan_storage_with_policy(
         esp_preserved: esp_untouched,
         untouched_partitions,
         already_converged: actions.is_empty(),
+        state_digest,
+        plan_digest: String::new(),
         actions,
-    })
+    };
+    plan.plan_digest = compute_plan_digest(&plan);
+    Ok(plan)
+}
+
+/// Compute the canonical SHA-256 hex digest of a `StoragePlan` (binding both
+/// the inspected state digest and all planned actions and identities).
+pub fn compute_plan_digest(plan: &StoragePlan) -> String {
+    let mut canonical = plan.clone();
+    canonical.plan_digest.clear();
+    let bytes = serde_json::to_vec(&canonical).unwrap_or_default();
+    let digest = Sha256::digest(&bytes);
+    let mut out = String::with_capacity(64);
+    for b in digest {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    out
 }
 
 #[allow(clippy::too_many_arguments)]

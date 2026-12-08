@@ -14,9 +14,18 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ApplyOutcome {
+    Preview,
+    Committed,
+    PartialFailure,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ApplyReport {
+    pub outcome: ApplyOutcome,
     pub template_name: String,
     pub target_disk: String,
     pub esp_partition: String,
@@ -25,7 +34,14 @@ pub struct ApplyReport {
     pub esp_after: Option<EspAttestation>,
     pub esp_verified_unchanged: bool,
     pub dry_run: bool,
+    pub actions_planned: usize,
     pub actions_executed: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed_action_index: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed_action: Option<StorageAction>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
     pub log: Vec<String>,
 }
 
@@ -47,10 +63,42 @@ pub fn deactivate_scoped_vg(vg_name: &str) -> Result<(), String> {
 }
 
 /// Execute a validated `StoragePlan` against live block devices (or return a
-/// dry-run transcript without mutating disk state).
+/// dry-run preview without mutating disk state). Returns `Err(msg)` on failure;
+/// use `apply_plan_detailed` to preserve partial-failure execution state.
 pub fn apply_plan(plan: &StoragePlan, dry_run: bool) -> Result<ApplyReport, String> {
+    let report = apply_plan_detailed(plan, dry_run);
+    if report.outcome == ApplyOutcome::PartialFailure {
+        Err(report
+            .error
+            .unwrap_or_else(|| "storage apply failed".to_string()))
+    } else {
+        Ok(report)
+    }
+}
+
+/// Execute a validated `StoragePlan` and always return a structured
+/// `ApplyReport` with explicit `outcome` (`preview`, `committed`, or
+/// `partial-failure`), executed action count, failing step, and best-effort
+/// post-failure ESP attestation.
+pub fn apply_plan_detailed(plan: &StoragePlan, dry_run: bool) -> ApplyReport {
+    let actions_planned = plan.actions.len();
     if !plan.esp_preserved || !plan.esp_before.is_attested() {
-        return Err("refusing to apply plan without verified ESP attestation".to_string());
+        return ApplyReport {
+            outcome: ApplyOutcome::PartialFailure,
+            template_name: plan.template_name.clone(),
+            target_disk: plan.target_disk.clone(),
+            esp_partition: plan.esp_partition.clone(),
+            esp_before: plan.esp_before.clone(),
+            esp_after: None,
+            esp_verified_unchanged: false,
+            dry_run,
+            actions_planned,
+            actions_executed: 0,
+            failed_action_index: None,
+            failed_action: None,
+            error: Some("refusing to apply plan without verified ESP attestation".to_string()),
+            log: Vec::new(),
+        };
     }
 
     let mut log = Vec::new();
@@ -58,7 +106,8 @@ pub fn apply_plan(plan: &StoragePlan, dry_run: bool) -> Result<ApplyReport, Stri
         for action in &plan.actions {
             log.push(format!("DRY-RUN: {action:?}"));
         }
-        return Ok(ApplyReport {
+        return ApplyReport {
+            outcome: ApplyOutcome::Preview,
             template_name: plan.template_name.clone(),
             target_disk: plan.target_disk.clone(),
             esp_partition: plan.esp_partition.clone(),
@@ -66,51 +115,145 @@ pub fn apply_plan(plan: &StoragePlan, dry_run: bool) -> Result<ApplyReport, Stri
             esp_after: None,
             esp_verified_unchanged: true,
             dry_run: true,
+            actions_planned,
             actions_executed: 0,
+            failed_action_index: None,
+            failed_action: None,
+            error: None,
             log,
-        });
+        };
     }
 
     let mut shrunk_fs_devices = BTreeSet::new();
-    for action in &plan.actions {
-        let msg = execute_action(plan, action, &mut shrunk_fs_devices)?;
-        println!("[SOFT-BMC-STORAGE] {msg}");
-        log.push(msg);
+    let mut actions_executed = 0usize;
+
+    for (idx, action) in plan.actions.iter().enumerate() {
+        match execute_action(plan, action, &mut shrunk_fs_devices) {
+            Ok(msg) => {
+                println!("[SOFT-BMC-STORAGE] {msg}");
+                log.push(msg);
+                actions_executed += 1;
+            }
+            Err(err) => {
+                let esp_after = attest_disk_esp(
+                    Path::new(&plan.target_disk),
+                    &plan.target_disk_name,
+                    plan.sector_size,
+                )
+                .ok()
+                .map(|(_, att)| att);
+                let esp_verified_unchanged = esp_after
+                    .as_ref()
+                    .map(|a| plan.esp_before.matches_identity(a))
+                    .unwrap_or(false);
+                return ApplyReport {
+                    outcome: ApplyOutcome::PartialFailure,
+                    template_name: plan.template_name.clone(),
+                    target_disk: plan.target_disk.clone(),
+                    esp_partition: plan.esp_partition.clone(),
+                    esp_before: plan.esp_before.clone(),
+                    esp_after,
+                    esp_verified_unchanged,
+                    dry_run: false,
+                    actions_planned,
+                    actions_executed,
+                    failed_action_index: Some(idx),
+                    failed_action: Some(action.clone()),
+                    error: Some(err),
+                    log,
+                };
+            }
+        }
     }
 
     if let Some(vg_name) = &plan.target_vg {
         if !plan.actions.is_empty() {
-            activate_scoped_vg(vg_name)?;
+            if let Err(err) = activate_scoped_vg(vg_name) {
+                return build_post_step_failure(plan, actions_executed, log, err);
+            }
         }
     }
 
-    let (post_gpt, esp_after) = attest_disk_esp(
+    let (post_gpt, esp_after) = match attest_disk_esp(
         Path::new(&plan.target_disk),
         &plan.target_disk_name,
         plan.sector_size,
-    )?;
+    ) {
+        Ok(v) => v,
+        Err(err) => return build_post_step_failure(plan, actions_executed, log, err),
+    };
 
     if !post_gpt.primary.header_crc32_valid
         || !post_gpt.primary.entries_crc32_valid
         || !post_gpt.backup_valid
     {
-        return Err(format!(
+        let err = format!(
             "post-apply GPT verification failed on {}: {:?}",
             plan.target_disk, post_gpt.errors
-        ));
+        );
+        return ApplyReport {
+            outcome: ApplyOutcome::PartialFailure,
+            template_name: plan.template_name.clone(),
+            target_disk: plan.target_disk.clone(),
+            esp_partition: plan.esp_partition.clone(),
+            esp_before: plan.esp_before.clone(),
+            esp_after: Some(esp_after.clone()),
+            esp_verified_unchanged: plan.esp_before.matches_identity(&esp_after),
+            dry_run: false,
+            actions_planned,
+            actions_executed,
+            failed_action_index: None,
+            failed_action: None,
+            error: Some(err),
+            log,
+        };
     }
 
-    verify_untouched_partitions(&post_gpt.entries, &plan.untouched_partitions)?;
+    if let Err(err) = verify_untouched_partitions(&post_gpt.entries, &plan.untouched_partitions) {
+        return ApplyReport {
+            outcome: ApplyOutcome::PartialFailure,
+            template_name: plan.template_name.clone(),
+            target_disk: plan.target_disk.clone(),
+            esp_partition: plan.esp_partition.clone(),
+            esp_before: plan.esp_before.clone(),
+            esp_after: Some(esp_after.clone()),
+            esp_verified_unchanged: plan.esp_before.matches_identity(&esp_after),
+            dry_run: false,
+            actions_planned,
+            actions_executed,
+            failed_action_index: None,
+            failed_action: None,
+            error: Some(err),
+            log,
+        };
+    }
 
     let esp_verified_unchanged = plan.esp_before.matches_identity(&esp_after);
     if !esp_verified_unchanged {
-        return Err(format!(
+        let err = format!(
             "post-apply ESP attestation mismatch on {}: before={:?} after={:?}",
             plan.esp_partition, plan.esp_before, esp_after
-        ));
+        );
+        return ApplyReport {
+            outcome: ApplyOutcome::PartialFailure,
+            template_name: plan.template_name.clone(),
+            target_disk: plan.target_disk.clone(),
+            esp_partition: plan.esp_partition.clone(),
+            esp_before: plan.esp_before.clone(),
+            esp_after: Some(esp_after),
+            esp_verified_unchanged: false,
+            dry_run: false,
+            actions_planned,
+            actions_executed,
+            failed_action_index: None,
+            failed_action: None,
+            error: Some(err),
+            log,
+        };
     }
 
-    Ok(ApplyReport {
+    ApplyReport {
+        outcome: ApplyOutcome::Committed,
         template_name: plan.template_name.clone(),
         target_disk: plan.target_disk.clone(),
         esp_partition: plan.esp_partition.clone(),
@@ -118,9 +261,48 @@ pub fn apply_plan(plan: &StoragePlan, dry_run: bool) -> Result<ApplyReport, Stri
         esp_after: Some(esp_after),
         esp_verified_unchanged,
         dry_run: false,
-        actions_executed: plan.actions.len(),
+        actions_planned,
+        actions_executed,
+        failed_action_index: None,
+        failed_action: None,
+        error: None,
         log,
-    })
+    }
+}
+
+fn build_post_step_failure(
+    plan: &StoragePlan,
+    actions_executed: usize,
+    log: Vec<String>,
+    err: String,
+) -> ApplyReport {
+    let esp_after = attest_disk_esp(
+        Path::new(&plan.target_disk),
+        &plan.target_disk_name,
+        plan.sector_size,
+    )
+    .ok()
+    .map(|(_, att)| att);
+    let esp_verified_unchanged = esp_after
+        .as_ref()
+        .map(|a| plan.esp_before.matches_identity(a))
+        .unwrap_or(false);
+    ApplyReport {
+        outcome: ApplyOutcome::PartialFailure,
+        template_name: plan.template_name.clone(),
+        target_disk: plan.target_disk.clone(),
+        esp_partition: plan.esp_partition.clone(),
+        esp_before: plan.esp_before.clone(),
+        esp_after,
+        esp_verified_unchanged,
+        dry_run: false,
+        actions_planned: plan.actions.len(),
+        actions_executed,
+        failed_action_index: None,
+        failed_action: None,
+        error: Some(err),
+        log,
+    }
 }
 
 fn execute_action(

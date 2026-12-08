@@ -3,14 +3,17 @@ pub mod inspect;
 pub mod plan;
 pub mod schema;
 
-pub use apply::{apply_plan, ApplyReport};
+pub use apply::{
+    activate_scoped_vg, apply_plan, apply_plan_detailed, deactivate_scoped_vg, ApplyOutcome,
+    ApplyReport,
+};
 pub use inspect::{
     attest_disk_esp, inspect_storage, DiskInfo, EspAttestation, EspObservationStatus,
     FsProbeStatus, GptPartInfo, LvInfo, ProbeStatus, PvInfo, StorageProbes, StorageState, VgInfo,
 };
 pub use plan::{
-    plan_storage, plan_storage_with_policy, PartitionIdentitySnapshot, StorageAction, StorageError,
-    StoragePlan, StoragePolicy,
+    compute_plan_digest, plan_storage, plan_storage_with_policy, PartitionIdentitySnapshot,
+    StorageAction, StorageError, StoragePlan, StoragePolicy,
 };
 pub use schema::{
     DiskSelector, EspPolicy, FsType, GptPartitionSpec, LvSpec, LvmSpec, OsPositioningMode,
