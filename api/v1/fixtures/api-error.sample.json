@@ -1,0 +1,5 @@
+{
+  "code": "booted_usb_protected",
+  "error": "refusing to modify booted USB bootstrap disk /dev/sda",
+  "details": {}
+}

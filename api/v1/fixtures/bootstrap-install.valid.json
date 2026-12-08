@@ -1,0 +1,13 @@
+{
+  "targetDisk": "/dev/nvme0n1",
+  "espSizeMiB": 512,
+  "wipeExisting": false,
+  "copyPki": true,
+  "copyWifi": false,
+  "copyAuthorizedKeys": false,
+  "configOverrides": {
+    "wait": true,
+    "ipxeUrl": "http://192.0.2.10:8080/auto.ipxe",
+    "downloadTimeoutSecs": 600
+  }
+}

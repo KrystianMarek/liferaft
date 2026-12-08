@@ -932,6 +932,28 @@ pub struct StageResult {
 }
 
 #[allow(clippy::too_many_arguments)]
+fn map_boot_target_err(e: BootTargetError) -> (&'static str, &'static str, String) {
+    let (status, code) = match e {
+        BootTargetError::Schema(_) => ("HTTP/1.1 400 Bad Request", "schema_error"),
+        BootTargetError::NotFound(_) => ("HTTP/1.1 422 Unprocessable Entity", "planner_error"),
+        BootTargetError::BootMediaUnproven(_) => {
+            ("HTTP/1.1 422 Unprocessable Entity", "boot_media_unproven")
+        }
+        BootTargetError::BootedUsbProtected(_) => {
+            ("HTTP/1.1 422 Unprocessable Entity", "booted_usb_protected")
+        }
+        BootTargetError::EspProtected(_) | BootTargetError::PolicyViolation(_) => {
+            ("HTTP/1.1 422 Unprocessable Entity", "policy_violation")
+        }
+        BootTargetError::VerificationFailed(_) => {
+            ("HTTP/1.1 422 Unprocessable Entity", "verification_failed")
+        }
+        BootTargetError::Io(_) => ("HTTP/1.1 500 Internal Server Error", "internal_error"),
+    };
+    (status, code, e.to_string())
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn stage_boot_target_live(
     req: &StageBootTargetRequest,
     mac: &str,
@@ -941,26 +963,15 @@ pub fn stage_boot_target_live(
     expected_state_digest: Option<&str>,
     commit: bool,
     cfg: &BootRuntimeConfig,
-) -> Result<(serde_json::Value, &'static str), (&'static str, String)> {
+) -> Result<(serde_json::Value, &'static str), (&'static str, &'static str, String)> {
     req.validate()
-        .map_err(|e| ("HTTP/1.1 400 Bad Request", e))?;
+        .map_err(|e| ("HTTP/1.1 400 Bad Request", "invalid_request", e))?;
 
-    let pre_state = inspect_storage().map_err(|e| ("HTTP/1.1 500 Internal Server Error", e))?;
+    let pre_state = inspect_storage()
+        .map_err(|e| ("HTTP/1.1 500 Internal Server Error", "internal_error", e))?;
     let pre_digest = pre_state.state_digest();
     let resolved = resolve_local_boot_source(&req.source, &pre_state, boot_media, storage_policy)
-        .map_err(|e| {
-        let status = match e {
-            BootTargetError::Schema(_) => "HTTP/1.1 400 Bad Request",
-            BootTargetError::NotFound(_)
-            | BootTargetError::BootMediaUnproven(_)
-            | BootTargetError::BootedUsbProtected(_)
-            | BootTargetError::EspProtected(_)
-            | BootTargetError::PolicyViolation(_)
-            | BootTargetError::VerificationFailed(_) => "HTTP/1.1 422 Unprocessable Entity",
-            BootTargetError::Io(_) => "HTTP/1.1 500 Internal Server Error",
-        };
-        (status, e.to_string())
-    })?;
+        .map_err(map_boot_target_err)?;
 
     if !commit {
         return Ok((
@@ -978,16 +989,19 @@ pub fn stage_boot_target_live(
     let _guard = storage_lock.try_lock().map_err(|_| {
         (
             "HTTP/1.1 409 Conflict",
+            "mutation_in_progress",
             "another storage mutation is already in progress".to_string(),
         )
     })?;
 
-    let live_state = inspect_storage().map_err(|e| ("HTTP/1.1 500 Internal Server Error", e))?;
+    let live_state = inspect_storage()
+        .map_err(|e| ("HTTP/1.1 500 Internal Server Error", "internal_error", e))?;
     let live_digest = live_state.state_digest();
     if let Some(exp) = expected_state_digest {
         if exp != live_digest {
             return Err((
                 "HTTP/1.1 409 Conflict",
+                "state_drift",
                 format!(
                     "storage state drifted before staging boot target (expected {exp}, actual {live_digest})"
                 ),
@@ -995,10 +1009,21 @@ pub fn stage_boot_target_live(
         }
     }
     let resolved = resolve_local_boot_source(&req.source, &live_state, boot_media, storage_policy)
-        .map_err(|e| ("HTTP/1.1 422 Unprocessable Entity", e.to_string()))?;
+        .map_err(map_boot_target_err)?;
 
     // Download artifacts before touching the target filesystem.
-    let stage = download_and_stage_artifacts(req, mac, &resolved, &live_state, cfg)?;
+    let stage = download_and_stage_artifacts(req, mac, &resolved, &live_state, cfg).map_err(
+        |(st, msg)| {
+            let code = if st.starts_with("HTTP/1.1 400") {
+                "invalid_request"
+            } else if st.starts_with("HTTP/1.1 422") {
+                "verification_failed"
+            } else {
+                "internal_error"
+            };
+            (st, code, msg)
+        },
+    )?;
     Ok((
         serde_json::json!({
             "outcome": "committed",

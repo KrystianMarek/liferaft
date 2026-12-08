@@ -1,0 +1,111 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://soft-bmc.io/schemas/storage-template.v1alpha1.schema.json",
+  "title": "soft-bmc StorageTemplate (v1alpha1)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["apiVersion", "kind", "metadata", "spec"],
+  "properties": {
+    "apiVersion": {
+      "type": "string",
+      "const": "soft-bmc.io/v1alpha1"
+    },
+    "kind": {
+      "type": "string",
+      "const": "StorageTemplate"
+    },
+    "metadata": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 }
+      }
+    },
+    "spec": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "disk": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "byPath": { "type": "string" },
+            "minSizeMiB": { "type": "integer", "minimum": 1 }
+          }
+        },
+        "esp": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "preserve": { "type": "boolean", "const": true },
+            "minSizeMiB": { "type": "integer", "minimum": 1 }
+          }
+        },
+        "protectedVgs": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "protectedPartLabels": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "gptPartitions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "sizeMiB"],
+            "properties": {
+              "name": { "type": "string", "minLength": 1 },
+              "sizeMiB": { "type": "integer", "minimum": 1 },
+              "typeGuid": { "type": "string" },
+              "filesystem": { "type": "string", "enum": ["none", "ext4", "xfs", "vfat"] },
+              "label": { "type": "string" }
+            }
+          }
+        },
+        "lvm": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["volumeGroup"],
+          "properties": {
+            "pvPartitionName": { "type": "string" },
+            "pvSize": { "type": "string" },
+            "volumeGroup": { "type": "string", "minLength": 1 },
+            "logicalVolumes": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["name", "size"],
+                "properties": {
+                  "name": { "type": "string", "minLength": 1 },
+                  "size": { "type": "string", "minLength": 1 },
+                  "filesystem": { "type": "string", "enum": ["none", "ext4", "xfs", "vfat"] },
+                  "label": { "type": "string" },
+                  "resizePolicy": {
+                    "type": "string",
+                    "enum": ["fixed", "grow-only", "grow-and-shrink"]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "osPositioning": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "mode": { "type": "string", "enum": ["none", "lvm-root", "talos-hybrid"] },
+            "rootLv": { "type": "string" },
+            "markerFiles": {
+              "type": "object",
+              "additionalProperties": { "type": "string" }
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "apiVersion": "soft-bmc.io/v1alpha1",
+  "kind": "BootTarget",
+  "name": "bad-boot-target",
+  "arch": "x86_64",
+  "kernel": {
+    "path": "vmlinuz",
+    "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "unknownField": 123
+}

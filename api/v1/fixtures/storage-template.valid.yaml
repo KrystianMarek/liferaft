@@ -1,0 +1,17 @@
+apiVersion: soft-bmc.io/v1alpha1
+kind: StorageTemplate
+metadata:
+  name: yaml-nvme-layout
+spec:
+  disk:
+    byPath: /dev/nvme0n1
+  esp:
+    preserve: true
+    minSizeMiB: 256
+  lvm:
+    volumeGroup: vg_node
+    logicalVolumes:
+      - name: lv_data
+        size: 512MiB
+        filesystem: xfs
+        resizePolicy: grow-only

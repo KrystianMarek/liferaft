@@ -1,0 +1,4 @@
+{
+  "targetDisk": "/dev/nvme0n1",
+  "unknownOption": true
+}

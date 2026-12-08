@@ -26,7 +26,7 @@ use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -589,58 +589,199 @@ struct HttpRequest {
     body: String,
 }
 
-fn read_http_request<R: Read>(stream: &mut R) -> Option<HttpRequest> {
+const MAX_CONCURRENT_API_CONNS: usize = 16;
+const MAX_HTTP_HEADER_BYTES: usize = 64 * 1024;
+const MAX_HTTP_BODY_BYTES: usize = 256 * 1024;
+
+const API_ERROR_CODES: &[&str] = &[
+    "invalid_request",
+    "schema_error",
+    "payload_too_large",
+    "headers_too_large",
+    "method_not_allowed",
+    "not_found",
+    "unauthorized",
+    "forbidden",
+    "booted_usb_protected",
+    "boot_media_unproven",
+    "policy_violation",
+    "planner_error",
+    "verification_failed",
+    "conflict",
+    "mutation_in_progress",
+    "state_drift",
+    "boot_in_progress",
+    "overloaded",
+    "internal_error",
+];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ReadRequestError {
+    Closed,
+    HeadersTooLarge,
+    PayloadTooLarge {
+        content_length: usize,
+        max_bytes: usize,
+    },
+    InvalidRequest(String),
+}
+
+impl ReadRequestError {
+    fn to_http_response(&self) -> Option<(&'static str, String)> {
+        match self {
+            ReadRequestError::Closed => None,
+            ReadRequestError::HeadersTooLarge => Some((
+                "HTTP/1.1 431 Request Header Fields Too Large",
+                api_error_details(
+                    "headers_too_large",
+                    format!("HTTP request headers exceed maximum size of {MAX_HTTP_HEADER_BYTES} bytes"),
+                    serde_json::json!({ "maxHeaderBytes": MAX_HTTP_HEADER_BYTES }),
+                ),
+            )),
+            ReadRequestError::PayloadTooLarge {
+                content_length,
+                max_bytes,
+            } => Some((
+                "HTTP/1.1 413 Payload Too Large",
+                api_error_details(
+                    "payload_too_large",
+                    format!(
+                        "request body Content-Length ({content_length} bytes) exceeds maximum allowed size ({max_bytes} bytes)"
+                    ),
+                    serde_json::json!({
+                        "contentLength": content_length,
+                        "maxBytes": max_bytes,
+                    }),
+                ),
+            )),
+            ReadRequestError::InvalidRequest(msg) => Some((
+                "HTTP/1.1 400 Bad Request",
+                api_error("invalid_request", msg.clone()),
+            )),
+        }
+    }
+}
+
+fn read_http_request<R: Read>(stream: &mut R) -> Result<HttpRequest, ReadRequestError> {
     let mut raw = Vec::with_capacity(4096);
     let mut chunk = [0u8; 4096];
     let mut header_end = None;
 
-    while header_end.is_none() && raw.len() < 64 * 1024 {
-        let n = stream.read(&mut chunk).ok()?;
+    while header_end.is_none() {
+        let n = stream.read(&mut chunk).map_err(|e| {
+            if raw.is_empty() {
+                ReadRequestError::Closed
+            } else {
+                ReadRequestError::InvalidRequest(format!("I/O error reading HTTP headers: {e}"))
+            }
+        })?;
         if n == 0 {
-            break;
+            if raw.is_empty() {
+                return Err(ReadRequestError::Closed);
+            }
+            return Err(ReadRequestError::InvalidRequest(
+                "truncated HTTP request before end of headers".to_string(),
+            ));
         }
         raw.extend_from_slice(&chunk[..n]);
         header_end = raw.windows(4).position(|w| w == b"\r\n\r\n").map(|p| p + 4);
+        if let Some(end) = header_end {
+            if end > MAX_HTTP_HEADER_BYTES {
+                return Err(ReadRequestError::HeadersTooLarge);
+            }
+        } else if raw.len() > MAX_HTTP_HEADER_BYTES {
+            return Err(ReadRequestError::HeadersTooLarge);
+        }
     }
 
-    let header_end = header_end?;
-    let header_str = std::str::from_utf8(&raw[..header_end]).ok()?;
+    let header_end = header_end.unwrap();
+    let header_str = std::str::from_utf8(&raw[..header_end]).map_err(|_| {
+        ReadRequestError::InvalidRequest("HTTP headers are not valid UTF-8".to_string())
+    })?;
     let mut lines = header_str.lines();
-    let req_line = lines.next()?;
+    let req_line = lines
+        .next()
+        .ok_or_else(|| ReadRequestError::InvalidRequest("missing HTTP request line".to_string()))?;
     let mut parts = req_line.split_whitespace();
-    let method = parts.next()?.to_string();
-    let full_target = parts.next().unwrap_or("/");
+    let method = parts
+        .next()
+        .filter(|m| !m.is_empty())
+        .ok_or_else(|| ReadRequestError::InvalidRequest("missing HTTP method".to_string()))?
+        .to_string();
+    let full_target = parts.next().ok_or_else(|| {
+        ReadRequestError::InvalidRequest("missing HTTP request target".to_string())
+    })?;
+    let _version = parts
+        .next()
+        .filter(|v| v.starts_with("HTTP/1."))
+        .ok_or_else(|| {
+            ReadRequestError::InvalidRequest("unsupported or missing HTTP version".to_string())
+        })?;
     let (path, query) = match full_target.split_once('?') {
         Some((p, q)) => (p.to_string(), q.to_string()),
         None => (full_target.to_string(), String::new()),
     };
 
-    let mut content_len: usize = 0;
+    let mut content_len: Option<usize> = None;
     let mut headers = HashMap::new();
     for line in lines {
-        if let Some((k, v)) = line.split_once(':') {
-            let key = k.trim().to_ascii_lowercase();
-            let val = v.trim().to_string();
-            if key == "content-length" {
-                content_len = val.parse().unwrap_or(0).min(256 * 1024);
-            }
-            headers.insert(key, val);
+        if line.is_empty() {
+            continue;
         }
+        let Some((k, v)) = line.split_once(':') else {
+            return Err(ReadRequestError::InvalidRequest(
+                "malformed HTTP header line".to_string(),
+            ));
+        };
+        let key = k.trim().to_ascii_lowercase();
+        let val = v.trim().to_string();
+        if key == "transfer-encoding" && !val.eq_ignore_ascii_case("identity") {
+            return Err(ReadRequestError::InvalidRequest(format!(
+                "unsupported Transfer-Encoding '{val}'; send an explicit Content-Length"
+            )));
+        }
+        if key == "content-length" {
+            let parsed = val.parse::<usize>().map_err(|_| {
+                ReadRequestError::InvalidRequest(format!("invalid Content-Length header '{val}'"))
+            })?;
+            if let Some(prev) = content_len {
+                if prev != parsed {
+                    return Err(ReadRequestError::InvalidRequest(
+                        "conflicting duplicate Content-Length headers".to_string(),
+                    ));
+                }
+            }
+            content_len = Some(parsed);
+        }
+        headers.insert(key, val);
+    }
+
+    let content_len = content_len.unwrap_or(0);
+    if content_len > MAX_HTTP_BODY_BYTES {
+        return Err(ReadRequestError::PayloadTooLarge {
+            content_length: content_len,
+            max_bytes: MAX_HTTP_BODY_BYTES,
+        });
     }
 
     let mut body_bytes = raw[header_end..].to_vec();
     while body_bytes.len() < content_len {
         let remaining = content_len - body_bytes.len();
         let to_read = remaining.min(chunk.len());
-        let n = stream.read(&mut chunk[..to_read]).ok()?;
+        let n = stream.read(&mut chunk[..to_read]).map_err(|e| {
+            ReadRequestError::InvalidRequest(format!("I/O error reading HTTP body: {e}"))
+        })?;
         if n == 0 {
-            break;
+            return Err(ReadRequestError::InvalidRequest(format!(
+                "truncated HTTP request body: expected {content_len} bytes, got {}",
+                body_bytes.len()
+            )));
         }
         body_bytes.extend_from_slice(&chunk[..n]);
     }
     body_bytes.truncate(content_len);
 
-    Some(HttpRequest {
+    Ok(HttpRequest {
         method,
         path,
         query,
@@ -780,8 +921,22 @@ fn parse_storage_apply_intent(
     })
 }
 
-fn json_error(msg: impl Into<String>) -> String {
-    serde_json::json!({ "error": msg.into() }).to_string()
+fn api_error(code: &str, msg: impl Into<String>) -> String {
+    serde_json::json!({
+        "code": code,
+        "error": msg.into(),
+        "details": {},
+    })
+    .to_string()
+}
+
+fn api_error_details(code: &str, msg: impl Into<String>, details: serde_json::Value) -> String {
+    serde_json::json!({
+        "code": code,
+        "error": msg.into(),
+        "details": details,
+    })
+    .to_string()
 }
 
 fn build_storage_policy(
@@ -947,6 +1102,33 @@ fn start_status_server(
     });
 }
 
+struct ConnSlotGuard {
+    active: Arc<AtomicUsize>,
+}
+
+impl Drop for ConnSlotGuard {
+    fn drop(&mut self) {
+        self.active.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+fn try_acquire_conn_slot(active: &Arc<AtomicUsize>, max: usize) -> Option<ConnSlotGuard> {
+    let mut cur = active.load(Ordering::Acquire);
+    loop {
+        if cur >= max {
+            return None;
+        }
+        match active.compare_exchange_weak(cur, cur + 1, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => {
+                return Some(ConnSlotGuard {
+                    active: Arc::clone(active),
+                });
+            }
+            Err(next) => cur = next,
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn serve_api_listener(
     listener: TcpListener,
@@ -958,19 +1140,93 @@ fn serve_api_listener(
     boot_in_flight: Arc<AtomicBool>,
     api_auth: ApiAuthMode,
 ) {
-    for stream in listener.incoming().flatten() {
-        let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
-        let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
-        handle_api_connection(
-            stream,
-            &status,
-            &boot_media,
-            &storage_policy,
-            &storage_lock,
-            &boot_cfg,
-            &boot_in_flight,
-            &api_auth,
-        );
+    serve_api_listener_with_limit(
+        listener,
+        status,
+        boot_media,
+        storage_policy,
+        storage_lock,
+        boot_cfg,
+        boot_in_flight,
+        api_auth,
+        MAX_CONCURRENT_API_CONNS,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn serve_api_listener_with_limit(
+    listener: TcpListener,
+    status: Arc<Mutex<AgentStatus>>,
+    boot_media: BootMediaStatus,
+    storage_policy: StoragePolicy,
+    storage_lock: Arc<Mutex<()>>,
+    boot_cfg: BootRuntimeConfig,
+    boot_in_flight: Arc<AtomicBool>,
+    api_auth: ApiAuthMode,
+    max_conns: usize,
+) {
+    let active_conns = Arc::new(AtomicUsize::new(0));
+    for mut stream in listener.incoming().flatten() {
+        let Some(slot) = try_acquire_conn_slot(&active_conns, max_conns) else {
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+            let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+            let body = api_error_details(
+                "overloaded",
+                "API concurrency limit reached; retry shortly",
+                serde_json::json!({ "maxConcurrentConnections": max_conns }),
+            );
+            match &api_auth {
+                ApiAuthMode::DevHttp { .. } => {
+                    let _ = stream.set_nonblocking(true);
+                    let mut drain = [0u8; 512];
+                    let _ = stream.read(&mut drain);
+                    let _ = stream.set_nonblocking(false);
+                    write_http_json_response(
+                        &mut stream,
+                        "HTTP/1.1 503 Service Unavailable",
+                        &body,
+                    );
+                    let _ = stream.shutdown(std::net::Shutdown::Write);
+                }
+                ApiAuthMode::Mtls { config, .. } => {
+                    if let Ok(mut conn) = ServerConnection::new(Arc::clone(config)) {
+                        if conn.complete_io(&mut stream).is_ok() {
+                            let mut tls_stream = StreamOwned::new(conn, stream);
+                            write_http_json_response(
+                                &mut tls_stream,
+                                "HTTP/1.1 503 Service Unavailable",
+                                &body,
+                            );
+                            tls_stream.conn.send_close_notify();
+                            let _ = tls_stream.conn.complete_io(&mut tls_stream.sock);
+                        }
+                    }
+                }
+                ApiAuthMode::DisabledMissingPki { .. } => {}
+            }
+            continue;
+        };
+
+        let status_c = Arc::clone(&status);
+        let bm_c = boot_media.clone();
+        let pol_c = storage_policy.clone();
+        let lock_c = Arc::clone(&storage_lock);
+        let bcfg_c = boot_cfg.clone();
+        let bif_c = Arc::clone(&boot_in_flight);
+        let auth_c = api_auth.clone();
+        let spawn_res = thread::Builder::new()
+            .name("api-worker".to_string())
+            .spawn(move || {
+                let _slot = slot;
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(15)));
+                let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
+                handle_api_connection(
+                    stream, &status_c, &bm_c, &pol_c, &lock_c, &bcfg_c, &bif_c, &auth_c,
+                );
+            });
+        if spawn_res.is_err() {
+            eprintln!("[SOFT-BMC] WARN failed to spawn api-worker thread");
+        }
     }
 }
 
@@ -1008,19 +1264,22 @@ fn handle_api_connection(
                 None => RequestAuth::Mtls(Err("missing verified client certificate".to_string())),
             };
             let mut tls_stream = StreamOwned::new(conn, stream);
-            let Some(req) = read_http_request(&mut tls_stream) else {
-                return;
+            let (status_line, body) = match read_http_request(&mut tls_stream) {
+                Ok(req) => handle_http_request(
+                    &req,
+                    status,
+                    boot_media,
+                    storage_policy,
+                    storage_lock,
+                    boot_cfg,
+                    boot_in_flight,
+                    &auth,
+                ),
+                Err(err) => match err.to_http_response() {
+                    Some(resp) => resp,
+                    None => return,
+                },
             };
-            let (status_line, body) = handle_http_request(
-                &req,
-                status,
-                boot_media,
-                storage_policy,
-                storage_lock,
-                boot_cfg,
-                boot_in_flight,
-                &auth,
-            );
             write_http_json_response(&mut tls_stream, status_line, &body);
             tls_stream.conn.send_close_notify();
             let _ = tls_stream.conn.complete_io(&mut tls_stream.sock);
@@ -1028,41 +1287,95 @@ fn handle_api_connection(
         ApiAuthMode::DevHttp {
             allow_insecure_writes,
         } => {
-            let Some(req) = read_http_request(&mut stream) else {
-                return;
+            let (status_line, body) = match read_http_request(&mut stream) {
+                Ok(req) => {
+                    let auth = RequestAuth::DevHttp {
+                        allow_insecure_writes: *allow_insecure_writes,
+                    };
+                    handle_http_request(
+                        &req,
+                        status,
+                        boot_media,
+                        storage_policy,
+                        storage_lock,
+                        boot_cfg,
+                        boot_in_flight,
+                        &auth,
+                    )
+                }
+                Err(err) => match err.to_http_response() {
+                    Some(resp) => resp,
+                    None => return,
+                },
             };
-            let auth = RequestAuth::DevHttp {
-                allow_insecure_writes: *allow_insecure_writes,
-            };
-            let (status_line, body) = handle_http_request(
-                &req,
-                status,
-                boot_media,
-                storage_policy,
-                storage_lock,
-                boot_cfg,
-                boot_in_flight,
-                &auth,
-            );
             write_http_json_response(&mut stream, status_line, &body);
         }
         ApiAuthMode::DisabledMissingPki { .. } => {}
     }
 }
 
+fn build_capabilities_response(status: &AgentStatus) -> serde_json::Value {
+    serde_json::json!({
+        "apiVersion": "v1",
+        "contractVersion": "1.0.0",
+        "agent": {
+            "name": status.name,
+            "version": status.version,
+            "arch": status.arch,
+            "profile": status.profile,
+        },
+        "schemaVersions": {
+            "storageTemplate": "soft-bmc.io/v1alpha1",
+            "bootTarget": "soft-bmc.io/v1alpha1",
+        },
+        "limits": {
+            "maxHeaderBytes": MAX_HTTP_HEADER_BYTES,
+            "maxBodyBytes": MAX_HTTP_BODY_BYTES,
+            "maxConcurrentConnections": MAX_CONCURRENT_API_CONNS,
+        },
+        "auth": {
+            "mode": status.api_mode,
+            "roles": ["readonly", "bmc-automation", "admin"],
+        },
+        "features": {
+            "storageInspectPassive": true,
+            "storageApplyWriteIntent": true,
+            "bootTargetLocalVerified": true,
+            "bootTargetStage": true,
+            "bootstrapUsbInstall": true,
+            "typedErrors": true,
+        },
+        "endpoints": [
+            { "method": "GET", "path": "/v1/healthz", "role": "readonly" },
+            { "method": "GET", "path": "/v1/capabilities", "role": "readonly" },
+            { "method": "GET", "path": "/v1/status", "role": "readonly" },
+            { "method": "GET", "path": "/v1/boot/status", "role": "readonly" },
+            { "method": "GET", "path": "/v1/diagnostics/crash", "role": "readonly" },
+            { "method": "GET", "path": "/v1/storage/inspect", "role": "readonly" },
+            { "method": "POST", "path": "/v1/storage/plan", "role": "readonly" },
+            { "method": "POST", "path": "/v1/storage/apply", "role": "readonly (preview) / admin (confirm=true)" },
+            { "method": "POST", "path": "/v1/boot/target/stage", "role": "readonly (preview) / admin (confirm=true)" },
+            { "method": "POST", "path": "/v1/bootstrap/install", "role": "readonly (preview) / admin (confirm=true)" },
+            { "method": "POST", "path": "/v1/boot/kexec", "role": "bmc-automation" },
+        ],
+        "errorCodes": API_ERROR_CODES,
+    })
+}
+
 fn check_boot_media_allows_target(
     boot_media: &BootMediaStatus,
     target_disk: Option<&str>,
-) -> Result<(), String> {
+) -> Result<(), (&'static str, String)> {
     if let Some(reason) = boot_media.mutation_refusal_reason() {
-        return Err(reason);
+        return Err(("boot_media_unproven", reason));
     }
     if let Some(esp) = boot_media.proven_esp() {
         if esp.is_usb_bootstrap {
             let usb_disk = esp.disk_path.to_string_lossy();
             if target_disk == Some(usb_disk.as_ref()) {
-                return Err(format!(
-                    "refusing to modify booted USB bootstrap disk {usb_disk}"
+                return Err((
+                    "booted_usb_protected",
+                    format!("refusing to modify booted USB bootstrap disk {usb_disk}"),
                 ));
             }
         }
@@ -1093,6 +1406,8 @@ fn request_wants_storage_commit(req: &HttpRequest) -> bool {
 fn required_role_for_route(req: &HttpRequest) -> Result<ApiRole, (&'static str, String)> {
     match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/")
+        | ("GET", "/v1/healthz")
+        | ("GET", "/v1/capabilities")
         | ("GET", "/v1/status")
         | ("GET", "/v1/boot/status")
         | ("GET", "/v1/diagnostics/crash")
@@ -1111,6 +1426,8 @@ fn required_role_for_route(req: &HttpRequest) -> Result<ApiRole, (&'static str, 
         (
             _,
             "/"
+            | "/v1/healthz"
+            | "/v1/capabilities"
             | "/v1/status"
             | "/v1/boot/status"
             | "/v1/diagnostics/crash"
@@ -1122,14 +1439,17 @@ fn required_role_for_route(req: &HttpRequest) -> Result<ApiRole, (&'static str, 
             | "/v1/boot/kexec",
         ) => Err((
             "HTTP/1.1 405 Method Not Allowed",
-            json_error(format!(
-                "method {} not allowed for {}",
-                req.method, req.path
-            )),
+            api_error(
+                "method_not_allowed",
+                format!("method {} not allowed for {}", req.method, req.path),
+            ),
         )),
         _ => Err((
             "HTTP/1.1 404 Not Found",
-            json_error(format!("unknown endpoint: {} {}", req.method, req.path)),
+            api_error(
+                "not_found",
+                format!("unknown endpoint: {} {}", req.method, req.path),
+            ),
         )),
     }
 }
@@ -1146,17 +1466,27 @@ fn authorize_request(
             } else {
                 Err((
                     "HTTP/1.1 403 Forbidden",
-                    json_error(format!(
-                        "client role '{}' is not permitted for {} {} (requires '{}')",
-                        identity.role.as_str(),
-                        req.method,
-                        req.path,
-                        required.as_str()
-                    )),
+                    api_error_details(
+                        "forbidden",
+                        format!(
+                            "client role '{}' is not permitted for {} {} (requires '{}')",
+                            identity.role.as_str(),
+                            req.method,
+                            req.path,
+                            required.as_str()
+                        ),
+                        serde_json::json!({
+                            "actualRole": identity.role.as_str(),
+                            "requiredRole": required.as_str(),
+                        }),
+                    ),
                 ))
             }
         }
-        RequestAuth::Mtls(Err(reason)) => Err(("HTTP/1.1 403 Forbidden", json_error(reason))),
+        RequestAuth::Mtls(Err(reason)) => Err((
+            "HTTP/1.1 403 Forbidden",
+            api_error("forbidden", reason.clone()),
+        )),
         RequestAuth::DevHttp {
             allow_insecure_writes,
         } => {
@@ -1169,7 +1499,8 @@ fn authorize_request(
             } else {
                 Err((
                     "HTTP/1.1 403 Forbidden",
-                    json_error(
+                    api_error(
+                        "forbidden",
                         "unauthenticated management writes are disabled on plaintext HTTP; configure mTLS PKI or set SOFTBMC_ALLOW_INSECURE_DEV_API=1 / softbmc.allow_insecure_dev_api=1 in dev mode",
                     ),
                 ))
@@ -1194,6 +1525,26 @@ fn handle_http_request(
     }
 
     match (req.method.as_str(), req.path.as_str()) {
+        ("GET", "/v1/healthz") => {
+            let s = status.lock().unwrap();
+            let body = serde_json::json!({
+                "status": "ok",
+                "name": s.name,
+                "version": s.version,
+                "arch": s.arch,
+                "profile": s.profile,
+                "apiVersion": "v1",
+            });
+            ("HTTP/1.1 200 OK", body.to_string())
+        }
+        ("GET", "/v1/capabilities") => {
+            let s = status.lock().unwrap();
+            let body = build_capabilities_response(&s);
+            (
+                "HTTP/1.1 200 OK",
+                serde_json::to_string_pretty(&body).unwrap_or_else(|_| "{}".to_string()),
+            )
+        }
         ("GET", "/") | ("GET", "/v1/status") => {
             let s = status.lock().unwrap();
             (
@@ -1210,7 +1561,7 @@ fn handle_http_request(
                 ),
                 None => (
                     "HTTP/1.1 404 Not Found",
-                    json_error("node is not in crash recovery mode"),
+                    api_error("not_found", "node is not in crash recovery mode"),
                 ),
             }
         }
@@ -1225,28 +1576,41 @@ fn handle_http_request(
                     serde_json::to_string_pretty(&resp).unwrap_or_else(|_| "{}".to_string()),
                 )
             }
-            Err(e) => ("HTTP/1.1 500 Internal Server Error", json_error(e)),
+            Err(e) => (
+                "HTTP/1.1 500 Internal Server Error",
+                api_error("internal_error", e),
+            ),
         },
         ("POST", "/v1/storage/plan") => {
             let tpl = match StorageTemplate::parse_str(&req.body) {
                 Ok(t) => t,
-                Err(e) => return ("HTTP/1.1 400 Bad Request", json_error(e.to_string())),
+                Err(e) => {
+                    return (
+                        "HTTP/1.1 400 Bad Request",
+                        api_error("schema_error", e.to_string()),
+                    );
+                }
             };
-            if let Err(reason) =
+            if let Err((code, reason)) =
                 check_boot_media_allows_target(boot_media, tpl.spec.disk.by_path.as_deref())
             {
-                return ("HTTP/1.1 422 Unprocessable Entity", json_error(reason));
+                return ("HTTP/1.1 422 Unprocessable Entity", api_error(code, reason));
             }
             let state = match inspect_storage() {
                 Ok(s) => s,
-                Err(e) => return ("HTTP/1.1 500 Internal Server Error", json_error(e)),
+                Err(e) => {
+                    return (
+                        "HTTP/1.1 500 Internal Server Error",
+                        api_error("internal_error", e),
+                    );
+                }
             };
             match plan_storage_with_policy(&tpl, &state, storage_policy) {
                 Ok(plan) => {
-                    if let Err(reason) =
+                    if let Err((code, reason)) =
                         check_boot_media_allows_target(boot_media, Some(&plan.target_disk))
                     {
-                        return ("HTTP/1.1 422 Unprocessable Entity", json_error(reason));
+                        return ("HTTP/1.1 422 Unprocessable Entity", api_error(code, reason));
                     }
                     (
                         "HTTP/1.1 200 OK",
@@ -1255,7 +1619,7 @@ fn handle_http_request(
                 }
                 Err(e) => (
                     "HTTP/1.1 422 Unprocessable Entity",
-                    json_error(e.to_string()),
+                    api_error(e.error_code(), e.to_string()),
                 ),
             }
         }
@@ -1287,14 +1651,17 @@ fn handle_http_request(
         ("POST", "/v1/boot/target/stage") => {
             let intent = match parse_storage_apply_intent(&req.query, &req.headers) {
                 Ok(i) => i,
-                Err(e) => return ("HTTP/1.1 400 Bad Request", json_error(e)),
+                Err(e) => return ("HTTP/1.1 400 Bad Request", api_error("invalid_request", e)),
             };
             let stage_req: StageBootTargetRequest = match serde_json::from_str(&req.body) {
                 Ok(r) => r,
                 Err(e) => {
                     return (
                         "HTTP/1.1 400 Bad Request",
-                        json_error(format!("invalid POST /v1/boot/target/stage JSON: {e}")),
+                        api_error(
+                            "invalid_request",
+                            format!("invalid POST /v1/boot/target/stage JSON: {e}"),
+                        ),
                     );
                 }
             };
@@ -1309,23 +1676,26 @@ fn handle_http_request(
                 intent.commit,
                 boot_cfg,
             ) {
-                Ok((val, code)) => (
-                    code,
+                Ok((val, status_line)) => (
+                    status_line,
                     serde_json::to_string_pretty(&val).unwrap_or_else(|_| "{}".to_string()),
                 ),
-                Err((code, msg)) => (code, json_error(msg)),
+                Err((status_line, err_code, msg)) => (status_line, api_error(err_code, msg)),
             }
         }
         ("POST", "/v1/boot/kexec") => {
             let default_ipxe = status.lock().unwrap().ipxe_url.clone();
             let plan = match resolve_kexec_request(&req.body, default_ipxe.as_deref(), boot_cfg) {
                 Ok(p) => p,
-                Err(e) => return ("HTTP/1.1 400 Bad Request", json_error(e)),
+                Err(e) => return ("HTTP/1.1 400 Bad Request", api_error("invalid_request", e)),
             };
             let Some(guard) = BootInFlightGuard::try_acquire(boot_in_flight) else {
                 return (
                     "HTTP/1.1 409 Conflict",
-                    json_error("a boot/kexec transition is already in progress"),
+                    api_error(
+                        "boot_in_progress",
+                        "a boot/kexec transition is already in progress",
+                    ),
                 );
             };
             let (mode_str, target_str, resp_payload) = match &plan {
@@ -1371,7 +1741,10 @@ fn handle_http_request(
         }
         _ => (
             "HTTP/1.1 404 Not Found",
-            json_error(format!("unknown endpoint: {} {}", req.method, req.path)),
+            api_error(
+                "not_found",
+                format!("unknown endpoint: {} {}", req.method, req.path),
+            ),
         ),
     }
 }
@@ -1432,14 +1805,17 @@ where
 {
     let intent = match parse_storage_apply_intent(&req.query, &req.headers) {
         Ok(i) => i,
-        Err(e) => return ("HTTP/1.1 400 Bad Request", json_error(e)),
+        Err(e) => return ("HTTP/1.1 400 Bad Request", api_error("invalid_request", e)),
     };
     let install_req: BootstrapInstallRequest = match serde_json::from_str(&req.body) {
         Ok(r) => r,
         Err(e) => {
             return (
                 "HTTP/1.1 400 Bad Request",
-                json_error(format!("invalid POST /v1/bootstrap/install JSON: {e}")),
+                api_error(
+                    "invalid_request",
+                    format!("invalid POST /v1/bootstrap/install JSON: {e}"),
+                ),
             );
         }
     };
@@ -1447,12 +1823,17 @@ where
     if !intent.commit {
         let state = match inspect_fn() {
             Ok(s) => s,
-            Err(e) => return ("HTTP/1.1 500 Internal Server Error", json_error(e)),
+            Err(e) => {
+                return (
+                    "HTTP/1.1 500 Internal Server Error",
+                    api_error("internal_error", e),
+                );
+            }
         };
         let state_digest = state.state_digest();
         let assets = match collect_fn(boot_media, &install_req) {
             Ok(a) => a,
-            Err(e) => return (e.http_status(), json_error(e.to_string())),
+            Err(e) => return (e.http_status(), api_error(e.error_code(), e.to_string())),
         };
         let raw_sig = raw_sig_fn(&install_req.target_disk);
         let plan = match plan_bootstrap_install(
@@ -1464,7 +1845,7 @@ where
             raw_sig.as_deref(),
         ) {
             Ok(p) => p,
-            Err(e) => return (e.http_status(), json_error(e.to_string())),
+            Err(e) => return (e.http_status(), api_error(e.error_code(), e.to_string())),
         };
         let payload = serde_json::json!({
             "outcome": "preview",
@@ -1484,19 +1865,27 @@ where
         Err(_) => {
             return (
                 "HTTP/1.1 409 Conflict",
-                json_error("another storage or bootstrap mutation is already in progress"),
+                api_error(
+                    "mutation_in_progress",
+                    "another storage or bootstrap mutation is already in progress",
+                ),
             );
         }
     };
 
     let live_state = match inspect_fn() {
         Ok(s) => s,
-        Err(e) => return ("HTTP/1.1 500 Internal Server Error", json_error(e)),
+        Err(e) => {
+            return (
+                "HTTP/1.1 500 Internal Server Error",
+                api_error("internal_error", e),
+            );
+        }
     };
     let live_state_digest = live_state.state_digest();
     let assets = match collect_fn(boot_media, &install_req) {
         Ok(a) => a,
-        Err(e) => return (e.http_status(), json_error(e.to_string())),
+        Err(e) => return (e.http_status(), api_error(e.error_code(), e.to_string())),
     };
     let raw_sig = raw_sig_fn(&install_req.target_disk);
     let live_plan = match plan_bootstrap_install(
@@ -1508,7 +1897,7 @@ where
         raw_sig.as_deref(),
     ) {
         Ok(p) => p,
-        Err(e) => return (e.http_status(), json_error(e.to_string())),
+        Err(e) => return (e.http_status(), api_error(e.error_code(), e.to_string())),
     };
 
     let state_mismatch = intent
@@ -1522,7 +1911,14 @@ where
 
     if state_mismatch || plan_mismatch {
         let payload = serde_json::json!({
+            "code": "state_drift",
             "error": "storage state or bootstrap install plan drifted since preview; re-preview before confirming",
+            "details": {
+                "expectedStateDigest": intent.state_digest,
+                "actualStateDigest": live_state_digest,
+                "expectedPlanDigest": intent.plan_digest,
+                "actualPlanDigest": live_plan.plan_digest,
+            },
             "expectedStateDigest": intent.state_digest,
             "actualStateDigest": live_state_digest,
             "expectedPlanDigest": intent.plan_digest,
@@ -1548,7 +1944,7 @@ where
                 serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_string()),
             )
         }
-        Err(e) => (e.http_status(), json_error(e.to_string())),
+        Err(e) => (e.http_status(), api_error(e.error_code(), e.to_string())),
     }
 }
 
@@ -1566,34 +1962,46 @@ where
 {
     let intent = match parse_storage_apply_intent(&req.query, &req.headers) {
         Ok(i) => i,
-        Err(e) => return ("HTTP/1.1 400 Bad Request", json_error(e)),
+        Err(e) => return ("HTTP/1.1 400 Bad Request", api_error("invalid_request", e)),
     };
     let tpl = match StorageTemplate::parse_str(&req.body) {
         Ok(t) => t,
-        Err(e) => return ("HTTP/1.1 400 Bad Request", json_error(e.to_string())),
+        Err(e) => {
+            return (
+                "HTTP/1.1 400 Bad Request",
+                api_error("schema_error", e.to_string()),
+            );
+        }
     };
-    if let Err(reason) =
+    if let Err((code, reason)) =
         check_boot_media_allows_target(boot_media, tpl.spec.disk.by_path.as_deref())
     {
-        return ("HTTP/1.1 422 Unprocessable Entity", json_error(reason));
+        return ("HTTP/1.1 422 Unprocessable Entity", api_error(code, reason));
     }
 
     if !intent.commit {
         let state = match inspect_fn() {
             Ok(s) => s,
-            Err(e) => return ("HTTP/1.1 500 Internal Server Error", json_error(e)),
+            Err(e) => {
+                return (
+                    "HTTP/1.1 500 Internal Server Error",
+                    api_error("internal_error", e),
+                );
+            }
         };
         let plan = match plan_storage_with_policy(&tpl, &state, storage_policy) {
             Ok(p) => p,
             Err(e) => {
                 return (
                     "HTTP/1.1 422 Unprocessable Entity",
-                    json_error(e.to_string()),
+                    api_error(e.error_code(), e.to_string()),
                 );
             }
         };
-        if let Err(reason) = check_boot_media_allows_target(boot_media, Some(&plan.target_disk)) {
-            return ("HTTP/1.1 422 Unprocessable Entity", json_error(reason));
+        if let Err((code, reason)) =
+            check_boot_media_allows_target(boot_media, Some(&plan.target_disk))
+        {
+            return ("HTTP/1.1 422 Unprocessable Entity", api_error(code, reason));
         }
         let report = apply_fn(&plan, true);
         let payload = serde_json::json!({
@@ -1617,14 +2025,22 @@ where
         Err(_) => {
             return (
                 "HTTP/1.1 409 Conflict",
-                json_error("another storage apply mutation is already in progress"),
+                api_error(
+                    "mutation_in_progress",
+                    "another storage apply mutation is already in progress",
+                ),
             );
         }
     };
 
     let live_state = match inspect_fn() {
         Ok(s) => s,
-        Err(e) => return ("HTTP/1.1 500 Internal Server Error", json_error(e)),
+        Err(e) => {
+            return (
+                "HTTP/1.1 500 Internal Server Error",
+                api_error("internal_error", e),
+            );
+        }
     };
     let live_state_digest = live_state.state_digest();
     let live_plan = match plan_storage_with_policy(&tpl, &live_state, storage_policy) {
@@ -1632,12 +2048,14 @@ where
         Err(e) => {
             return (
                 "HTTP/1.1 422 Unprocessable Entity",
-                json_error(e.to_string()),
+                api_error(e.error_code(), e.to_string()),
             );
         }
     };
-    if let Err(reason) = check_boot_media_allows_target(boot_media, Some(&live_plan.target_disk)) {
-        return ("HTTP/1.1 422 Unprocessable Entity", json_error(reason));
+    if let Err((code, reason)) =
+        check_boot_media_allows_target(boot_media, Some(&live_plan.target_disk))
+    {
+        return ("HTTP/1.1 422 Unprocessable Entity", api_error(code, reason));
     }
 
     let state_mismatch = intent
@@ -1651,7 +2069,14 @@ where
 
     if state_mismatch || plan_mismatch {
         let payload = serde_json::json!({
+            "code": "state_drift",
             "error": "storage state or plan drifted since inspection; re-inspect and re-plan before applying",
+            "details": {
+                "expectedStateDigest": intent.state_digest,
+                "actualStateDigest": live_state_digest,
+                "expectedPlanDigest": intent.plan_digest,
+                "actualPlanDigest": live_plan.plan_digest,
+            },
             "expectedStateDigest": intent.state_digest,
             "actualStateDigest": live_state_digest,
             "expectedPlanDigest": intent.plan_digest,
@@ -3172,5 +3597,482 @@ spec:
         assert!(exec_called);
         let committed: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(committed["outcome"], "committed");
+    }
+
+    #[test]
+    fn healthz_capabilities_and_typed_error_envelopes() {
+        let dummy_status = Arc::new(Mutex::new(AgentStatus {
+            name: "soft-bmc-agent",
+            version: "0.1.0",
+            arch: "test",
+            profile: "prod".to_string(),
+            boot_mode: "normal".to_string(),
+            booted_disk: None,
+            booted_esp: None,
+            boot_media: BootMediaStatus::Unknown {
+                reason: "test".to_string(),
+            },
+            api_mode: "https-mtls".to_string(),
+            ssh_mode: "disabled".to_string(),
+            network: NetworkStatus::default(),
+            ipxe_url: None,
+            state: "ready".to_string(),
+            boot: BootStatus::default(),
+            crash_report: None,
+        }));
+        let boot_media = BootMediaStatus::Proven {
+            esp: soft_bmc_core::esp::BootedEsp {
+                disk_name: "sda".to_string(),
+                disk_path: PathBuf::from("/dev/sda"),
+                disk_guid: "11111111-1111-1111-1111-111111111111".to_string(),
+                part_path: PathBuf::from("/dev/sda1"),
+                part_name: "SOFTBMC-USB".to_string(),
+                part_uuid: "22222222-2222-2222-2222-222222222222".to_string(),
+                sector_size: 512,
+                removable: true,
+                transport: soft_bmc_core::esp::DiskTransport::Usb,
+                is_usb_bootstrap: true,
+                matched_by: "LoaderDevicePartUUID".to_string(),
+            },
+        };
+        let policy = StoragePolicy::default();
+        let lock = Arc::new(Mutex::new(()));
+        let empty_cfg = EspBootstrapConfig::default();
+        let params = HashMap::new();
+        let boot_cfg = BootRuntimeConfig::from_env("prod", &empty_cfg, &params, Path::new("/none"));
+        let boot_in_flight = Arc::new(AtomicBool::new(false));
+        let admin_auth = RequestAuth::DevHttp {
+            allow_insecure_writes: true,
+        };
+        let ro_auth = RequestAuth::DevHttp {
+            allow_insecure_writes: false,
+        };
+
+        // GET /v1/healthz
+        let (code, body) = handle_http_request(
+            &HttpRequest {
+                method: "GET".to_string(),
+                path: "/v1/healthz".to_string(),
+                ..Default::default()
+            },
+            &dummy_status,
+            &boot_media,
+            &policy,
+            &lock,
+            &boot_cfg,
+            &boot_in_flight,
+            &ro_auth,
+        );
+        assert_eq!(code, "HTTP/1.1 200 OK");
+        let hz: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(hz["status"], "ok");
+        assert_eq!(hz["apiVersion"], "v1");
+
+        // GET /v1/capabilities
+        let (code, body) = handle_http_request(
+            &HttpRequest {
+                method: "GET".to_string(),
+                path: "/v1/capabilities".to_string(),
+                ..Default::default()
+            },
+            &dummy_status,
+            &boot_media,
+            &policy,
+            &lock,
+            &boot_cfg,
+            &boot_in_flight,
+            &ro_auth,
+        );
+        assert_eq!(code, "HTTP/1.1 200 OK");
+        let cap: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(cap["apiVersion"], "v1");
+        assert_eq!(cap["limits"]["maxHeaderBytes"], MAX_HTTP_HEADER_BYTES);
+        assert_eq!(cap["limits"]["maxBodyBytes"], MAX_HTTP_BODY_BYTES);
+        assert_eq!(
+            cap["limits"]["maxConcurrentConnections"],
+            MAX_CONCURRENT_API_CONNS
+        );
+        assert_eq!(cap["features"]["typedErrors"], true);
+
+        // Typed error envelopes across routes
+        let cases = [
+            (
+                HttpRequest {
+                    method: "GET".to_string(),
+                    path: "/v1/does-not-exist".to_string(),
+                    ..Default::default()
+                },
+                &ro_auth,
+                "HTTP/1.1 404 Not Found",
+                "not_found",
+            ),
+            (
+                HttpRequest {
+                    method: "DELETE".to_string(),
+                    path: "/v1/healthz".to_string(),
+                    ..Default::default()
+                },
+                &ro_auth,
+                "HTTP/1.1 405 Method Not Allowed",
+                "method_not_allowed",
+            ),
+            (
+                HttpRequest {
+                    method: "POST".to_string(),
+                    path: "/v1/boot/kexec".to_string(),
+                    ..Default::default()
+                },
+                &ro_auth,
+                "HTTP/1.1 403 Forbidden",
+                "forbidden",
+            ),
+            (
+                HttpRequest {
+                    method: "POST".to_string(),
+                    path: "/v1/storage/plan".to_string(),
+                    body: "{not valid json or yaml".to_string(),
+                    ..Default::default()
+                },
+                &admin_auth,
+                "HTTP/1.1 400 Bad Request",
+                "schema_error",
+            ),
+            (
+                HttpRequest {
+                    method: "POST".to_string(),
+                    path: "/v1/storage/plan".to_string(),
+                    body: r#"{"apiVersion":"soft-bmc.io/v1alpha1","kind":"StorageTemplate","metadata":{"name":"t"},"spec":{"disk":{"byPath":"/dev/sda"},"esp":{"preserve":true}}}"#.to_string(),
+                    ..Default::default()
+                },
+                &admin_auth,
+                "HTTP/1.1 422 Unprocessable Entity",
+                "booted_usb_protected",
+            ),
+        ];
+
+        for (req, auth, expected_status, expected_code) in cases {
+            let (status_line, body) = handle_http_request(
+                &req,
+                &dummy_status,
+                &boot_media,
+                &policy,
+                &lock,
+                &boot_cfg,
+                &boot_in_flight,
+                auth,
+            );
+            assert_eq!(status_line, expected_status, "path={}", req.path);
+            let err: serde_json::Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(err["code"], expected_code, "body={body}");
+            assert!(err["error"].is_string(), "body={body}");
+            assert!(err["details"].is_object(), "body={body}");
+        }
+    }
+
+    #[test]
+    fn strict_http_request_limits_and_malformed_framing() {
+        use std::io::Cursor;
+
+        // 1) Content-Length > MAX_HTTP_BODY_BYTES -> 413 payload_too_large
+        let raw_413 = format!(
+            "POST /v1/storage/plan HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\n\r\n",
+            MAX_HTTP_BODY_BYTES + 1
+        );
+        let err = read_http_request(&mut Cursor::new(raw_413.as_bytes())).unwrap_err();
+        let (status, body) = err.to_http_response().unwrap();
+        assert_eq!(status, "HTTP/1.1 413 Payload Too Large");
+        let j: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(j["code"], "payload_too_large");
+
+        // 2) Oversized headers (> MAX_HTTP_HEADER_BYTES) -> 431 headers_too_large
+        let big_val = "x".repeat(MAX_HTTP_HEADER_BYTES + 64);
+        let raw_431 = format!("GET /v1/healthz HTTP/1.1\r\nX-Big: {big_val}\r\n\r\n");
+        let err = read_http_request(&mut Cursor::new(raw_431.as_bytes())).unwrap_err();
+        let (status, body) = err.to_http_response().unwrap();
+        assert_eq!(status, "HTTP/1.1 431 Request Header Fields Too Large");
+        let j: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(j["code"], "headers_too_large");
+
+        // 3) Transfer-Encoding: chunked -> 400 invalid_request
+        let raw_chunked =
+            "POST /v1/boot/kexec HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n";
+        let err = read_http_request(&mut Cursor::new(raw_chunked.as_bytes())).unwrap_err();
+        let (status, body) = err.to_http_response().unwrap();
+        assert_eq!(status, "HTTP/1.1 400 Bad Request");
+        let j: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(j["code"], "invalid_request");
+
+        // 4) Duplicate conflicting Content-Length -> 400 invalid_request
+        let raw_dup =
+            "POST /v1/boot/kexec HTTP/1.1\r\nContent-Length: 2\r\nContent-Length: 4\r\n\r\n{}";
+        let err = read_http_request(&mut Cursor::new(raw_dup.as_bytes())).unwrap_err();
+        let (status, body) = err.to_http_response().unwrap();
+        assert_eq!(status, "HTTP/1.1 400 Bad Request");
+        let j: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(j["code"], "invalid_request");
+
+        // 5) Non-numeric Content-Length -> 400 invalid_request
+        let raw_bad_cl = "POST /v1/boot/kexec HTTP/1.1\r\nContent-Length: abc\r\n\r\n";
+        let err = read_http_request(&mut Cursor::new(raw_bad_cl.as_bytes())).unwrap_err();
+        let (status, body) = err.to_http_response().unwrap();
+        assert_eq!(status, "HTTP/1.1 400 Bad Request");
+        let j: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(j["code"], "invalid_request");
+
+        // 6) Truncated body -> 400 invalid_request
+        let raw_trunc = "POST /v1/boot/kexec HTTP/1.1\r\nContent-Length: 20\r\n\r\n{}";
+        let err = read_http_request(&mut Cursor::new(raw_trunc.as_bytes())).unwrap_err();
+        let (status, body) = err.to_http_response().unwrap();
+        assert_eq!(status, "HTTP/1.1 400 Bad Request");
+        let j: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(j["code"], "invalid_request");
+    }
+
+    #[test]
+    fn concurrent_listener_non_blocking_healthz_and_503_overloaded() {
+        let dummy_status = Arc::new(Mutex::new(AgentStatus {
+            name: "soft-bmc-agent",
+            version: "0.1.0",
+            arch: "test",
+            profile: "dev".to_string(),
+            boot_mode: "normal".to_string(),
+            booted_disk: None,
+            booted_esp: None,
+            boot_media: BootMediaStatus::Unknown {
+                reason: "test".to_string(),
+            },
+            api_mode: "dev-http-readonly".to_string(),
+            ssh_mode: "disabled".to_string(),
+            network: NetworkStatus::default(),
+            ipxe_url: None,
+            state: "ready".to_string(),
+            boot: BootStatus::default(),
+            crash_report: None,
+        }));
+        let boot_media = BootMediaStatus::Unknown {
+            reason: "test".to_string(),
+        };
+        let policy = StoragePolicy::default();
+        let lock = Arc::new(Mutex::new(()));
+        let empty_cfg = EspBootstrapConfig::default();
+        let params = HashMap::new();
+        let boot_cfg = BootRuntimeConfig::from_env("dev", &empty_cfg, &params, Path::new("/none"));
+        let boot_in_flight = Arc::new(AtomicBool::new(false));
+        let api_auth = ApiAuthMode::DevHttp {
+            allow_insecure_writes: false,
+        };
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        thread::spawn(move || {
+            serve_api_listener_with_limit(
+                listener,
+                dummy_status,
+                boot_media,
+                policy,
+                lock,
+                boot_cfg,
+                boot_in_flight,
+                api_auth,
+                2,
+            );
+        });
+
+        // Hold 1 slow/stalled connection open without sending anything.
+        let stall1 = TcpStream::connect(addr).unwrap();
+        thread::sleep(Duration::from_millis(40));
+
+        // Connection 2: GET /v1/healthz MUST succeed immediately despite stall1.
+        {
+            let mut fast = TcpStream::connect(addr).unwrap();
+            fast.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            fast.write_all(b"GET /v1/healthz HTTP/1.1\r\nHost: localhost\r\n\r\n")
+                .unwrap();
+            let mut resp = String::new();
+            fast.read_to_string(&mut resp).unwrap();
+            assert!(resp.starts_with("HTTP/1.1 200 OK"), "{resp}");
+            assert!(resp.contains(r#""status":"ok""#), "{resp}");
+        }
+
+        // Hold a 2nd slow connection so both slots (max_conns = 2) are saturated.
+        let stall2 = TcpStream::connect(addr).unwrap();
+        thread::sleep(Duration::from_millis(60));
+
+        // Connection 3: MUST receive HTTP 503 Service Unavailable with code="overloaded".
+        {
+            let mut over = TcpStream::connect(addr).unwrap();
+            over.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            let _ = over.write_all(b"GET /v1/healthz HTTP/1.1\r\nHost: localhost\r\n\r\n");
+            let mut resp = String::new();
+            over.read_to_string(&mut resp).unwrap();
+            assert!(
+                resp.starts_with("HTTP/1.1 503 Service Unavailable"),
+                "{resp}"
+            );
+            let (_, body) = resp.split_once("\r\n\r\n").unwrap();
+            let j: serde_json::Value = serde_json::from_str(body).unwrap();
+            assert_eq!(j["code"], "overloaded");
+            assert_eq!(j["details"]["maxConcurrentConnections"], 2);
+        }
+
+        drop(stall1);
+        drop(stall2);
+    }
+
+    #[test]
+    fn api_v1_contract_openapi_schemas_and_fixtures_match_rust_parsers() {
+        use soft_bmc_core::boot_target::BootTargetManifest;
+        use std::collections::BTreeSet;
+
+        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap();
+        let api_dir = repo_root.join("api/v1");
+
+        // 1) Parse openapi.yaml and verify every endpoint & every API_ERROR_CODES entry is documented.
+        let openapi_raw = std::fs::read_to_string(api_dir.join("openapi.yaml"))
+            .expect("api/v1/openapi.yaml must exist");
+        let openapi: serde_yaml::Value =
+            serde_yaml::from_str(&openapi_raw).expect("openapi.yaml must be valid YAML");
+        assert_eq!(openapi["openapi"].as_str(), Some("3.1.0"));
+
+        let dummy_status = AgentStatus {
+            name: "soft-bmc-agent",
+            version: "0.1.0",
+            arch: "test",
+            profile: "prod".to_string(),
+            boot_mode: "normal".to_string(),
+            booted_disk: None,
+            booted_esp: None,
+            boot_media: BootMediaStatus::Unknown {
+                reason: "test".to_string(),
+            },
+            api_mode: "https-mtls".to_string(),
+            ssh_mode: "disabled".to_string(),
+            network: NetworkStatus::default(),
+            ipxe_url: None,
+            state: "ready".to_string(),
+            boot: BootStatus::default(),
+            crash_report: None,
+        };
+        let caps = build_capabilities_response(&dummy_status);
+        let openapi_paths = openapi["paths"].as_mapping().expect("paths mapping");
+        for ep in caps["endpoints"].as_array().unwrap() {
+            let path = ep["path"].as_str().unwrap();
+            let method = ep["method"].as_str().unwrap().to_ascii_lowercase();
+            let path_obj = openapi_paths
+                .get(serde_yaml::Value::String(path.to_string()))
+                .unwrap_or_else(|| panic!("openapi.yaml missing path {path}"));
+            assert!(
+                path_obj
+                    .as_mapping()
+                    .and_then(|m| m.get(serde_yaml::Value::String(method.clone())))
+                    .is_some(),
+                "openapi.yaml missing method {method} on {path}"
+            );
+        }
+
+        let openapi_codes: BTreeSet<String> = openapi["components"]["schemas"]["ApiErrorCode"]
+            ["enum"]
+            .as_sequence()
+            .expect("ApiErrorCode enum")
+            .iter()
+            .map(|v| v.as_str().unwrap().to_string())
+            .collect();
+        let rust_codes: BTreeSet<String> =
+            API_ERROR_CODES.iter().map(|s| (*s).to_string()).collect();
+        assert_eq!(
+            openapi_codes, rust_codes,
+            "openapi.yaml ApiErrorCode enum must match Rust API_ERROR_CODES"
+        );
+
+        // 2) Both JSON Schema files parse cleanly as JSON.
+        for schema_name in [
+            "storage-template.v1alpha1.schema.json",
+            "boot-target.v1alpha1.schema.json",
+        ] {
+            let raw = std::fs::read_to_string(api_dir.join("schemas").join(schema_name))
+                .unwrap_or_else(|e| panic!("missing schema {schema_name}: {e}"));
+            let parsed: serde_json::Value = serde_json::from_str(&raw)
+                .unwrap_or_else(|e| panic!("invalid JSON in {schema_name}: {e}"));
+            assert_eq!(
+                parsed["properties"]["apiVersion"]["const"].as_str(),
+                Some("soft-bmc.io/v1alpha1")
+            );
+        }
+
+        // 3) Validate every positive & negative fixture against the actual Rust parsers.
+        let fixtures = api_dir.join("fixtures");
+        for valid_st in ["storage-template.valid.json", "storage-template.valid.yaml"] {
+            let raw = std::fs::read_to_string(fixtures.join(valid_st)).unwrap();
+            StorageTemplate::parse_str(&raw)
+                .unwrap_or_else(|e| panic!("valid fixture {valid_st} failed: {e}"));
+        }
+        let invalid_st =
+            std::fs::read_to_string(fixtures.join("storage-template.invalid-unknown-field.json"))
+                .unwrap();
+        assert!(
+            StorageTemplate::parse_str(&invalid_st).is_err(),
+            "unknown-field storage-template fixture must fail parsing"
+        );
+
+        let valid_bt = std::fs::read_to_string(fixtures.join("boot-target.valid.json")).unwrap();
+        let parsed_bt: BootTargetManifest =
+            serde_json::from_str(&valid_bt).expect("valid boot-target fixture must parse");
+        parsed_bt
+            .validate("x86_64")
+            .expect("valid boot-target fixture must pass schema validation");
+        let invalid_bt =
+            std::fs::read_to_string(fixtures.join("boot-target.invalid-unknown-field.json"))
+                .unwrap();
+        assert!(
+            serde_json::from_str::<BootTargetManifest>(&invalid_bt).is_err(),
+            "unknown-field boot-target fixture must fail parsing"
+        );
+
+        let empty_cfg = EspBootstrapConfig::default();
+        let params = HashMap::new();
+        let boot_cfg = BootRuntimeConfig::from_env("prod", &empty_cfg, &params, Path::new("/none"));
+        for valid_kexec in [
+            "kexec-request.valid-ipxe.json",
+            "kexec-request.valid-local.json",
+            "kexec-request.valid-default.json",
+        ] {
+            let raw = std::fs::read_to_string(fixtures.join(valid_kexec)).unwrap();
+            resolve_kexec_request(&raw, Some("http://192.0.2.10:8080/default.ipxe"), &boot_cfg)
+                .unwrap_or_else(|e| panic!("valid fixture {valid_kexec} failed: {e}"));
+        }
+        for invalid_kexec in [
+            "kexec-request.invalid-empty.json",
+            "kexec-request.invalid-unknown-field.json",
+        ] {
+            let raw = std::fs::read_to_string(fixtures.join(invalid_kexec)).unwrap();
+            assert!(
+                resolve_kexec_request(&raw, Some("http://192.0.2.10:8080/default.ipxe"), &boot_cfg)
+                    .is_err(),
+                "invalid fixture {invalid_kexec} must fail"
+            );
+        }
+
+        let valid_bs =
+            std::fs::read_to_string(fixtures.join("bootstrap-install.valid.json")).unwrap();
+        serde_json::from_str::<BootstrapInstallRequest>(&valid_bs)
+            .expect("valid bootstrap-install fixture must parse");
+        let invalid_bs =
+            std::fs::read_to_string(fixtures.join("bootstrap-install.invalid-unknown-field.json"))
+                .unwrap();
+        assert!(
+            serde_json::from_str::<BootstrapInstallRequest>(&invalid_bs).is_err(),
+            "unknown-field bootstrap-install fixture must fail"
+        );
+
+        let sample_err_raw =
+            std::fs::read_to_string(fixtures.join("api-error.sample.json")).unwrap();
+        let sample_err: serde_json::Value = serde_json::from_str(&sample_err_raw).unwrap();
+        assert!(openapi_codes.contains(sample_err["code"].as_str().unwrap()));
+        assert!(sample_err["error"].is_string());
+        assert!(sample_err["details"].is_object());
     }
 }

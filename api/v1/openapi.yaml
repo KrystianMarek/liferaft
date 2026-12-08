@@ -1,0 +1,557 @@
+openapi: 3.1.0
+info:
+  title: soft-bmc Control Plane API
+  version: 1.0.0
+  description: >
+    Versioned HTTP/HTTPS-mTLS control plane API served on port 8443 by
+    soft-bmc-agent inside the EFI-only soft-bmc Unified Kernel Image (UKI).
+    Production deployments require HTTPS with mutual TLS and X.509 subject OU
+    role-based access control (readonly, bmc-automation, admin).
+servers:
+  - url: https://{node}:8443
+    variables:
+      node:
+        default: 192.0.2.50
+security:
+  - mtlsClientCert: []
+components:
+  securitySchemes:
+    mtlsClientCert:
+      type: mutualTLS
+      description: >
+        Client X.509 certificate signed by the node trust anchor (/soft-bmc/pki/ca.crt
+        or embedded /etc/soft-bmc/pki/ca.crt) carrying exactly one recognized role OU:
+        readonly, bmc-automation, or admin.
+  parameters:
+    ConfirmQuery:
+      name: confirm
+      in: query
+      required: false
+      schema:
+        type: boolean
+        default: false
+      description: "Set true (or header X-Soft-BMC-Confirm: true) to execute live mutations."
+    StateDigestQuery:
+      name: state_digest
+      in: query
+      required: false
+      schema:
+        type: string
+        pattern: '^[0-9a-f]{64}$'
+      description: Expected SHA-256 StorageState digest from prior inspect/preview (required with confirm=true unless plan_digest is supplied).
+    PlanDigestQuery:
+      name: plan_digest
+      in: query
+      required: false
+      schema:
+        type: string
+        pattern: '^[0-9a-f]{64}$'
+      description: Expected SHA-256 plan digest from prior preview (required with confirm=true unless state_digest is supplied).
+  schemas:
+    ApiErrorCode:
+      type: string
+      enum:
+        - invalid_request
+        - schema_error
+        - payload_too_large
+        - headers_too_large
+        - method_not_allowed
+        - not_found
+        - unauthorized
+        - forbidden
+        - booted_usb_protected
+        - boot_media_unproven
+        - policy_violation
+        - planner_error
+        - verification_failed
+        - conflict
+        - mutation_in_progress
+        - state_drift
+        - boot_in_progress
+        - overloaded
+        - internal_error
+    ApiErrorResponse:
+      type: object
+      required: [code, error, details]
+      properties:
+        code:
+          $ref: '#/components/schemas/ApiErrorCode'
+        error:
+          type: string
+        details:
+          type: object
+          additionalProperties: true
+    HealthzResponse:
+      type: object
+      required: [status, name, version, arch, profile, apiVersion]
+      properties:
+        status:
+          type: string
+          const: ok
+        name:
+          type: string
+        version:
+          type: string
+        arch:
+          type: string
+        profile:
+          type: string
+        apiVersion:
+          type: string
+          const: v1
+    CapabilitiesResponse:
+      type: object
+      required: [apiVersion, contractVersion, agent, schemaVersions, limits, auth, features, endpoints, errorCodes]
+      properties:
+        apiVersion:
+          type: string
+        contractVersion:
+          type: string
+        agent:
+          type: object
+        schemaVersions:
+          type: object
+        limits:
+          type: object
+          required: [maxHeaderBytes, maxBodyBytes, maxConcurrentConnections]
+          properties:
+            maxHeaderBytes:
+              type: integer
+            maxBodyBytes:
+              type: integer
+            maxConcurrentConnections:
+              type: integer
+        auth:
+          type: object
+        features:
+          type: object
+        endpoints:
+          type: array
+          items:
+            type: object
+        errorCodes:
+          type: array
+          items:
+            $ref: '#/components/schemas/ApiErrorCode'
+    BootStatus:
+      type: object
+      required: [phase, bytesDownloaded]
+      properties:
+        phase:
+          type: string
+          enum: [idle, scheduled, fetching, verifying, loading, executing, failed]
+        mode:
+          type: string
+          enum: [ipxe, local]
+        target:
+          type: string
+        manifestSha256:
+          type: string
+        bytesDownloaded:
+          type: integer
+        startedAtUnix:
+          type: integer
+        updatedAtUnix:
+          type: integer
+        error:
+          type: string
+    BootTargetSource:
+      type: object
+      additionalProperties: false
+      properties:
+        partLabel:
+          type: string
+        partUuid:
+          type: string
+        lv:
+          type: string
+        device:
+          type: string
+    KexecRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        mode:
+          type: string
+          enum: [ipxe, local]
+        ipxeUrl:
+          type: string
+        useDefaultIpxeUrl:
+          type: boolean
+        fallbackToLocal:
+          type: boolean
+        local:
+          type: object
+          additionalProperties: false
+          properties:
+            source:
+              $ref: '#/components/schemas/BootTargetSource'
+            expectedManifestSha256:
+              type: string
+              pattern: '^[0-9a-fA-F]{64}$'
+    StageBootTargetRequest:
+      type: object
+      additionalProperties: false
+      required: [source, name]
+      properties:
+        source:
+          $ref: '#/components/schemas/BootTargetSource'
+        name:
+          type: string
+          pattern: '^[A-Za-z0-9._-]+$'
+        ipxeUrl:
+          type: string
+        ukiUrl:
+          type: string
+        kernelUrl:
+          type: string
+        initrdUrls:
+          type: array
+          items:
+            type: string
+        cmdline:
+          type: string
+        extraCmdline:
+          type: string
+        expectedKernelSha256:
+          type: string
+          pattern: '^[0-9a-fA-F]{64}$'
+        expectedUkiSha256:
+          type: string
+          pattern: '^[0-9a-fA-F]{64}$'
+        signatureBase64:
+          type: string
+    BootstrapInstallRequest:
+      type: object
+      additionalProperties: false
+      required: [targetDisk]
+      properties:
+        targetDisk:
+          type: string
+          pattern: '^/dev/'
+        espSizeMiB:
+          type: integer
+          minimum: 256
+          maximum: 4096
+          default: 512
+        wipeExisting:
+          type: boolean
+          default: false
+        copyPki:
+          type: boolean
+          default: true
+        copyWifi:
+          type: boolean
+          default: false
+        copyAuthorizedKeys:
+          type: boolean
+          default: false
+        configOverrides:
+          type: object
+          additionalProperties: false
+          properties:
+            wait:
+              type: boolean
+            ipxeUrl:
+              type: string
+            staticIp:
+              type: string
+            gateway:
+              type: string
+            dns:
+              type: string
+            downloadTimeoutSecs:
+              type: integer
+              minimum: 30
+              maximum: 7200
+            localBootFallback:
+              type: boolean
+            localBootPartLabel:
+              type: string
+            localBootLv:
+              type: string
+            localBootManifestSha256:
+              type: string
+              pattern: '^[0-9a-fA-F]{64}$'
+            allowInsecureDevApi:
+              type: boolean
+        protectedVgs:
+          type: array
+          items:
+            type: string
+        protectedPartLabels:
+          type: array
+          items:
+            type: string
+paths:
+  /v1/healthz:
+    get:
+      summary: Fast non-blocking liveness probe
+      x-soft-bmc-role: readonly
+      responses:
+        '200':
+          description: Agent listener is alive
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthzResponse'
+        '503':
+          description: Concurrency limit saturated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiErrorResponse'
+  /v1/capabilities:
+    get:
+      summary: Machine-readable API contract, limits, roles, and feature discovery
+      x-soft-bmc-role: readonly
+      responses:
+        '200':
+          description: Capabilities document
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CapabilitiesResponse'
+  /v1/status:
+    get:
+      summary: Observed agent, boot-media, network, and boot lifecycle status
+      x-soft-bmc-role: readonly
+      responses:
+        '200':
+          description: AgentStatus JSON
+          content:
+            application/json:
+              schema:
+                type: object
+  /v1/boot/status:
+    get:
+      summary: Observed boot and kexec transition state
+      x-soft-bmc-role: readonly
+      responses:
+        '200':
+          description: BootStatus JSON
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BootStatus'
+  /v1/diagnostics/crash:
+    get:
+      summary: Crash-kernel diagnostic report when booted in crash-recovery mode
+      x-soft-bmc-role: readonly
+      responses:
+        '200':
+          description: CrashReport JSON
+          content:
+            application/json:
+              schema:
+                type: object
+        '404':
+          description: Node is not in crash recovery mode
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiErrorResponse'
+  /v1/storage/inspect:
+    get:
+      summary: Strictly passive storage inventory with ESP raw SHA-256 attestation and stateDigest
+      x-soft-bmc-role: readonly
+      responses:
+        '200':
+          description: StorageInspectResponse JSON
+          content:
+            application/json:
+              schema:
+                type: object
+        '500':
+          description: Inspection failure
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiErrorResponse'
+  /v1/storage/plan:
+    post:
+      summary: Side-effect-free StorageTemplate dry-run planner
+      x-soft-bmc-role: readonly
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: './schemas/storage-template.v1alpha1.schema.json'
+          application/yaml:
+            schema:
+              $ref: './schemas/storage-template.v1alpha1.schema.json'
+      responses:
+        '200':
+          description: StoragePlan JSON
+        '400':
+          description: Schema or request error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiErrorResponse'
+        '413':
+          description: Request body exceeds 256 KiB
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiErrorResponse'
+        '422':
+          description: Policy, ownership, or planner refusal
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiErrorResponse'
+  /v1/storage/apply:
+    post:
+      summary: Preview (default) or digest-bound commit of a StorageTemplate
+      x-soft-bmc-role: readonly (preview) / admin (confirm=true)
+      parameters:
+        - $ref: '#/components/parameters/ConfirmQuery'
+        - $ref: '#/components/parameters/StateDigestQuery'
+        - $ref: '#/components/parameters/PlanDigestQuery'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: './schemas/storage-template.v1alpha1.schema.json'
+      responses:
+        '200':
+          description: Preview or committed ApplyReport
+        '400':
+          description: Schema or write-intent validation error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiErrorResponse'
+        '403':
+          description: Insufficient role (admin required for confirm=true)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiErrorResponse'
+        '409':
+          description: State/plan drift or concurrent storage mutation in progress
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiErrorResponse'
+        '422':
+          description: Policy, USB protection, or planner refusal
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiErrorResponse'
+  /v1/boot/target/stage:
+    post:
+      summary: Preview (default) or confirmed ESP-immutable local boot target staging
+      x-soft-bmc-role: readonly (preview) / admin (confirm=true)
+      parameters:
+        - $ref: '#/components/parameters/ConfirmQuery'
+        - $ref: '#/components/parameters/StateDigestQuery'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StageBootTargetRequest'
+      responses:
+        '200':
+          description: Preview or committed BootTarget manifest and SHA-256
+        '400':
+          description: Invalid staging request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiErrorResponse'
+        '403':
+          description: Insufficient role
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiErrorResponse'
+        '409':
+          description: State drift or mutation in progress
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiErrorResponse'
+        '422':
+          description: Unproven boot media, ESP/USB protection, or policy violation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiErrorResponse'
+  /v1/bootstrap/install:
+    post:
+      summary: Preview (default) or confirmed USB-to-internal-disk Partition 1 ESP self-install
+      x-soft-bmc-role: readonly (preview) / admin (confirm=true)
+      parameters:
+        - $ref: '#/components/parameters/ConfirmQuery'
+        - $ref: '#/components/parameters/StateDigestQuery'
+        - $ref: '#/components/parameters/PlanDigestQuery'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BootstrapInstallRequest'
+      responses:
+        '200':
+          description: Preview plan or committed ESP attestation report
+        '400':
+          description: Invalid request or missing confirm digest
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiErrorResponse'
+        '403':
+          description: Insufficient role
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiErrorResponse'
+        '409':
+          description: State/plan drift or concurrent mutation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiErrorResponse'
+        '422':
+          description: Not booted from USB, USB target protected, non-empty disk, or protected VG/label
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiErrorResponse'
+  /v1/boot/kexec:
+    post:
+      summary: Schedule strict iPXE or verified local kexec transition
+      x-soft-bmc-role: bmc-automation
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/KexecRequest'
+      responses:
+        '202':
+          description: kexec transition scheduled (poll GET /v1/boot/status)
+        '400':
+          description: Empty, malformed, ambiguous, or unknown-field request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiErrorResponse'
+        '403':
+          description: Insufficient role (requires bmc-automation or admin)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiErrorResponse'
+        '409':
+          description: Another boot/kexec transition is already in progress
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiErrorResponse'

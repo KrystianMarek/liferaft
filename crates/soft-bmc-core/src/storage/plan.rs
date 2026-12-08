@@ -113,6 +113,34 @@ pub enum StorageError {
     InsufficientSpace(String, String),
 }
 
+impl StorageError {
+    pub fn error_code(&self) -> &'static str {
+        match self {
+            StorageError::ProtectedDisk(_)
+            | StorageError::ProtectedVg(_)
+            | StorageError::ProtectedPartition(_)
+            | StorageError::ForeignPv { .. }
+            | StorageError::ForeignVgOwnership { .. }
+            | StorageError::ExistingDataOnPartition { .. }
+            | StorageError::ExistingDataOnLv { .. }
+            | StorageError::UnverifiedFsShrink { .. }
+            | StorageError::UnownedRootLv(_)
+            | StorageError::ShrinkNotPermitted { .. }
+            | StorageError::ResizeForbidden { .. } => "policy_violation",
+            StorageError::IncompleteProbe(_)
+            | StorageError::NoMatchingDisk(_)
+            | StorageError::InvalidGpt(_, _)
+            | StorageError::MissingEsp(_)
+            | StorageError::EspUnattested(_)
+            | StorageError::EspTooSmall { .. }
+            | StorageError::AmbiguousPv(_, _)
+            | StorageError::UnprobedPartition(_)
+            | StorageError::XfsCannotShrink { .. }
+            | StorageError::InsufficientSpace(_, _) => "planner_error",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "camelCase")]
 pub enum StorageAction {

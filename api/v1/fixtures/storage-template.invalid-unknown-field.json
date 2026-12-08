@@ -1,0 +1,10 @@
+{
+  "apiVersion": "soft-bmc.io/v1alpha1",
+  "kind": "StorageTemplate",
+  "metadata": { "name": "bad-unknown-field" },
+  "spec": {
+    "disk": { "byPath": "/dev/nvme0n1" },
+    "esp": { "preserve": true },
+    "unexpectedTopLevelSpecField": true
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "apiVersion": "soft-bmc.io/v1alpha1",
+  "kind": "StorageTemplate",
+  "metadata": { "name": "standard-nvme-layout" },
+  "spec": {
+    "disk": { "byPath": "/dev/nvme0n1", "minSizeMiB": 2048 },
+    "esp": { "preserve": true, "minSizeMiB": 256 },
+    "gptPartitions": [
+      { "name": "SOFTBMC-BOOT", "sizeMiB": 256, "filesystem": "ext4", "label": "SOFTBMC-BOOT" }
+    ],
+    "lvm": {
+      "pvPartitionName": "soft-bmc-lvm",
+      "pvSize": "remaining",
+      "volumeGroup": "vg_node",
+      "logicalVolumes": [
+        { "name": "lv_root", "size": "1024MiB", "filesystem": "ext4", "resizePolicy": "grow-only" }
+      ]
+    }
+  }
+}

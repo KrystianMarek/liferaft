@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://soft-bmc.io/schemas/boot-target.v1alpha1.schema.json",
+  "title": "soft-bmc BootTarget Manifest (v1alpha1)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["apiVersion", "kind", "name", "arch"],
+  "properties": {
+    "apiVersion": {
+      "type": "string",
+      "const": "soft-bmc.io/v1alpha1"
+    },
+    "kind": {
+      "type": "string",
+      "const": "BootTarget"
+    },
+    "name": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._-]+$"
+    },
+    "arch": {
+      "type": "string",
+      "enum": ["x86_64", "aarch64"]
+    },
+    "uki": {
+      "$ref": "#/$defs/artifactRef"
+    },
+    "kernel": {
+      "$ref": "#/$defs/artifactRef"
+    },
+    "initrds": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/artifactRef" }
+    },
+    "cmdline": {
+      "type": "string"
+    },
+    "extraCmdline": {
+      "type": "string"
+    }
+  },
+  "$defs": {
+    "artifactRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "sha256"],
+      "properties": {
+        "path": { "type": "string", "minLength": 1 },
+        "sha256": { "type": "string", "pattern": "^[0-9a-fA-F]{64}$" }
+      }
+    }
+  }
+}

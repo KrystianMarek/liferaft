@@ -1,0 +1,17 @@
+{
+  "apiVersion": "soft-bmc.io/v1alpha1",
+  "kind": "BootTarget",
+  "name": "talos-offline-v1",
+  "arch": "x86_64",
+  "kernel": {
+    "path": "vmlinuz",
+    "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "initrds": [
+    {
+      "path": "initrd.img",
+      "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+  ],
+  "cmdline": "console=ttyS0,115200 talos.platform=metal"
+}
