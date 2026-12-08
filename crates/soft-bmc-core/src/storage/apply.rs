@@ -847,7 +847,7 @@ fn verify_ext4_shrink_headroom(device: &str, target_mib: u64) -> Result<(), Stri
 }
 
 #[cfg(target_os = "linux")]
-fn reread_partitions(disk: &str) -> Result<(), String> {
+pub(crate) fn reread_partitions(disk: &str) -> Result<(), String> {
     use std::os::fd::AsRawFd;
     const BLKRRPART: libc::Ioctl = 0x125f;
 
@@ -867,11 +867,11 @@ fn reread_partitions(disk: &str) -> Result<(), String> {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn reread_partitions(_disk: &str) -> Result<(), String> {
+pub(crate) fn reread_partitions(_disk: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn wait_for_device(path: &str) -> Result<(), String> {
+pub(crate) fn wait_for_device(path: &str) -> Result<(), String> {
     for _ in 0..40 {
         if Path::new(path).exists() {
             return Ok(());
@@ -882,7 +882,7 @@ fn wait_for_device(path: &str) -> Result<(), String> {
 }
 
 #[cfg(target_os = "linux")]
-fn mount_rw(dev: &str, target: &Path, fstype: &str) -> Result<(), String> {
+pub(crate) fn mount_rw(dev: &str, target: &Path, fstype: &str) -> Result<(), String> {
     use std::ffi::CString;
 
     std::fs::create_dir_all(target)
@@ -910,7 +910,7 @@ fn mount_rw(dev: &str, target: &Path, fstype: &str) -> Result<(), String> {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn mount_rw(_dev: &str, _target: &Path, _fstype: &str) -> Result<(), String> {
+pub(crate) fn mount_rw(_dev: &str, _target: &Path, _fstype: &str) -> Result<(), String> {
     Err("mounting filesystems is only supported on Linux".to_string())
 }
 

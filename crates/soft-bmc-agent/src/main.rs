@@ -8,6 +8,11 @@ use boot::{
 };
 use rustls::{ServerConfig, ServerConnection, StreamOwned};
 use serde::Serialize;
+use soft_bmc_core::bootstrap::{
+    collect_source_assets_from_dir, execute_bootstrap_install_live, plan_bootstrap_install,
+    probe_raw_disk_signature, BootstrapInstallError, BootstrapInstallPlan, BootstrapInstallReport,
+    BootstrapInstallRequest, CollectedBootstrapAssets,
+};
 use soft_bmc_core::esp::{
     detect_boot_media_status_with_retry, esp_for_readonly_config, read_esp_bootstrap_config,
     render_wpa_supplicant_conf, BootMediaStatus, EspBootstrapConfig,
@@ -19,7 +24,7 @@ use soft_bmc_core::storage::{
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
@@ -1073,11 +1078,16 @@ struct StorageInspectResponse {
     state: StorageState,
 }
 
-fn request_wants_storage_commit(query: &str) -> bool {
-    query.split('&').any(|pair| {
+fn request_wants_storage_commit(req: &HttpRequest) -> bool {
+    let query_confirm = req.query.split('&').any(|pair| {
         pair.split_once('=')
             .is_some_and(|(k, v)| k == "confirm" && (v == "1" || v.eq_ignore_ascii_case("true")))
-    })
+    });
+    let header_confirm = req
+        .headers
+        .get("x-soft-bmc-confirm")
+        .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+    query_confirm || header_confirm
 }
 
 fn required_role_for_route(req: &HttpRequest) -> Result<ApiRole, (&'static str, String)> {
@@ -1088,8 +1098,10 @@ fn required_role_for_route(req: &HttpRequest) -> Result<ApiRole, (&'static str, 
         | ("GET", "/v1/diagnostics/crash")
         | ("GET", "/v1/storage/inspect")
         | ("POST", "/v1/storage/plan") => Ok(ApiRole::ReadOnly),
-        ("POST", "/v1/storage/apply") | ("POST", "/v1/boot/target/stage") => {
-            if request_wants_storage_commit(&req.query) {
+        ("POST", "/v1/storage/apply")
+        | ("POST", "/v1/boot/target/stage")
+        | ("POST", "/v1/bootstrap/install") => {
+            if request_wants_storage_commit(req) {
                 Ok(ApiRole::Admin)
             } else {
                 Ok(ApiRole::ReadOnly)
@@ -1106,6 +1118,7 @@ fn required_role_for_route(req: &HttpRequest) -> Result<ApiRole, (&'static str, 
             | "/v1/storage/plan"
             | "/v1/storage/apply"
             | "/v1/boot/target/stage"
+            | "/v1/bootstrap/install"
             | "/v1/boot/kexec",
         ) => Err((
             "HTTP/1.1 405 Method Not Allowed",
@@ -1254,6 +1267,16 @@ fn handle_http_request(
             inspect_storage,
             apply_plan_detailed,
         ),
+        ("POST", "/v1/bootstrap/install") => handle_bootstrap_install(
+            req,
+            boot_media,
+            storage_policy,
+            storage_lock,
+            inspect_storage,
+            collect_live_usb_bootstrap_assets,
+            |disk| probe_raw_disk_signature(Path::new(disk)),
+            execute_bootstrap_install_live,
+        ),
         ("GET", "/v1/boot/status") => {
             let s = status.lock().unwrap();
             (
@@ -1350,6 +1373,182 @@ fn handle_http_request(
             "HTTP/1.1 404 Not Found",
             json_error(format!("unknown endpoint: {} {}", req.method, req.path)),
         ),
+    }
+}
+
+fn collect_live_usb_bootstrap_assets(
+    boot_media: &BootMediaStatus,
+    req: &BootstrapInstallRequest,
+) -> Result<CollectedBootstrapAssets, BootstrapInstallError> {
+    let esp = match boot_media {
+        BootMediaStatus::Proven { esp } if esp.is_usb_bootstrap => esp,
+        BootMediaStatus::Proven { esp } => {
+            return Err(BootstrapInstallError::BootMediaNotUsb(format!(
+                "POST /v1/bootstrap/install requires booting from a proven USB bootstrap ESP (current boot ESP {} on {} is not USB bootstrap)",
+                esp.part_path.display(),
+                esp.disk_path.display()
+            )));
+        }
+        other => {
+            return Err(BootstrapInstallError::BootMediaNotUsb(
+                other
+                    .mutation_refusal_reason()
+                    .unwrap_or_else(|| "boot media identity is not proven".to_string()),
+            ));
+        }
+    };
+
+    let mnt_dir = PathBuf::from("/run/soft-bmc-usb-src");
+    soft_bmc_core::boot_target::mount_boot_source(&esp.part_path, &mnt_dir, true)
+        .map_err(|e| BootstrapInstallError::ExecutionFailed(e.to_string()))?;
+    let res = collect_source_assets_from_dir(&mnt_dir, req);
+    let _ = soft_bmc_core::boot_target::unmount_boot_source(&mnt_dir);
+    let _ = std::fs::remove_dir(&mnt_dir);
+    res
+}
+
+#[allow(clippy::too_many_arguments)]
+fn handle_bootstrap_install<FInspect, FCollect, FRawSig, FExec>(
+    req: &HttpRequest,
+    boot_media: &BootMediaStatus,
+    storage_policy: &StoragePolicy,
+    storage_lock: &Arc<Mutex<()>>,
+    mut inspect_fn: FInspect,
+    mut collect_fn: FCollect,
+    mut raw_sig_fn: FRawSig,
+    mut exec_fn: FExec,
+) -> (&'static str, String)
+where
+    FInspect: FnMut() -> Result<StorageState, String>,
+    FCollect: FnMut(
+        &BootMediaStatus,
+        &BootstrapInstallRequest,
+    ) -> Result<CollectedBootstrapAssets, BootstrapInstallError>,
+    FRawSig: FnMut(&str) -> Option<String>,
+    FExec: FnMut(
+        &BootstrapInstallPlan,
+        &CollectedBootstrapAssets,
+    ) -> Result<BootstrapInstallReport, BootstrapInstallError>,
+{
+    let intent = match parse_storage_apply_intent(&req.query, &req.headers) {
+        Ok(i) => i,
+        Err(e) => return ("HTTP/1.1 400 Bad Request", json_error(e)),
+    };
+    let install_req: BootstrapInstallRequest = match serde_json::from_str(&req.body) {
+        Ok(r) => r,
+        Err(e) => {
+            return (
+                "HTTP/1.1 400 Bad Request",
+                json_error(format!("invalid POST /v1/bootstrap/install JSON: {e}")),
+            );
+        }
+    };
+
+    if !intent.commit {
+        let state = match inspect_fn() {
+            Ok(s) => s,
+            Err(e) => return ("HTTP/1.1 500 Internal Server Error", json_error(e)),
+        };
+        let state_digest = state.state_digest();
+        let assets = match collect_fn(boot_media, &install_req) {
+            Ok(a) => a,
+            Err(e) => return (e.http_status(), json_error(e.to_string())),
+        };
+        let raw_sig = raw_sig_fn(&install_req.target_disk);
+        let plan = match plan_bootstrap_install(
+            &install_req,
+            &state,
+            boot_media,
+            storage_policy,
+            &assets,
+            raw_sig.as_deref(),
+        ) {
+            Ok(p) => p,
+            Err(e) => return (e.http_status(), json_error(e.to_string())),
+        };
+        let payload = serde_json::json!({
+            "outcome": "preview",
+            "stateDigest": state_digest,
+            "planDigest": plan.plan_digest,
+            "plan": plan,
+            "state": state,
+        });
+        return (
+            "HTTP/1.1 200 OK",
+            serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_string()),
+        );
+    }
+
+    let _guard = match storage_lock.try_lock() {
+        Ok(g) => g,
+        Err(_) => {
+            return (
+                "HTTP/1.1 409 Conflict",
+                json_error("another storage or bootstrap mutation is already in progress"),
+            );
+        }
+    };
+
+    let live_state = match inspect_fn() {
+        Ok(s) => s,
+        Err(e) => return ("HTTP/1.1 500 Internal Server Error", json_error(e)),
+    };
+    let live_state_digest = live_state.state_digest();
+    let assets = match collect_fn(boot_media, &install_req) {
+        Ok(a) => a,
+        Err(e) => return (e.http_status(), json_error(e.to_string())),
+    };
+    let raw_sig = raw_sig_fn(&install_req.target_disk);
+    let live_plan = match plan_bootstrap_install(
+        &install_req,
+        &live_state,
+        boot_media,
+        storage_policy,
+        &assets,
+        raw_sig.as_deref(),
+    ) {
+        Ok(p) => p,
+        Err(e) => return (e.http_status(), json_error(e.to_string())),
+    };
+
+    let state_mismatch = intent
+        .state_digest
+        .as_deref()
+        .is_some_and(|expected| expected != live_state_digest);
+    let plan_mismatch = intent
+        .plan_digest
+        .as_deref()
+        .is_some_and(|expected| expected != live_plan.plan_digest);
+
+    if state_mismatch || plan_mismatch {
+        let payload = serde_json::json!({
+            "error": "storage state or bootstrap install plan drifted since preview; re-preview before confirming",
+            "expectedStateDigest": intent.state_digest,
+            "actualStateDigest": live_state_digest,
+            "expectedPlanDigest": intent.plan_digest,
+            "actualPlanDigest": live_plan.plan_digest,
+        });
+        return (
+            "HTTP/1.1 409 Conflict",
+            serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_string()),
+        );
+    }
+
+    match exec_fn(&live_plan, &assets) {
+        Ok(report) => {
+            let payload = serde_json::json!({
+                "outcome": "committed",
+                "stateDigest": report.state_digest,
+                "planDigest": live_plan.plan_digest,
+                "plan": live_plan,
+                "report": report,
+            });
+            (
+                "HTTP/1.1 200 OK",
+                serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_string()),
+            )
+        }
+        Err(e) => (e.http_status(), json_error(e.to_string())),
     }
 }
 
@@ -2597,7 +2796,18 @@ spec:
             ..Default::default()
         };
         let mtls_auth = resolve_api_auth_mode("prod", &esp_with_pki, &params, &nonexistent_dir);
-        assert!(matches!(mtls_auth, ApiAuthMode::Mtls { .. }));
+        assert!(
+            matches!(mtls_auth, ApiAuthMode::Mtls { .. }),
+            "expected Mtls, got: {}",
+            match &mtls_auth {
+                ApiAuthMode::Mtls { source, .. } => format!("Mtls({source})"),
+                ApiAuthMode::DevHttp {
+                    allow_insecure_writes,
+                } => format!("DevHttp({allow_insecure_writes})"),
+                ApiAuthMode::DisabledMissingPki { reason } =>
+                    format!("DisabledMissingPki({reason})"),
+            }
+        );
 
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr: SocketAddr = listener.local_addr().unwrap();
@@ -2759,5 +2969,208 @@ spec:
             admin_apply.starts_with("HTTP/1.1 400 Bad Request"),
             "{admin_apply}"
         );
+    }
+
+    #[test]
+    fn bootstrap_install_enforces_preview_digest_lock_and_rbac() {
+        use soft_bmc_core::bootstrap::{
+            BootstrapAssetDigest, BootstrapInstallReport, CollectedBootstrapAssets,
+        };
+        use soft_bmc_core::esp::{BootedEsp, DiskTransport};
+        use soft_bmc_core::storage::{
+            DiskInfo, EspAttestation, EspObservationStatus, FsProbeStatus, GptPartInfo,
+            StorageProbes,
+        };
+        use std::collections::BTreeMap;
+
+        let boot_media = BootMediaStatus::Proven {
+            esp: BootedEsp {
+                disk_name: "sda".to_string(),
+                disk_path: PathBuf::from("/dev/sda"),
+                disk_guid: "11111111-1111-1111-1111-111111111111".to_string(),
+                part_path: PathBuf::from("/dev/sda1"),
+                part_name: "SOFTBMC-USB".to_string(),
+                part_uuid: "22222222-2222-2222-2222-222222222222".to_string(),
+                sector_size: 512,
+                removable: true,
+                transport: DiskTransport::Usb,
+                is_usb_bootstrap: true,
+                matched_by: "LoaderDevicePartUUID".to_string(),
+            },
+        };
+        let state = StorageState {
+            probe_complete: true,
+            probes: StorageProbes::default(),
+            disks: vec![
+                DiskInfo {
+                    path: "/dev/sda".to_string(),
+                    name: "sda".to_string(),
+                    size_bytes: 520 * 1024 * 1024,
+                    sector_size: 512,
+                    removable: true,
+                    transport: DiskTransport::Usb,
+                    has_gpt: true,
+                    disk_guid: Some("11111111-1111-1111-1111-111111111111".to_string()),
+                    gpt_header_valid: true,
+                    backup_gpt_valid: true,
+                    backup_at_disk_end: true,
+                    gpt_errors: vec![],
+                    esp_attestation: None,
+                    last_usable_lba: 1000000,
+                    partitions: vec![GptPartInfo {
+                        number: 1,
+                        path: "/dev/sda1".to_string(),
+                        name: "SOFTBMC-USB".to_string(),
+                        type_guid: "C12A7328-F81F-11D2-BA4B-00A0C93EC93B".to_string(),
+                        part_uuid: "22222222-2222-2222-2222-222222222222".to_string(),
+                        start_lba: 2048,
+                        end_lba: 1050623,
+                        start_byte: 2048 * 512,
+                        end_byte: 1050624 * 512 - 1,
+                        size_bytes: 512 * 1024 * 1024,
+                        is_esp: true,
+                        detected_fs: Some("vfat".to_string()),
+                        fs_probe_status: FsProbeStatus::Probed,
+                    }],
+                },
+                DiskInfo {
+                    path: "/dev/nvme0n1".to_string(),
+                    name: "nvme0n1".to_string(),
+                    size_bytes: 2048 * 1024 * 1024,
+                    sector_size: 512,
+                    removable: false,
+                    transport: DiskTransport::Nvme,
+                    has_gpt: false,
+                    disk_guid: None,
+                    gpt_header_valid: false,
+                    backup_gpt_valid: false,
+                    backup_at_disk_end: false,
+                    gpt_errors: vec![],
+                    esp_attestation: None,
+                    last_usable_lba: 0,
+                    partitions: vec![],
+                },
+            ],
+            pvs: vec![],
+            vgs: vec![],
+            lvs: vec![],
+        };
+        let policy = StoragePolicy::default();
+        let lock = Arc::new(Mutex::new(()));
+
+        let fake_collect = |_bm: &BootMediaStatus, _r: &BootstrapInstallRequest| {
+            let mut files = BTreeMap::new();
+            files.insert("EFI/BOOT/BOOTX64.EFI".to_string(), b"boot".to_vec());
+            Ok(CollectedBootstrapAssets {
+                files,
+                digests: vec![BootstrapAssetDigest {
+                    rel_path: "EFI/BOOT/BOOTX64.EFI".to_string(),
+                    size_bytes: 4,
+                    sha256: "a".repeat(64),
+                }],
+                pki_present: true,
+                wifi_present: false,
+                authorized_keys_present: false,
+            })
+        };
+
+        let mut hdrs = HashMap::new();
+        hdrs.insert("x-soft-bmc-confirm".to_string(), "true".to_string());
+        let hdr_req = HttpRequest {
+            method: "POST".to_string(),
+            path: "/v1/bootstrap/install".to_string(),
+            headers: hdrs,
+            ..Default::default()
+        };
+        assert_eq!(required_role_for_route(&hdr_req).unwrap(), ApiRole::Admin);
+
+        let preview_req = HttpRequest {
+            method: "POST".to_string(),
+            path: "/v1/bootstrap/install".to_string(),
+            body: r#"{"targetDisk":"/dev/nvme0n1"}"#.to_string(),
+            ..Default::default()
+        };
+        let mut exec_called = false;
+        let (code, body) = handle_bootstrap_install(
+            &preview_req,
+            &boot_media,
+            &policy,
+            &lock,
+            || Ok(state.clone()),
+            fake_collect,
+            |_| None,
+            |_, _| {
+                exec_called = true;
+                unreachable!()
+            },
+        );
+        assert_eq!(code, "HTTP/1.1 200 OK");
+        assert!(!exec_called);
+        let parsed: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(parsed["outcome"], "preview");
+        let plan_digest = parsed["planDigest"].as_str().unwrap().to_string();
+
+        let drift_req = HttpRequest {
+            method: "POST".to_string(),
+            path: "/v1/bootstrap/install".to_string(),
+            query: format!("confirm=true&plan_digest={}", "0".repeat(64)),
+            body: r#"{"targetDisk":"/dev/nvme0n1"}"#.to_string(),
+            ..Default::default()
+        };
+        let (code, _) = handle_bootstrap_install(
+            &drift_req,
+            &boot_media,
+            &policy,
+            &lock,
+            || Ok(state.clone()),
+            fake_collect,
+            |_| None,
+            |_, _| unreachable!(),
+        );
+        assert_eq!(code, "HTTP/1.1 409 Conflict");
+
+        let commit_req = HttpRequest {
+            method: "POST".to_string(),
+            path: "/v1/bootstrap/install".to_string(),
+            query: format!("confirm=true&plan_digest={plan_digest}"),
+            body: r#"{"targetDisk":"/dev/nvme0n1"}"#.to_string(),
+            ..Default::default()
+        };
+        let (code, body) = handle_bootstrap_install(
+            &commit_req,
+            &boot_media,
+            &policy,
+            &lock,
+            || Ok(state.clone()),
+            fake_collect,
+            |_| None,
+            |plan, assets| {
+                exec_called = true;
+                Ok(BootstrapInstallReport {
+                    target_disk: plan.target_disk.clone(),
+                    target_esp_part_path: plan.target_esp_part_path.clone(),
+                    esp_attestation: EspAttestation {
+                        part_number: 1,
+                        part_path: plan.target_esp_part_path.clone(),
+                        part_uuid: "99999999-9999-9999-9999-999999999999".to_string(),
+                        start_lba: 2048,
+                        end_lba: 1050623,
+                        start_byte: 2048 * 512,
+                        end_byte: 1050624 * 512 - 1,
+                        size_bytes: 512 * 1024 * 1024,
+                        raw_sha256: Some("b".repeat(64)),
+                        observation_status: EspObservationStatus::Observed,
+                        observation_error: None,
+                    },
+                    verified_files: assets.digests.clone(),
+                    state_digest: state.state_digest(),
+                    storage_state: state.clone(),
+                })
+            },
+        );
+        assert_eq!(code, "HTTP/1.1 200 OK");
+        assert!(exec_called);
+        let committed: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(committed["outcome"], "committed");
     }
 }

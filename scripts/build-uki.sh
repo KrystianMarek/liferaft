@@ -269,8 +269,8 @@ devices {
 }
 LVMCONF
 
-    # Copy storage management binaries (GPT, LVM2, ext4, xfs) + shared libs
-    for tool in lvm sgdisk mke2fs e2fsck resize2fs dumpe2fs mkfs.xfs xfs_growfs; do
+    # Copy storage management binaries (GPT, LVM2, ext4, xfs, FAT32 ESP) + shared libs
+    for tool in lvm sgdisk mke2fs e2fsck resize2fs dumpe2fs mkfs.xfs xfs_growfs mkfs.vfat; do
       src="$(command -v "${tool}")"
       cp -fL "${src}" "${ROOTFS}/sbin/${tool}"
       chmod 0755 "${ROOTFS}/sbin/${tool}"

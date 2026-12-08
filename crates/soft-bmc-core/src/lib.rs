@@ -1,4 +1,5 @@
 pub mod boot_target;
+pub mod bootstrap;
 pub mod cpio;
 pub mod esp;
 pub mod gpt;

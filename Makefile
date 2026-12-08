@@ -1,7 +1,7 @@
 ARCH ?= aarch64
 PROFILE ?= dev
 
-.PHONY: help lint test-unit build-uki build-disk build-usb qemu-boot test-qemu-generic test-qemu-talos test-qemu-crash-generic test-qemu-crash-talos test-qemu-lvm test-qemu-usb test-qemu-prod-mtls test-qemu-boot-target clean
+.PHONY: help lint test-unit build-uki build-disk build-usb qemu-boot test-qemu-generic test-qemu-talos test-qemu-crash-generic test-qemu-crash-talos test-qemu-lvm test-qemu-usb test-qemu-usb-install test-qemu-prod-mtls test-qemu-boot-target clean
 
 help:
 	@echo "soft-bmc development & QEMU virtual target pipeline"
@@ -59,6 +59,9 @@ test-qemu-lvm: build-disk
 
 test-qemu-usb: build-usb
 	./scripts/test-qemu-usb.sh $(ARCH)
+
+test-qemu-usb-install:
+	./scripts/test-qemu-usb-install.sh $(ARCH)
 
 test-qemu-prod-mtls:
 	./scripts/test-qemu-prod-mtls.sh $(ARCH)

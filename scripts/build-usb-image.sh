@@ -24,6 +24,13 @@ set -euo pipefail
 #   SOFT_BMC_WIFI_FILE            Optional path to gitignored Wi-Fi credentials file
 #                                 (NETWORK=... / NETWORK_KEY=... or SOFTBMC_WIFI_*)
 #   SOFT_BMC_WPA_SUPPLICANT_CONF  Optional path to raw wpa_supplicant.conf
+#   SOFT_BMC_PKI_DIR              Optional dir containing ca.crt (or ca.pem), node.crt,
+#                                 node.key to stage onto /soft-bmc/pki/ on the USB ESP
+#                                 (required for SOFT_BMC_PROFILE=prod unless
+#                                 SOFT_BMC_EMBED_PKI=1 or SOFT_BMC_ALLOW_NO_PKI_IMAGE=1)
+#   SOFT_BMC_EMBED_PKI            1 to also embed SOFT_BMC_PKI_DIR into the UKI initramfs
+#   SOFT_BMC_ALLOW_NO_PKI_IMAGE   1 to explicitly allow building a prod USB without PKI
+#   SOFT_BMC_REBUILD_UKI          1 to force rebuilding the bare-metal UKI before packaging
 
 ARCH="${1:-x86_64}"
 PROFILE="${SOFT_BMC_PROFILE:-dev}"
@@ -37,6 +44,10 @@ DNS="${SOFT_BMC_DNS:-}"
 SSH_KEYS_FILE="${SOFT_BMC_SSH_AUTHORIZED_KEYS:-}"
 WIFI_FILE="${SOFT_BMC_WIFI_FILE:-}"
 WPA_CONF_FILE="${SOFT_BMC_WPA_SUPPLICANT_CONF:-}"
+PKI_DIR="${SOFT_BMC_PKI_DIR:-}"
+EMBED_PKI="${SOFT_BMC_EMBED_PKI:-0}"
+ALLOW_NO_PKI="${SOFT_BMC_ALLOW_NO_PKI_IMAGE:-0}"
+REBUILD_UKI="${SOFT_BMC_REBUILD_UKI:-0}"
 
 case "${ARCH}" in
   aarch64)
@@ -63,9 +74,19 @@ BUILDER_IMAGE="soft-bmc-builder:${ARCH}"
 OUT_DIR="build/${ARCH}"
 UKI_PATH="${REPO_ROOT}/${OUT_DIR}/soft-bmc-baremetal-${PROFILE}.efi"
 
-if [ ! -f "${UKI_PATH}" ]; then
-  echo "==> Bare-metal UKI not found; building it first..."
-  SOFT_BMC_TARGET=baremetal SOFT_BMC_PROFILE="${PROFILE}" SOFT_BMC_WAIT="${WAIT_MODE}" SOFT_BMC_IPXE_URL="${IPXE_URL}" \
+if [ "${PROFILE}" = "prod" ] && [ -z "${PKI_DIR}" ] && [ "${EMBED_PKI}" != "1" ] && [ "${ALLOW_NO_PKI}" != "1" ]; then
+  echo "ERROR: SOFT_BMC_PROFILE=prod USB images require SOFT_BMC_PKI_DIR (with ca.crt/ca.pem, node.crt, node.key)." >&2
+  echo "       Set SOFT_BMC_PKI_DIR=/path/to/pki (or SOFT_BMC_EMBED_PKI=1, or SOFT_BMC_ALLOW_NO_PKI_IMAGE=1 for intentional fail-closed testing)." >&2
+  exit 1
+fi
+
+if [ ! -f "${UKI_PATH}" ] || [ "${REBUILD_UKI}" = "1" ]; then
+  echo "==> Building bare-metal UKI (${PROFILE}, embed_pki=${EMBED_PKI})..."
+  UKI_PKI_ARG=""
+  if [ "${EMBED_PKI}" = "1" ] && [ -n "${PKI_DIR}" ]; then
+    UKI_PKI_ARG="${PKI_DIR}"
+  fi
+  SOFT_BMC_TARGET=baremetal SOFT_BMC_PROFILE="${PROFILE}" SOFT_BMC_WAIT="${WAIT_MODE}" SOFT_BMC_IPXE_URL="${IPXE_URL}" SOFT_BMC_PKI_DIR="${UKI_PKI_ARG}" \
     "${REPO_ROOT}/scripts/build-uki.sh" "${ARCH}"
 fi
 
@@ -143,10 +164,31 @@ if [ -n "${WPA_CONF_FILE}" ]; then
   HAS_WPA_CONF=1
 fi
 
+HAS_PKI=0
+if [ -n "${PKI_DIR}" ]; then
+  CA_SRC=""
+  if [ -r "${PKI_DIR}/ca.crt" ]; then
+    CA_SRC="${PKI_DIR}/ca.crt"
+  elif [ -r "${PKI_DIR}/ca.pem" ]; then
+    CA_SRC="${PKI_DIR}/ca.pem"
+  fi
+  if [ -z "${CA_SRC}" ] || [ ! -r "${PKI_DIR}/node.crt" ] || [ ! -r "${PKI_DIR}/node.key" ]; then
+    echo "ERROR: SOFT_BMC_PKI_DIR (${PKI_DIR}) must contain readable ca.crt (or ca.pem), node.crt, and node.key" >&2
+    exit 1
+  fi
+  mkdir -p "${STAGE_DIR}/pki"
+  cp -f "${CA_SRC}" "${STAGE_DIR}/pki/ca.crt"
+  cp -f "${PKI_DIR}/node.crt" "${STAGE_DIR}/pki/node.crt"
+  cp -f "${PKI_DIR}/node.key" "${STAGE_DIR}/pki/node.key"
+  chmod 0644 "${STAGE_DIR}/pki/ca.crt" "${STAGE_DIR}/pki/node.crt"
+  chmod 0600 "${STAGE_DIR}/pki/node.key"
+  HAS_PKI=1
+fi
+
 STAGE_REL="${STAGE_DIR#"${REPO_ROOT}/"}"
 USB_IMG_REL="${OUT_DIR}/soft-bmc-usb-${PROFILE}.img"
 
-echo "==> Building dd-able bare-metal USB bootstrap image (${USB_IMG_REL}, keys=${HAS_KEYS}, wifi=${HAS_WIFI}, wpa_conf=${HAS_WPA_CONF})..."
+echo "==> Building dd-able bare-metal USB bootstrap image (${USB_IMG_REL}, pki=${HAS_PKI}, keys=${HAS_KEYS}, wifi=${HAS_WIFI}, wpa_conf=${HAS_WPA_CONF})..."
 docker run --rm \
   --platform "${DOCKER_PLATFORM}" \
   -v "${REPO_ROOT}:/workspace" \
@@ -157,6 +199,7 @@ docker run --rm \
   -e "USB_SIZE_MIB=${USB_SIZE_MIB}" \
   -e "ESP_SIZE_MIB=${ESP_SIZE_MIB}" \
   -e "STAGE_REL=${STAGE_REL}" \
+  -e "HAS_PKI=${HAS_PKI}" \
   -e "HAS_KEYS=${HAS_KEYS}" \
   -e "HAS_WIFI=${HAS_WIFI}" \
   -e "HAS_WPA_CONF=${HAS_WPA_CONF}" \
@@ -185,6 +228,12 @@ docker run --rm \
     fi
     if [ "${HAS_WPA_CONF}" = "1" ]; then
       mcopy -i "${ESP_IMG}" "${STAGE_REL}/wpa_supplicant.conf" ::/soft-bmc/wpa_supplicant.conf
+    fi
+    if [ "${HAS_PKI}" = "1" ]; then
+      mmd -i "${ESP_IMG}" ::/soft-bmc/pki
+      mcopy -i "${ESP_IMG}" "${STAGE_REL}/pki/ca.crt" ::/soft-bmc/pki/ca.crt
+      mcopy -i "${ESP_IMG}" "${STAGE_REL}/pki/node.crt" ::/soft-bmc/pki/node.crt
+      mcopy -i "${ESP_IMG}" "${STAGE_REL}/pki/node.key" ::/soft-bmc/pki/node.key
     fi
 
     LOADER_CONF="${STAGE_REL}/loader.conf"
