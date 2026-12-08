@@ -3,12 +3,15 @@ use crate::gpt::{
     device_or_file_size_bytes, format_gpt_guid_lower, format_gpt_guid_upper,
     parse_gpt_with_sector_size,
 };
-use crate::storage::inspect::{attest_disk_esp, partition_sysfs_name, EspAttestation};
+use crate::storage::inspect::{
+    attest_disk_esp, detect_fs_signature, partition_sysfs_name, EspAttestation,
+};
 use crate::storage::plan::{PartitionIdentitySnapshot, StorageAction, StoragePlan};
-use crate::storage::schema::FsType;
+use crate::storage::schema::{validate_marker_rel_path, FsType};
 use crate::storage::MIB;
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -68,8 +71,9 @@ pub fn apply_plan(plan: &StoragePlan, dry_run: bool) -> Result<ApplyReport, Stri
         });
     }
 
+    let mut shrunk_fs_devices = BTreeSet::new();
     for action in &plan.actions {
-        let msg = execute_action(plan, action)?;
+        let msg = execute_action(plan, action, &mut shrunk_fs_devices)?;
         println!("[SOFT-BMC-STORAGE] {msg}");
         log.push(msg);
     }
@@ -119,7 +123,11 @@ pub fn apply_plan(plan: &StoragePlan, dry_run: bool) -> Result<ApplyReport, Stri
     })
 }
 
-fn execute_action(plan: &StoragePlan, action: &StorageAction) -> Result<String, String> {
+fn execute_action(
+    plan: &StoragePlan,
+    action: &StorageAction,
+    shrunk_fs_devices: &mut BTreeSet<String>,
+) -> Result<String, String> {
     match action {
         StorageAction::CreateGptPartition {
             disk,
@@ -293,6 +301,7 @@ fn execute_action(plan: &StoragePlan, action: &StorageAction) -> Result<String, 
             verify_ext4_shrink_headroom(device, *target_mib)?;
             let sz = format!("{target_mib}M");
             run_cmd("resize2fs", &[device, &sz])?;
+            shrunk_fs_devices.insert(device.clone());
             Ok(format!(
                 "SHRUNK_FS device={device} ext4 target_mib={target_mib}"
             ))
@@ -303,7 +312,13 @@ fn execute_action(plan: &StoragePlan, action: &StorageAction) -> Result<String, 
             lv_name,
             lv_path,
             target_mib,
+            allow_raw_shrink,
         } => {
+            if !*allow_raw_shrink && !shrunk_fs_devices.contains(lv_path) {
+                return Err(format!(
+                    "refusing to run lvreduce on {lv_path} without a preceding verified ShrinkFs"
+                ));
+            }
             activate_scoped_vg(vg_name)?;
             let sz = format!("{target_mib}M");
             run_cmd("lvm", &["lvreduce", "-y", "-f", "-L", &sz, lv_path])?;
@@ -361,6 +376,16 @@ fn execute_action(plan: &StoragePlan, action: &StorageAction) -> Result<String, 
                 }
             }
             wait_for_device(device)?;
+            if *filesystem != FsType::Raw {
+                let actual = detect_fs_signature(Path::new(device));
+                if actual.as_deref() != Some(filesystem.as_str()) {
+                    return Err(format!(
+                        "refusing GrowFs on {device}: expected '{}' signature, found {:?}",
+                        filesystem.as_str(),
+                        actual
+                    ));
+                }
+            }
             match filesystem {
                 FsType::Ext4 => {
                     run_e2fsck(device)?;
@@ -381,26 +406,28 @@ fn execute_action(plan: &StoragePlan, action: &StorageAction) -> Result<String, 
             ))
         }
 
-        StorageAction::PositionOsFiles { lv_path, files } => {
+        StorageAction::PositionOsFiles {
+            lv_path,
+            filesystem,
+            files,
+        } => {
             if let Some(vg) = &plan.target_vg {
+                let expected_prefix = format!("/dev/{vg}/");
+                if !lv_path.starts_with(&expected_prefix) {
+                    return Err(format!(
+                        "refusing PositionOsFiles on unowned LV {lv_path} (expected prefix {expected_prefix})"
+                    ));
+                }
                 activate_scoped_vg(vg)?;
+            } else {
+                return Err(format!(
+                    "refusing PositionOsFiles on {lv_path}: plan has no owned target VG"
+                ));
             }
             wait_for_device(lv_path)?;
             let mp = Path::new("/run/soft-bmc-os-root");
-            mount_rw(lv_path, mp, "ext4")?;
-            let write_res: Result<(), String> = (|| {
-                for (rel_path, content) in files {
-                    let clean = rel_path.trim_start_matches('/');
-                    let full = mp.join(clean);
-                    if let Some(parent) = full.parent() {
-                        std::fs::create_dir_all(parent)
-                            .map_err(|e| format!("failed to create {}: {e}", parent.display()))?;
-                    }
-                    std::fs::write(&full, content.as_bytes())
-                        .map_err(|e| format!("failed to write {}: {e}", full.display()))?;
-                }
-                Ok(())
-            })();
+            mount_rw(lv_path, mp, filesystem.as_str())?;
+            let write_res = write_confined_marker_files(mp, files);
             #[cfg(target_os = "linux")]
             unsafe {
                 libc::sync();
@@ -705,6 +732,80 @@ fn mount_rw(_dev: &str, _target: &Path, _fstype: &str) -> Result<(), String> {
     Err("mounting filesystems is only supported on Linux".to_string())
 }
 
+/// Write marker files strictly inside `root_dir`, refusing path traversal,
+/// existing symlinks on any directory component or target file, and any path
+/// that resolves outside the canonical root directory.
+pub fn write_confined_marker_files(
+    root_dir: &Path,
+    files: &BTreeMap<String, String>,
+) -> Result<(), String> {
+    let canonical_root = std::fs::canonicalize(root_dir)
+        .map_err(|e| format!("failed to canonicalize root {}: {e}", root_dir.display()))?;
+
+    for (rel_path, content) in files {
+        let segments = validate_marker_rel_path(rel_path)?;
+        let mut cursor: PathBuf = canonical_root.clone();
+
+        for dir_seg in &segments[..segments.len() - 1] {
+            cursor.push(dir_seg);
+            match std::fs::symlink_metadata(&cursor) {
+                Ok(meta) => {
+                    if meta.file_type().is_symlink() {
+                        return Err(format!(
+                            "refusing to traverse symlink '{}' while writing marker '{}'",
+                            cursor.display(),
+                            rel_path
+                        ));
+                    }
+                    if !meta.is_dir() {
+                        return Err(format!(
+                            "path component '{}' is not a directory",
+                            cursor.display()
+                        ));
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    std::fs::create_dir(&cursor)
+                        .map_err(|err| format!("failed to create {}: {err}", cursor.display()))?;
+                }
+                Err(e) => {
+                    return Err(format!("failed to inspect {}: {e}", cursor.display()));
+                }
+            }
+            let canonical_dir = std::fs::canonicalize(&cursor)
+                .map_err(|e| format!("failed to canonicalize {}: {e}", cursor.display()))?;
+            if !canonical_dir.starts_with(&canonical_root) {
+                return Err(format!(
+                    "resolved directory '{}' escapes mount root '{}'",
+                    canonical_dir.display(),
+                    canonical_root.display()
+                ));
+            }
+        }
+
+        let file_seg = segments[segments.len() - 1];
+        cursor.push(file_seg);
+        if let Ok(meta) = std::fs::symlink_metadata(&cursor) {
+            if meta.file_type().is_symlink() {
+                return Err(format!(
+                    "refusing to overwrite symlink '{}' for marker '{}'",
+                    cursor.display(),
+                    rel_path
+                ));
+            }
+            if meta.is_dir() {
+                return Err(format!(
+                    "marker target '{}' is an existing directory",
+                    cursor.display()
+                ));
+            }
+        }
+        std::fs::write(&cursor, content.as_bytes())
+            .map_err(|e| format!("failed to write {}: {e}", cursor.display()))?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -744,5 +845,49 @@ mod tests {
         let mut shifted = entry;
         shifted.end_lba = 526336;
         assert!(verify_untouched_partitions(&[shifted], &[snap]).is_err());
+    }
+
+    #[test]
+    fn confined_marker_writer_blocks_symlink_and_traversal_escape() {
+        let base =
+            std::env::temp_dir().join(format!("soft-bmc-confined-test-{}", std::process::id()));
+        let root = base.join("root");
+        let outside = base.join("outside");
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+
+        // Valid write succeeds inside root.
+        let mut ok_files = BTreeMap::new();
+        ok_files.insert(
+            "/etc/soft-bmc/marker".to_string(),
+            "ok
+"
+            .to_string(),
+        );
+        write_confined_marker_files(&root, &ok_files).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(root.join("etc/soft-bmc/marker")).unwrap(),
+            "ok
+"
+        );
+
+        // Traversal path is rejected.
+        let mut bad_trav = BTreeMap::new();
+        bad_trav.insert("../outside/pwn".to_string(), "bad".to_string());
+        assert!(write_confined_marker_files(&root, &bad_trav).is_err());
+        assert!(!outside.join("pwn").exists());
+
+        // Symlinked parent directory escape is rejected.
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&outside, root.join("linkdir")).unwrap();
+            let mut bad_sym = BTreeMap::new();
+            bad_sym.insert("/linkdir/escape".to_string(), "bad".to_string());
+            assert!(write_confined_marker_files(&root, &bad_sym).is_err());
+            assert!(!outside.join("escape").exists());
+        }
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

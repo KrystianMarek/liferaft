@@ -576,37 +576,73 @@ pub fn probe_fs_signature(dev: &Path) -> (Option<String>, FsProbeStatus) {
         Ok(f) => f,
         Err(_) => return (None, FsProbeStatus::Unreadable),
     };
-    let mut buf = [0u8; 4096];
-    let n = match f.read(&mut buf) {
-        Ok(n) => n,
-        Err(_) => return (None, FsProbeStatus::Unreadable),
-    };
-    if n < 512 {
+    // 68 KiB covers ext4, xfs, LVM2 PV (512e + 4Kn label offsets), LUKS,
+    // swap (4K/16K/64K pages), NTFS/exFAT/FAT, ISO9660 (32 KiB), and btrfs (64 KiB + 64).
+    let mut buf = vec![0u8; 69_632];
+    let mut total = 0usize;
+    while total < buf.len() {
+        match f.read(&mut buf[total..]) {
+            Ok(0) => break,
+            Ok(n) => total += n,
+            Err(_) => {
+                if total == 0 {
+                    return (None, FsProbeStatus::Unreadable);
+                }
+                break;
+            }
+        }
+    }
+    if total < 512 {
         return (None, FsProbeStatus::Unreadable);
     }
-    if let Some(sig) = detect_fs_signature_bytes(&buf[..n]) {
+    if let Some(sig) = detect_fs_signature_bytes(&buf[..total]) {
         (Some(sig), FsProbeStatus::Probed)
     } else {
         (None, FsProbeStatus::ProbedEmpty)
     }
 }
 
-/// Detect common filesystem / LVM signatures directly from the first 4 KiB
-/// of a block device without requiring external `blkid`.
+/// Detect common filesystem / LVM / LUKS signatures directly from the leading
+/// 68 KiB of a block device without requiring external `blkid`.
 pub fn detect_fs_signature(dev: &Path) -> Option<String> {
     probe_fs_signature(dev).0
 }
 
 pub fn detect_fs_signature_bytes(buf: &[u8]) -> Option<String> {
     let n = buf.len();
+    if n >= 6 && (&buf[0..6] == b"LUKS\xba\xbe" || &buf[0..6] == b"SKUL\xba\xbe") {
+        return Some("crypto_LUKS".to_string());
+    }
     if n >= 4 && &buf[0..4] == b"XFSB" {
         return Some("xfs".to_string());
     }
     if n >= 1082 && buf[1080] == 0x53 && buf[1081] == 0xef {
         return Some("ext4".to_string());
     }
-    if n >= 520 && &buf[512..520] == b"LABELONE" {
-        return Some("lvm2_pv".to_string());
+    for offset in [0usize, 512, 1024, 1536, 4096] {
+        if n >= offset + 8 && &buf[offset..offset + 8] == b"LABELONE" {
+            return Some("lvm2_pv".to_string());
+        }
+    }
+    if n >= 65_608 && &buf[65_600..65_608] == b"_BHRfS_M" {
+        return Some("btrfs".to_string());
+    }
+    if n >= 32_774 && &buf[32_769..32_774] == b"CD001" {
+        return Some("iso9660".to_string());
+    }
+    for offset in [4086usize, 16_374, 65_526] {
+        if n >= offset + 10
+            && (&buf[offset..offset + 10] == b"SWAPSPACE2"
+                || &buf[offset..offset + 10] == b"SWAP-SPACE")
+        {
+            return Some("swap".to_string());
+        }
+    }
+    if n >= 11 && &buf[3..11] == b"NTFS    " {
+        return Some("ntfs".to_string());
+    }
+    if n >= 11 && &buf[3..11] == b"EXFAT   " {
+        return Some("exfat".to_string());
     }
     if n >= 512
         && buf[510] == 0x55
@@ -902,6 +938,43 @@ mod tests {
         assert_eq!(
             state.probes.summary_errors(),
             vec!["pvs: lvm binary missing".to_string()]
+        );
+    }
+
+    #[test]
+    fn detects_luks_btrfs_swap_ntfs_exfat_iso9660_and_4kn_lvm() {
+        let mut luks = vec![0u8; 4096];
+        luks[0..6].copy_from_slice(b"LUKS\xba\xbe");
+        assert_eq!(
+            detect_fs_signature_bytes(&luks).as_deref(),
+            Some("crypto_LUKS")
+        );
+
+        let mut btrfs = vec![0u8; 69_632];
+        btrfs[65_600..65_608].copy_from_slice(b"_BHRfS_M");
+        assert_eq!(detect_fs_signature_bytes(&btrfs).as_deref(), Some("btrfs"));
+
+        let mut swap = vec![0u8; 4096];
+        swap[4086..4096].copy_from_slice(b"SWAPSPACE2");
+        assert_eq!(detect_fs_signature_bytes(&swap).as_deref(), Some("swap"));
+
+        let mut ntfs = vec![0u8; 4096];
+        ntfs[3..11].copy_from_slice(b"NTFS    ");
+        assert_eq!(detect_fs_signature_bytes(&ntfs).as_deref(), Some("ntfs"));
+
+        let mut exfat = vec![0u8; 4096];
+        exfat[3..11].copy_from_slice(b"EXFAT   ");
+        assert_eq!(detect_fs_signature_bytes(&exfat).as_deref(), Some("exfat"));
+
+        let mut iso = vec![0u8; 40_000];
+        iso[32_769..32_774].copy_from_slice(b"CD001");
+        assert_eq!(detect_fs_signature_bytes(&iso).as_deref(), Some("iso9660"));
+
+        let mut lvm4k = vec![0u8; 8192];
+        lvm4k[4096..4104].copy_from_slice(b"LABELONE");
+        assert_eq!(
+            detect_fs_signature_bytes(&lvm4k).as_deref(),
+            Some("lvm2_pv")
         );
     }
 }

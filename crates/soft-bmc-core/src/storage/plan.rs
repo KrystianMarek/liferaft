@@ -6,7 +6,7 @@ use crate::storage::schema::{
 };
 use crate::storage::{GPT_LVM_TYPE_GUID_STR, MIB};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use thiserror::Error;
 
 /// LVM extent alignment tolerance (4 MiB).
@@ -14,10 +14,32 @@ const ALIGN_TOLERANCE_BYTES: u64 = 4 * MIB;
 /// Minimum unallocated tail space before emitting an ExpandGptPartition + ResizePv pair.
 const EXPAND_THRESHOLD_BYTES: u64 = 16 * MIB;
 
+/// Server-side storage protection policy (configured via ESP config / kernel
+/// cmdline / booted USB identity). Templates may add additional protections,
+/// never weaken server-side protections.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoragePolicy {
+    #[serde(default)]
+    pub protected_disks: BTreeSet<String>,
+    #[serde(default)]
+    pub protected_vgs: BTreeSet<String>,
+    #[serde(default)]
+    pub protected_part_labels: BTreeSet<String>,
+}
+
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum StorageError {
+    #[error("storage inspection probe was incomplete; refusing to plan mutations ({0})")]
+    IncompleteProbe(String),
     #[error("no disk matched selector ({0})")]
     NoMatchingDisk(String),
+    #[error("target disk {0} is protected by storage policy")]
+    ProtectedDisk(String),
+    #[error("volume group '{0}' is protected by storage policy")]
+    ProtectedVg(String),
+    #[error("partition label '{0}' is protected by storage policy")]
+    ProtectedPartition(String),
     #[error("disk {0} has an invalid or corrupted GPT table: {1}")]
     InvalidGpt(String, String),
     #[error("disk {0} does not have a valid GPT table with a preserved UEFI ESP on partition 1")]
@@ -30,6 +52,40 @@ pub enum StorageError {
         actual_mib: u64,
         min_mib: u64,
     },
+    #[error("ambiguous LVM PV candidates on {0}: {1}")]
+    AmbiguousPv(String, String),
+    #[error("PV {device} belongs to foreign volume group '{actual_vg}' (template expects '{expected_vg}')")]
+    ForeignPv {
+        device: String,
+        actual_vg: String,
+        expected_vg: String,
+    },
+    #[error("volume group '{vg}' is not exclusively owned by target disk {target_disk} (backing PVs: {pvs:?})")]
+    ForeignVgOwnership {
+        vg: String,
+        target_disk: String,
+        pvs: Vec<String>,
+    },
+    #[error(
+        "refusing to implicitly overwrite existing '{detected_fs}' signature on partition {device}"
+    )]
+    ExistingDataOnPartition { device: String, detected_fs: String },
+    #[error("cannot verify partition {0} is empty (filesystem probe failed/unreadable)")]
+    UnprobedPartition(String),
+    #[error("refusing to implicitly reformat LV {lv_path}: detected '{detected_fs}' does not match template '{expected_fs:?}'")]
+    ExistingDataOnLv {
+        lv_path: String,
+        detected_fs: String,
+        expected_fs: FsType,
+    },
+    #[error("refusing to shrink LV '{vg}/{lv}' without verified filesystem shrink: {reason}")]
+    UnverifiedFsShrink {
+        vg: String,
+        lv: String,
+        reason: String,
+    },
+    #[error("osPositioning.rootLv '{0}' is not an owned formatted LV in the target volume group")]
+    UnownedRootLv(String),
     #[error("cannot shrink LV '{vg}/{lv}' ({current_mib} MiB -> {target_mib} MiB): XFS filesystems do not support shrinking")]
     XfsCannotShrink {
         vg: String,
@@ -114,6 +170,8 @@ pub enum StorageAction {
         lv_name: String,
         lv_path: String,
         target_mib: u64,
+        #[serde(default)]
+        allow_raw_shrink: bool,
     },
     FormatFs {
         device: String,
@@ -126,8 +184,14 @@ pub enum StorageAction {
     },
     PositionOsFiles {
         lv_path: String,
+        #[serde(default = "default_ext4_fs")]
+        filesystem: FsType,
         files: BTreeMap<String, String>,
     },
+}
+
+fn default_ext4_fs() -> FsType {
+    FsType::Ext4
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -159,13 +223,47 @@ pub struct StoragePlan {
     pub actions: Vec<StorageAction>,
 }
 
-/// Pure reconciliation planner: computes deterministic storage actions from a
-/// declarative `StorageTemplate` and a live `StorageState` snapshot.
+/// Pure reconciliation planner with default (empty) server-side policy.
 pub fn plan_storage(
     template: &StorageTemplate,
     state: &StorageState,
 ) -> Result<StoragePlan, StorageError> {
+    plan_storage_with_policy(template, state, &StoragePolicy::default())
+}
+
+/// Pure reconciliation planner enforcing strict backing-device ownership,
+/// probe completeness, non-destructive safety invariants, and server + template
+/// protection policy.
+pub fn plan_storage_with_policy(
+    template: &StorageTemplate,
+    state: &StorageState,
+    policy: &StoragePolicy,
+) -> Result<StoragePlan, StorageError> {
+    if !state.probe_complete || !state.probes.all_complete() {
+        let errs = state.probes.summary_errors();
+        let detail = if errs.is_empty() {
+            "storage inventory probe reported probe_complete=false".to_string()
+        } else {
+            errs.join("; ")
+        };
+        return Err(StorageError::IncompleteProbe(detail));
+    }
+
     let disk = select_disk(template, state)?;
+
+    if policy.protected_disks.contains(&disk.path) {
+        return Err(StorageError::ProtectedDisk(disk.path.clone()));
+    }
+
+    // Effective protections are strictly additive: server policy U template policy.
+    let mut protected_vgs = policy.protected_vgs.clone();
+    for vg in &template.spec.protected_vgs {
+        protected_vgs.insert(vg.clone());
+    }
+    let mut protected_part_labels = policy.protected_part_labels.clone();
+    for lbl in &template.spec.protected_part_labels {
+        protected_part_labels.insert(lbl.clone());
+    }
 
     // Hard invariant: primary and backup GPT headers must be valid.
     if !disk.has_gpt || !disk.gpt_header_valid || !disk.backup_gpt_valid {
@@ -209,22 +307,39 @@ pub fn plan_storage(
 
     // 1) Reconcile explicit fixed GPT partitions (e.g., Talos META/STATE/EPHEMERAL)
     for spec_part in &template.spec.gpt_partitions {
+        if protected_part_labels.contains(&spec_part.name) {
+            return Err(StorageError::ProtectedPartition(spec_part.name.clone()));
+        }
+        if let Some(lbl) = &spec_part.label {
+            if protected_part_labels.contains(lbl) {
+                return Err(StorageError::ProtectedPartition(lbl.clone()));
+            }
+        }
         if let Some(existing) = disk
             .partitions
             .iter()
             .find(|p| p.number != 1 && p.name == spec_part.name)
         {
-            if spec_part.filesystem != FsType::Raw
-                && existing.detected_fs.as_deref() != Some(spec_part.filesystem.as_str())
-            {
-                actions.push(StorageAction::FormatFs {
-                    device: existing.path.clone(),
-                    filesystem: spec_part.filesystem,
-                    label: spec_part
-                        .label
-                        .clone()
-                        .or_else(|| Some(spec_part.name.clone())),
-                });
+            if spec_part.filesystem != FsType::Raw {
+                if existing.detected_fs.as_deref() == Some(spec_part.filesystem.as_str()) {
+                    // Already formatted with the desired filesystem -> idempotent no-op.
+                } else if let Some(sig) = &existing.detected_fs {
+                    return Err(StorageError::ExistingDataOnPartition {
+                        device: existing.path.clone(),
+                        detected_fs: sig.clone(),
+                    });
+                } else if existing.fs_probe_status != FsProbeStatus::ProbedEmpty {
+                    return Err(StorageError::UnprobedPartition(existing.path.clone()));
+                } else {
+                    actions.push(StorageAction::FormatFs {
+                        device: existing.path.clone(),
+                        filesystem: spec_part.filesystem,
+                        label: spec_part
+                            .label
+                            .clone()
+                            .or_else(|| Some(spec_part.name.clone())),
+                    });
+                }
             }
         } else {
             let needed = spec_part.size_mib * MIB;
@@ -261,16 +376,104 @@ pub fn plan_storage(
         }
     }
 
-    // 2) Reconcile LVM PV / VG / LVs
+    // 2) Reconcile LVM PV / VG / LVs with strict disk -> PV -> VG -> LV ownership.
     if let Some(lvm) = &template.spec.lvm {
-        let existing_pv_part = disk.partitions.iter().find(|p| {
-            p.number != 1
-                && (p.name == lvm.pv_partition_name
-                    || p.type_guid.eq_ignore_ascii_case(GPT_LVM_TYPE_GUID_STR)
-                    || p.detected_fs.as_deref() == Some("lvm2_pv"))
-        });
+        if protected_vgs.contains(&lvm.volume_group) {
+            return Err(StorageError::ProtectedVg(lvm.volume_group.clone()));
+        }
+        if protected_part_labels.contains(&lvm.pv_partition_name) {
+            return Err(StorageError::ProtectedPartition(
+                lvm.pv_partition_name.clone(),
+            ));
+        }
+
+        let pv_candidates: Vec<_> = disk
+            .partitions
+            .iter()
+            .filter(|p| {
+                p.number != 1
+                    && (p.name == lvm.pv_partition_name
+                        || p.type_guid.eq_ignore_ascii_case(GPT_LVM_TYPE_GUID_STR)
+                        || p.detected_fs.as_deref() == Some("lvm2_pv")
+                        || state.pvs.iter().any(|pv| pv.pv_name == p.path))
+            })
+            .collect();
+
+        if pv_candidates.len() > 1 {
+            let paths: Vec<String> = pv_candidates.iter().map(|p| p.path.clone()).collect();
+            return Err(StorageError::AmbiguousPv(
+                disk.path.clone(),
+                format!("multiple candidate PV partitions found: {paths:?}"),
+            ));
+        }
+
+        let existing_pv_part = pv_candidates.into_iter().next();
+
+        // Check global VG ownership before touching anything.
+        let vg_exists_globally = state.vgs.iter().any(|v| v.vg_name == lvm.volume_group);
+        let vg_pvs: Vec<String> = state
+            .pvs
+            .iter()
+            .filter(|pv| pv.vg_name == lvm.volume_group)
+            .map(|pv| pv.pv_name.clone())
+            .collect();
+
+        if vg_exists_globally || !vg_pvs.is_empty() {
+            match existing_pv_part {
+                None => {
+                    return Err(StorageError::ForeignVgOwnership {
+                        vg: lvm.volume_group.clone(),
+                        target_disk: disk.path.clone(),
+                        pvs: vg_pvs,
+                    });
+                }
+                Some(part) => {
+                    if vg_pvs.is_empty() || vg_pvs.iter().any(|pv_name| pv_name != &part.path) {
+                        return Err(StorageError::ForeignVgOwnership {
+                            vg: lvm.volume_group.clone(),
+                            target_disk: disk.path.clone(),
+                            pvs: vg_pvs,
+                        });
+                    }
+                }
+            }
+        }
 
         let (pv_dev, estimated_vg_bytes) = if let Some(part) = existing_pv_part {
+            if protected_part_labels.contains(&part.name) {
+                return Err(StorageError::ProtectedPartition(part.name.clone()));
+            }
+            if let Some(sig) = &part.detected_fs {
+                if sig != "lvm2_pv" {
+                    return Err(StorageError::ExistingDataOnPartition {
+                        device: part.path.clone(),
+                        detected_fs: sig.clone(),
+                    });
+                }
+            }
+            if let Some(pv_rec) = state.pvs.iter().find(|p| p.pv_name == part.path) {
+                if !pv_rec.vg_name.is_empty() && pv_rec.vg_name != lvm.volume_group {
+                    if protected_vgs.contains(&pv_rec.vg_name) {
+                        return Err(StorageError::ProtectedVg(pv_rec.vg_name.clone()));
+                    }
+                    return Err(StorageError::ForeignPv {
+                        device: part.path.clone(),
+                        actual_vg: pv_rec.vg_name.clone(),
+                        expected_vg: lvm.volume_group.clone(),
+                    });
+                }
+            } else if part.detected_fs.as_deref() == Some("lvm2_pv") {
+                return Err(StorageError::AmbiguousPv(
+                    disk.path.clone(),
+                    format!(
+                        "partition {} has an lvm2_pv signature but is absent from LVM PV inventory",
+                        part.path
+                    ),
+                ));
+            } else if part.fs_probe_status != FsProbeStatus::ProbedEmpty {
+                return Err(StorageError::UnprobedPartition(part.path.clone()));
+            }
+
             let mut pv_bytes = part.size_bytes;
 
             // Check if disk was expanded past the last partition and pvSize == Remaining.
@@ -506,6 +709,17 @@ pub fn plan_storage(
                             .iter()
                             .any(|a| matches!(a, StorageAction::ResizePv { .. }))
                             || !lv_shrink_actions.is_empty();
+                        if lv.filesystem != FsType::Raw {
+                            if let Some(sig) = &cur.detected_fs {
+                                if sig != lv.filesystem.as_str() {
+                                    return Err(StorageError::ExistingDataOnLv {
+                                        lv_path: lv_path.clone(),
+                                        detected_fs: sig.clone(),
+                                        expected_fs: lv.filesystem,
+                                    });
+                                }
+                            }
+                        }
                         if pct == 100
                             && (vg_free >= EXPAND_THRESHOLD_BYTES || expanded)
                             && lv.resize_policy != ResizePolicy::Fixed
@@ -518,10 +732,22 @@ pub fn plan_storage(
                                 fill_free: true,
                             });
                             if lv.filesystem != FsType::Raw {
-                                lv_percent_free_actions.push(StorageAction::GrowFs {
-                                    device: lv_path.clone(),
-                                    filesystem: lv.filesystem,
-                                });
+                                if cur.detected_fs.as_deref() == Some(lv.filesystem.as_str())
+                                    || cur.fs_probe_status == FsProbeStatus::LvInactive
+                                {
+                                    lv_percent_free_actions.push(StorageAction::GrowFs {
+                                        device: lv_path.clone(),
+                                        filesystem: lv.filesystem,
+                                    });
+                                } else if cur.fs_probe_status == FsProbeStatus::ProbedEmpty
+                                    && cur.detected_fs.is_none()
+                                {
+                                    lv_percent_free_actions.push(StorageAction::FormatFs {
+                                        device: lv_path.clone(),
+                                        filesystem: lv.filesystem,
+                                        label: lv.label.clone(),
+                                    });
+                                }
                             }
                         } else if lv.filesystem != FsType::Raw
                             && cur.fs_probe_status == FsProbeStatus::ProbedEmpty
@@ -564,20 +790,42 @@ pub fn plan_storage(
         actions.extend(lv_percent_free_actions);
     }
 
-    // 3) Optional OS positioning step (write rootfs marker/config files onto root LV)
+    // 3) Optional OS positioning step (strictly confined to an owned LV in the target VG)
     if let Some(os_pos) = &template.spec.os_positioning {
         if os_pos.mode == OsPositioningMode::KexecLvmRoot && !os_pos.marker_files.is_empty() {
-            if let Some(root_lv) = &os_pos.root_lv {
-                let lv_path = if root_lv.starts_with("/dev/") {
-                    root_lv.clone()
-                } else {
-                    format!("/dev/{root_lv}")
-                };
-                actions.push(StorageAction::PositionOsFiles {
-                    lv_path,
-                    files: os_pos.marker_files.clone(),
-                });
+            let root_lv = os_pos
+                .root_lv
+                .as_deref()
+                .ok_or_else(|| StorageError::UnownedRootLv("<missing>".to_string()))?;
+            let lvm = template
+                .spec
+                .lvm
+                .as_ref()
+                .ok_or_else(|| StorageError::UnownedRootLv(root_lv.to_string()))?;
+
+            let stripped = root_lv.strip_prefix("/dev/").unwrap_or(root_lv);
+            let (vg, lv_name) = stripped
+                .split_once('/')
+                .ok_or_else(|| StorageError::UnownedRootLv(root_lv.to_string()))?;
+            if vg != lvm.volume_group || lv_name.contains('/') || lv_name.is_empty() {
+                return Err(StorageError::UnownedRootLv(root_lv.to_string()));
             }
+            let lv_spec = lvm
+                .logical_volumes
+                .iter()
+                .find(|l| l.name == lv_name)
+                .ok_or_else(|| StorageError::UnownedRootLv(root_lv.to_string()))?;
+            if lv_spec.filesystem == FsType::Raw {
+                return Err(StorageError::UnownedRootLv(format!(
+                    "{root_lv} (raw filesystem cannot be mounted)"
+                )));
+            }
+            let lv_path = format!("/dev/{vg}/{lv_name}");
+            actions.push(StorageAction::PositionOsFiles {
+                lv_path,
+                filesystem: lv_spec.filesystem,
+                files: os_pos.marker_files.clone(),
+            });
         }
     }
 
@@ -661,6 +909,18 @@ fn reconcile_existing_lv(
     let current_mib = current_bytes / MIB;
     let target_mib = target_bytes / MIB;
 
+    if target_fs != FsType::Raw {
+        if let Some(sig) = detected_fs {
+            if sig != target_fs.as_str() {
+                return Err(StorageError::ExistingDataOnLv {
+                    lv_path: lv_path.to_string(),
+                    detected_fs: sig.to_string(),
+                    expected_fs: target_fs,
+                });
+            }
+        }
+    }
+
     if target_bytes > current_bytes.saturating_add(ALIGN_TOLERANCE_BYTES) {
         if policy == ResizePolicy::Fixed {
             return Err(StorageError::ResizeForbidden {
@@ -711,19 +971,47 @@ fn reconcile_existing_lv(
                 policy,
             });
         }
-        if target_fs == FsType::Ext4 && detected_fs == Some("ext4") {
-            // Safety invariant: always shrink the filesystem BEFORE lvreduce!
-            actions.push(StorageAction::ShrinkFs {
-                device: lv_path.to_string(),
-                filesystem: FsType::Ext4,
-                target_mib,
-            });
-        }
+        let allow_raw_shrink = match target_fs {
+            FsType::Ext4 => {
+                if detected_fs == Some("ext4") && fs_probe_status == FsProbeStatus::Probed {
+                    // Safety invariant: always shrink the filesystem BEFORE lvreduce!
+                    actions.push(StorageAction::ShrinkFs {
+                        device: lv_path.to_string(),
+                        filesystem: FsType::Ext4,
+                        target_mib,
+                    });
+                    false
+                } else {
+                    return Err(StorageError::UnverifiedFsShrink {
+                        vg: vg.to_string(),
+                        lv: lv.to_string(),
+                        reason: format!(
+                            "expected probed ext4 signature before shrink, observed fs={detected_fs:?} probe={fs_probe_status:?}"
+                        ),
+                    });
+                }
+            }
+            FsType::Raw => {
+                if detected_fs.is_none() && fs_probe_status == FsProbeStatus::ProbedEmpty {
+                    true
+                } else {
+                    return Err(StorageError::UnverifiedFsShrink {
+                        vg: vg.to_string(),
+                        lv: lv.to_string(),
+                        reason: format!(
+                            "raw LV shrink requires empty probed device, observed fs={detected_fs:?} probe={fs_probe_status:?}"
+                        ),
+                    });
+                }
+            }
+            FsType::Xfs => unreachable!(),
+        };
         actions.push(StorageAction::ShrinkLv {
             vg_name: vg.to_string(),
             lv_name: lv.to_string(),
             lv_path: lv_path.to_string(),
             target_mib,
+            allow_raw_shrink,
         });
     } else if target_fs != FsType::Raw
         && fs_probe_status == FsProbeStatus::ProbedEmpty
@@ -1032,6 +1320,7 @@ spec:
                     lv_name: "root".to_string(),
                     lv_path: "/dev/vg_sys/root".to_string(),
                     target_mib: 512,
+                    allow_raw_shrink: false,
                 },
                 StorageAction::ExtendLv {
                     vg_name: "vg_sys".to_string(),
@@ -1209,5 +1498,224 @@ spec:
             .observation_status = EspObservationStatus::Unreadable;
         let err2 = plan_storage(&generic_template(512, 256), &unattested).unwrap_err();
         assert!(matches!(err2, StorageError::EspUnattested(_)));
+    }
+
+    #[test]
+    fn refuses_incomplete_probes_and_protected_vgs_disks_partitions() {
+        let mut incomplete = fresh_esp_only_state(2);
+        incomplete.probe_complete = false;
+        incomplete.probes.vgs.complete = false;
+        incomplete.probes.vgs.errors = vec!["vgs failed".to_string()];
+        let err = plan_storage(&generic_template(512, 256), &incomplete).unwrap_err();
+        assert!(matches!(err, StorageError::IncompleteProbe(_)));
+
+        let state = fresh_esp_only_state(2);
+        let mut policy = StoragePolicy::default();
+        policy.protected_disks.insert("/dev/vda".to_string());
+        assert!(matches!(
+            plan_storage_with_policy(&generic_template(512, 256), &state, &policy).unwrap_err(),
+            StorageError::ProtectedDisk(_)
+        ));
+
+        let mut vg_policy = StoragePolicy::default();
+        vg_policy.protected_vgs.insert("vg_sys".to_string());
+        assert!(matches!(
+            plan_storage_with_policy(&generic_template(512, 256), &state, &vg_policy).unwrap_err(),
+            StorageError::ProtectedVg(_)
+        ));
+
+        let mut part_policy = StoragePolicy::default();
+        part_policy
+            .protected_part_labels
+            .insert("soft-bmc-lvm".to_string());
+        assert!(matches!(
+            plan_storage_with_policy(&generic_template(512, 256), &state, &part_policy)
+                .unwrap_err(),
+            StorageError::ProtectedPartition(_)
+        ));
+    }
+
+    fn converged_state(disk_gib: u64) -> StorageState {
+        let mut state = fresh_esp_only_state(disk_gib);
+        let last_lba = state.disks[0].last_usable_lba;
+        state.disks[0].partitions.push(GptPartInfo {
+            number: 2,
+            path: "/dev/vda2".to_string(),
+            name: "soft-bmc-lvm".to_string(),
+            type_guid: GPT_LVM_TYPE_GUID_STR.to_string(),
+            part_uuid: "33333333-3333-3333-3333-333333333333".to_string(),
+            start_lba: 526336,
+            end_lba: last_lba,
+            start_byte: 526336 * 512,
+            end_byte: (last_lba + 1) * 512 - 1,
+            size_bytes: 1790 * MIB,
+            is_esp: false,
+            detected_fs: Some("lvm2_pv".to_string()),
+            fs_probe_status: FsProbeStatus::Probed,
+        });
+        state.pvs.push(PvInfo {
+            pv_name: "/dev/vda2".to_string(),
+            vg_name: "vg_sys".to_string(),
+            pv_uuid: "pv-uuid-1".to_string(),
+            pv_size_bytes: 1788 * MIB,
+            pv_free_bytes: 0,
+        });
+        state.vgs.push(VgInfo {
+            vg_name: "vg_sys".to_string(),
+            vg_uuid: "vg-uuid-1".to_string(),
+            vg_size_bytes: 1788 * MIB,
+            vg_free_bytes: 0,
+        });
+        state.lvs = vec![
+            LvInfo {
+                lv_name: "root".to_string(),
+                vg_name: "vg_sys".to_string(),
+                path: "/dev/vg_sys/root".to_string(),
+                lv_size_bytes: 512 * MIB,
+                active: true,
+                detected_fs: Some("ext4".to_string()),
+                fs_probe_status: FsProbeStatus::Probed,
+            },
+            LvInfo {
+                lv_name: "var".to_string(),
+                vg_name: "vg_sys".to_string(),
+                path: "/dev/vg_sys/var".to_string(),
+                lv_size_bytes: 256 * MIB,
+                active: true,
+                detected_fs: Some("xfs".to_string()),
+                fs_probe_status: FsProbeStatus::Probed,
+            },
+            LvInfo {
+                lv_name: "data".to_string(),
+                vg_name: "vg_sys".to_string(),
+                path: "/dev/vg_sys/data".to_string(),
+                lv_size_bytes: 1020 * MIB,
+                active: true,
+                detected_fs: Some("ext4".to_string()),
+                fs_probe_status: FsProbeStatus::Probed,
+            },
+        ];
+        state
+    }
+
+    #[test]
+    fn refuses_foreign_vg_multi_pv_vg_and_foreign_pv_ownership() {
+        // Case 1: VG already exists on a foreign disk (/dev/sdb2) while targeting /dev/vda.
+        let mut foreign_vg = fresh_esp_only_state(2);
+        foreign_vg.pvs.push(PvInfo {
+            pv_name: "/dev/sdb2".to_string(),
+            vg_name: "vg_sys".to_string(),
+            pv_uuid: "pv-foreign-1".to_string(),
+            pv_size_bytes: 1700 * MIB,
+            pv_free_bytes: 1700 * MIB,
+        });
+        foreign_vg.vgs.push(VgInfo {
+            vg_name: "vg_sys".to_string(),
+            vg_uuid: "vg-foreign".to_string(),
+            vg_size_bytes: 1700 * MIB,
+            vg_free_bytes: 1700 * MIB,
+        });
+        assert!(matches!(
+            plan_storage(&generic_template(512, 256), &foreign_vg).unwrap_err(),
+            StorageError::ForeignVgOwnership { .. }
+        ));
+
+        // Case 2: Multi-PV VG spanning target disk (/dev/vda2) AND another disk (/dev/sdb2).
+        let mut multi_pv = converged_state(2);
+        multi_pv.pvs.push(PvInfo {
+            pv_name: "/dev/sdb2".to_string(),
+            vg_name: "vg_sys".to_string(),
+            pv_uuid: "pv-foreign-2".to_string(),
+            pv_size_bytes: 1700 * MIB,
+            pv_free_bytes: 1700 * MIB,
+        });
+        assert!(matches!(
+            plan_storage(&generic_template(512, 256), &multi_pv).unwrap_err(),
+            StorageError::ForeignVgOwnership { .. }
+        ));
+
+        // Case 3: Candidate PV on /dev/vda2 already belongs to another VG (vg_prod).
+        let mut foreign_pv = converged_state(2);
+        foreign_pv.pvs[0].vg_name = "vg_prod".to_string();
+        foreign_pv.vgs[0].vg_name = "vg_prod".to_string();
+        assert!(matches!(
+            plan_storage(&generic_template(512, 256), &foreign_pv).unwrap_err(),
+            StorageError::ForeignPv { .. }
+        ));
+    }
+
+    #[test]
+    fn refuses_implicit_overwrite_unverified_shrink_and_unowned_root_lv() {
+        // Case 1: Existing partition with LUKS signature refuses pvcreate/format.
+        let mut luks_state = fresh_esp_only_state(2);
+        luks_state.disks[0].partitions.push(GptPartInfo {
+            number: 2,
+            path: "/dev/vda2".to_string(),
+            name: "soft-bmc-lvm".to_string(),
+            type_guid: GPT_LVM_TYPE_GUID_STR.to_string(),
+            part_uuid: "33333333-3333-3333-3333-333333333333".to_string(),
+            start_lba: 526336,
+            end_lba: 4194270,
+            start_byte: 526336 * 512,
+            end_byte: 4194271 * 512 - 1,
+            size_bytes: 1790 * MIB,
+            is_esp: false,
+            detected_fs: Some("crypto_LUKS".to_string()),
+            fs_probe_status: FsProbeStatus::Probed,
+        });
+        assert!(matches!(
+            plan_storage(&generic_template(512, 256), &luks_state).unwrap_err(),
+            StorageError::ExistingDataOnPartition { .. }
+        ));
+
+        // Case 2: Existing LV with xfs signature refuses ext4 template (no silent reformat).
+        let mut mismatch_lv = converged_state(2);
+        mismatch_lv.lvs[0].detected_fs = Some("xfs".to_string());
+        assert!(matches!(
+            plan_storage(&generic_template(512, 256), &mismatch_lv).unwrap_err(),
+            StorageError::ExistingDataOnLv { .. }
+        ));
+
+        // Case 3: Inactive LV refusing shrink without verified probed ext4 signature.
+        let mut inactive_shrink = converged_state(2);
+        inactive_shrink.lvs[0].active = false;
+        inactive_shrink.lvs[0].detected_fs = None;
+        inactive_shrink.lvs[0].fs_probe_status = FsProbeStatus::LvInactive;
+        assert!(matches!(
+            plan_storage(&generic_template(384, 256), &inactive_shrink).unwrap_err(),
+            StorageError::UnverifiedFsShrink { .. }
+        ));
+
+        // Case 4: osPositioning.rootLv targeting an unowned VG is rejected.
+        let bad_root_tpl = StorageTemplate::parse_str(
+            r#"
+apiVersion: soft-bmc.io/v1alpha1
+kind: StorageTemplate
+metadata:
+  name: bad-root-lv
+spec:
+  disk:
+    byPath: /dev/vda
+  esp:
+    preserve: true
+    minSizeMiB: 256
+  lvm:
+    volumeGroup: vg_sys
+    logicalVolumes:
+      - name: root
+        size: 512MiB
+        filesystem: ext4
+  osPositioning:
+    mode: kexec-lvm-root
+    rootLv: vg_other/root
+    markerFiles:
+      /etc/marker: "ok"
+"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            plan_storage(&bad_root_tpl, &fresh_esp_only_state(2)).unwrap_err(),
+            StorageError::UnownedRootLv(_)
+        ));
     }
 }

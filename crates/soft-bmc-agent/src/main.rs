@@ -6,7 +6,9 @@ use soft_bmc_core::esp::{
 };
 use soft_bmc_core::ipxe::{evaluate, BootSpec, EvalContext, IpxeAction};
 use soft_bmc_core::kexec::kexec_file_load_and_boot;
-use soft_bmc_core::storage::{apply_plan, inspect_storage, plan_storage, StorageTemplate};
+use soft_bmc_core::storage::{
+    apply_plan, inspect_storage, plan_storage_with_policy, StoragePolicy, StorageTemplate,
+};
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -221,7 +223,8 @@ fn main() {
         crash_report,
     }));
 
-    start_status_server(Arc::clone(&status), boot_media.clone());
+    let storage_policy = build_storage_policy(&boot_media, &esp_cfg, &params);
+    start_status_server(Arc::clone(&status), boot_media.clone(), storage_policy);
 
     if is_usb_bootstrap && net_status.ipv4.is_none() {
         spawn_background_network_retry(
@@ -602,7 +605,43 @@ fn json_error(msg: impl Into<String>) -> String {
     serde_json::json!({ "error": msg.into() }).to_string()
 }
 
-fn start_status_server(status: Arc<Mutex<AgentStatus>>, boot_media: BootMediaStatus) {
+fn build_storage_policy(
+    boot_media: &BootMediaStatus,
+    esp_cfg: &soft_bmc_core::esp::EspBootstrapConfig,
+    params: &HashMap<String, String>,
+) -> StoragePolicy {
+    let mut policy = StoragePolicy::default();
+    if let Some(esp) = boot_media.proven_esp() {
+        if esp.is_usb_bootstrap {
+            policy
+                .protected_disks
+                .insert(esp.disk_path.to_string_lossy().into_owned());
+        }
+    }
+    for vg in &esp_cfg.protected_vgs {
+        policy.protected_vgs.insert(vg.clone());
+    }
+    for lbl in &esp_cfg.protected_part_labels {
+        policy.protected_part_labels.insert(lbl.clone());
+    }
+    if let Some(csv) = params.get("softbmc.protected_vgs") {
+        for item in csv.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+            policy.protected_vgs.insert(item.to_string());
+        }
+    }
+    if let Some(csv) = params.get("softbmc.protected_part_labels") {
+        for item in csv.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+            policy.protected_part_labels.insert(item.to_string());
+        }
+    }
+    policy
+}
+
+fn start_status_server(
+    status: Arc<Mutex<AgentStatus>>,
+    boot_media: BootMediaStatus,
+    storage_policy: StoragePolicy,
+) {
     thread::spawn(move || {
         let Ok(listener) = TcpListener::bind("0.0.0.0:8443") else {
             eprintln!("[SOFT-BMC] WARN could not bind status HTTP listener on :8443");
@@ -615,7 +654,8 @@ fn start_status_server(status: Arc<Mutex<AgentStatus>>, boot_media: BootMediaSta
                 continue;
             };
 
-            let (status_line, body) = handle_http_request(&req, &status, &boot_media);
+            let (status_line, body) =
+                handle_http_request(&req, &status, &boot_media, &storage_policy);
 
             let resp = format!(
                 "{status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -651,6 +691,7 @@ fn handle_http_request(
     req: &HttpRequest,
     status: &Arc<Mutex<AgentStatus>>,
     boot_media: &BootMediaStatus,
+    storage_policy: &StoragePolicy,
 ) -> (&'static str, String) {
     match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/v1/diagnostics/crash") => {
@@ -687,7 +728,7 @@ fn handle_http_request(
                 Ok(s) => s,
                 Err(e) => return ("HTTP/1.1 500 Internal Server Error", json_error(e)),
             };
-            match plan_storage(&tpl, &state) {
+            match plan_storage_with_policy(&tpl, &state, storage_policy) {
                 Ok(plan) => {
                     if let Err(reason) =
                         check_boot_media_allows_target(boot_media, Some(&plan.target_disk))
@@ -720,7 +761,7 @@ fn handle_http_request(
                 Ok(s) => s,
                 Err(e) => return ("HTTP/1.1 500 Internal Server Error", json_error(e)),
             };
-            let plan = match plan_storage(&tpl, &state) {
+            let plan = match plan_storage_with_policy(&tpl, &state, storage_policy) {
                 Ok(p) => p,
                 Err(e) => {
                     return (

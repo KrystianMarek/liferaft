@@ -8,7 +8,10 @@ pub use inspect::{
     attest_disk_esp, inspect_storage, DiskInfo, EspAttestation, EspObservationStatus,
     FsProbeStatus, GptPartInfo, LvInfo, ProbeStatus, PvInfo, StorageProbes, StorageState, VgInfo,
 };
-pub use plan::{plan_storage, PartitionIdentitySnapshot, StorageAction, StorageError, StoragePlan};
+pub use plan::{
+    plan_storage, plan_storage_with_policy, PartitionIdentitySnapshot, StorageAction, StorageError,
+    StoragePlan, StoragePolicy,
+};
 pub use schema::{
     DiskSelector, EspPolicy, FsType, GptPartitionSpec, LvSpec, LvmSpec, OsPositioningMode,
     OsPositioningSpec, PvSize, ResizePolicy, SizeSpec, StorageSpec, StorageTemplate, TemplateMeta,

@@ -12,7 +12,7 @@ pub enum SchemaError {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StorageTemplate {
     pub api_version: String,
     pub kind: String,
@@ -21,18 +21,22 @@ pub struct StorageTemplate {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TemplateMeta {
     pub name: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StorageSpec {
     #[serde(default)]
     pub disk: DiskSelector,
     #[serde(default)]
     pub esp: EspPolicy,
+    #[serde(default)]
+    pub protected_vgs: Vec<String>,
+    #[serde(default)]
+    pub protected_part_labels: Vec<String>,
     #[serde(default)]
     pub gpt_partitions: Vec<GptPartitionSpec>,
     #[serde(default)]
@@ -42,7 +46,7 @@ pub struct StorageSpec {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DiskSelector {
     #[serde(default)]
     pub by_path: Option<String>,
@@ -51,7 +55,7 @@ pub struct DiskSelector {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EspPolicy {
     #[serde(default = "default_true")]
     pub preserve: bool,
@@ -81,7 +85,7 @@ fn default_esp_min_mib() -> u64 {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GptPartitionSpec {
     pub name: String,
     #[serde(rename = "sizeMiB", alias = "sizeMib")]
@@ -99,7 +103,7 @@ fn default_linux_fs_guid() -> String {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LvmSpec {
     #[serde(default = "default_pv_part_name")]
     pub pv_partition_name: String,
@@ -144,7 +148,7 @@ impl<'de> Deserialize<'de> for PvSize {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LvSpec {
     pub name: String,
     pub size: SizeSpec,
@@ -209,7 +213,7 @@ pub enum ResizePolicy {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct OsPositioningSpec {
     #[serde(default)]
     pub mode: OsPositioningMode,
@@ -266,6 +270,21 @@ impl StorageTemplate {
                 "spec.esp.preserve must be true; soft-bmc refuses templates that wipe the UEFI ESP"
                     .to_string(),
             ));
+        }
+
+        for vg in &self.spec.protected_vgs {
+            if !is_safe_name(vg) {
+                return Err(SchemaError::Validation(format!(
+                    "invalid protectedVgs entry '{vg}'"
+                )));
+            }
+        }
+        for label in &self.spec.protected_part_labels {
+            if !is_safe_name(label) {
+                return Err(SchemaError::Validation(format!(
+                    "invalid protectedPartLabels entry '{label}'"
+                )));
+            }
         }
 
         let mut gpt_names = BTreeSet::new();
@@ -350,8 +369,47 @@ impl StorageTemplate {
             }
         }
 
+        if let Some(os_pos) = &self.spec.os_positioning {
+            if let Some(root_lv) = &os_pos.root_lv {
+                if root_lv.is_empty()
+                    || root_lv.contains("..")
+                    || root_lv.contains('\0')
+                    || root_lv.chars().any(|c| c.is_whitespace())
+                {
+                    return Err(SchemaError::Validation(format!(
+                        "invalid osPositioning.rootLv '{root_lv}'"
+                    )));
+                }
+            }
+            for rel_path in os_pos.marker_files.keys() {
+                validate_marker_rel_path(rel_path).map_err(SchemaError::Validation)?;
+            }
+        }
+
         Ok(())
     }
+}
+
+/// Validate a relative marker file path intended for confined writes inside an
+/// owned root LV mountpoint.
+pub fn validate_marker_rel_path(rel_path: &str) -> Result<Vec<&str>, String> {
+    if rel_path.is_empty() || rel_path.contains('\0') {
+        return Err(format!("invalid marker file path '{rel_path}'"));
+    }
+    let trimmed = rel_path.trim_start_matches('/');
+    if trimmed.is_empty() {
+        return Err(format!("marker file path '{rel_path}' must name a file"));
+    }
+    let mut segments = Vec::new();
+    for seg in trimmed.split('/') {
+        if seg.is_empty() || seg == "." || seg == ".." || seg.contains('\0') {
+            return Err(format!(
+                "marker file path '{rel_path}' contains forbidden segment '{seg}'"
+            ));
+        }
+        segments.push(seg);
+    }
+    Ok(segments)
 }
 
 pub fn parse_size_spec(raw: &str) -> Result<SizeSpec, String> {
@@ -486,5 +544,38 @@ spec:
 "#;
         let err = StorageTemplate::parse_str(yaml).unwrap_err();
         assert!(err.to_string().contains("esp.preserve must be true"));
+    }
+
+    #[test]
+    fn rejects_unknown_fields_and_traversal_marker_paths() {
+        let unknown_yaml = r#"
+apiVersion: soft-bmc.io/v1alpha1
+kind: StorageTemplate
+metadata:
+  name: bad-unknown
+spec:
+  esp:
+    preserve: true
+  unknownOption: true
+"#;
+        let err = StorageTemplate::parse_str(unknown_yaml).unwrap_err();
+        assert!(matches!(err, SchemaError::Parse(_)));
+
+        let traversal_yaml = r#"
+apiVersion: soft-bmc.io/v1alpha1
+kind: StorageTemplate
+metadata:
+  name: bad-traversal
+spec:
+  esp:
+    preserve: true
+  osPositioning:
+    mode: kexec-lvm-root
+    rootLv: vg_sys/root
+    markerFiles:
+      "/etc/../../escape": "bad"
+"#;
+        let err2 = StorageTemplate::parse_str(traversal_yaml).unwrap_err();
+        assert!(matches!(err2, SchemaError::Validation(_)));
     }
 }
