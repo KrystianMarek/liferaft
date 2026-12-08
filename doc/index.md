@@ -32,6 +32,7 @@ Status: ✅ live · 🚧 stub / planned
 | [plans/2026-12-07-lvm-storage-spike.md](plans/2026-12-07-lvm-storage-spike.md) | Implementation plan for generic LVM partitioning template, OS positioning, resizing & Talos hybrid GPT+LVM spike (`soft-bmc-arch-lvm`) | ✅ |
 | [plans/2026-12-08-bare-metal-usb-bootstrap-image.md](plans/2026-12-08-bare-metal-usb-bootstrap-image.md) | Implementation plan for `dd`-able bare-metal USB bootstrap image (`soft-bmc-usb-bootstrap`) | ✅ |
 | [plans/2026-12-08-bare-metal-usb-wifi-bootstrap.md](plans/2026-12-08-bare-metal-usb-wifi-bootstrap.md) | Implementation plan for bare-metal USB Wi-Fi bootstrap stack and gitignored secret injection (`soft-bmc-usb-wifi`) | ✅ |
+| [plans/2026-12-08-p1-storage-and-api-mtls-hardening.md](plans/2026-12-08-p1-storage-and-api-mtls-hardening.md) | Implementation plan for P1 storage safety & API mTLS hardening (`soft-bmc-storage-*` + `soft-bmc-api-mtls`) | ✅ |
 | [runbooks/usb-bootstrap.md](runbooks/usb-bootstrap.md) | Operational runbook: build, customize, `dd`-flash, boot, and verify the bare-metal USB bootstrap stick | ✅ |
 | [considerations/boot-crash-and-capi-risks.md](considerations/boot-crash-and-capi-risks.md) | Open technical unknowns and Phase 0 spikes across crashkernel, kexec, LVM, control plane, RPi 5/arm64, and CAPI/Tinkerbell | ✅ |
 | [development/2026-12-06-ecosystem-analysis.md](development/2026-12-06-ecosystem-analysis.md) | Code-level analysis of 10 similar open-source projects (`u-root`, `stboot`, `tinkerbell`, `boot-to-talos`, `bmc-shim`, `qemu-bmc`, etc.) | ✅ |

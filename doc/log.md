@@ -13,6 +13,10 @@ Timeline: `grep "^## \[" doc/log.md | head`.
 
 ---
 
+## [2026-12-08] progress | Drafted P1 storage safety & API mTLS hardening plan
+
+- Saved implementation plan to [doc/plans/2026-12-08-p1-storage-and-api-mtls-hardening.md](plans/2026-12-08-p1-storage-and-api-mtls-hardening.md) covering all 5 P1 audit tickets in dependency order: `soft-bmc-storage-passive`, `soft-bmc-storage-attest`, `soft-bmc-storage-ownership`, `soft-bmc-storage-write-intent`, and `soft-bmc-api-mtls`.
+
 ## [2026-12-08] progress | Completed bare-metal USB Wi-Fi bootstrap stack (`soft-bmc-usb-wifi`)
 
 - Added `.secret/` to `.gitignore`, enabled Debian `non-free-firmware` in `tools/builder/Dockerfile`, and bundled `wpa_supplicant`, `rfkill`, `regulatory.db*`, Wi-Fi kernel modules (`iwlwifi`/`iwlmvm`/etc.), and latest modern Intel/Broadcom Wi-Fi firmware into `TARGET=baremetal` UKIs (`37.4 MiB` `x86_64`).
