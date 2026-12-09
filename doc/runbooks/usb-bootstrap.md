@@ -61,35 +61,29 @@ boot, `/soft-bmc/config.env` + `/soft-bmc/authorized_keys` overrides, key-only
 SSH, wired DHCP, `/dev/nvme0n1` discovery, booted-USB wipe protection
 (HTTP `422`), and mock-Smee iPXE -> `kexec`.
 
-### Step 3 — Flash the USB Stick with `dd`
+### Step 3 — Flash the USB Stick (`scripts/flash-usb.sh`)
 
-**Warning:** Double-check the target device path before running `dd`. Writing
-to the wrong block device will destroy data on that disk.
-
-#### macOS
-
-```bash
-# Identify the external USB disk (e.g. /dev/disk4)
-diskutil list external
-
-# Unmount partitions without ejecting the device
-diskutil unmountDisk /dev/diskN
-
-# Write using the raw device (/dev/rdiskN) for full speed
-sudo dd if=build/x86_64/soft-bmc-usb-dev.img of=/dev/rdiskN bs=4m status=progress
-sync
-```
-
-#### Linux
+Use the helper script (auto-detects external physical removable USB drives on
+macOS and Linux, prompts for confirmation, verifies flashed bytes by SHA-256
+read-back, and ejects cleanly):
 
 ```bash
-# Identify the USB device (e.g. /dev/sdX)
-lsblk -o NAME,SIZE,TRAN,MODEL
+# Inspect detected USB drives and image SHA-256 without writing
+./scripts/flash-usb.sh --list
 
-# Unmount any auto-mounted partitions and write
-sudo umount /dev/sdX* 2>/dev/null || true
-sudo dd if=build/x86_64/soft-bmc-usb-dev.img of=/dev/sdX bs=4M status=progress conv=fsync
+# Flash the already-built image (interactive confirmation + SHA-256 verify + eject)
+./scripts/flash-usb.sh --arch x86_64 --profile dev
+
+# Or rebuild the latest bare-metal image and flash in one command
+SOFT_BMC_SSH_AUTHORIZED_KEYS="$HOME/.ssh/id_ed25519.pub" \
+SOFT_BMC_WIFI_FILE=".secret/wifi" \
+SOFT_BMC_ALLOW_INSECURE_DEV_API=1 \
+  ./scripts/flash-usb.sh --arch x86_64 --profile dev --build
 ```
+
+You can also invoke `make flash-usb ARCH=x86_64 PROFILE=dev`. The script
+refuses internal, virtual, and non-USB disks and verifies the target is at
+least as large as the image before writing.
 
 ### Step 4 — Customize Runtime Config Without Rebuilding (Optional)
 

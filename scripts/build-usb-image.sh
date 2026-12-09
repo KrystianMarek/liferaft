@@ -30,6 +30,7 @@ set -euo pipefail
 #                                 SOFT_BMC_EMBED_PKI=1 or SOFT_BMC_ALLOW_NO_PKI_IMAGE=1)
 #   SOFT_BMC_EMBED_PKI            1 to also embed SOFT_BMC_PKI_DIR into the UKI initramfs
 #   SOFT_BMC_ALLOW_NO_PKI_IMAGE   1 to explicitly allow building a prod USB without PKI
+#   SOFT_BMC_ALLOW_INSECURE_DEV_API 1 (dev only) write SOFTBMC_ALLOW_INSECURE_DEV_API=1 to config.env
 #   SOFT_BMC_REBUILD_UKI          1 to force rebuilding the bare-metal UKI before packaging
 
 ARCH="${1:-x86_64}"
@@ -47,6 +48,7 @@ WPA_CONF_FILE="${SOFT_BMC_WPA_SUPPLICANT_CONF:-}"
 PKI_DIR="${SOFT_BMC_PKI_DIR:-}"
 EMBED_PKI="${SOFT_BMC_EMBED_PKI:-0}"
 ALLOW_NO_PKI="${SOFT_BMC_ALLOW_NO_PKI_IMAGE:-0}"
+ALLOW_INSECURE_DEV_API="${SOFT_BMC_ALLOW_INSECURE_DEV_API:-0}"
 REBUILD_UKI="${SOFT_BMC_REBUILD_UKI:-0}"
 
 case "${ARCH}" in
@@ -130,6 +132,14 @@ if [ -n "${DNS}" ]; then
   printf 'SOFTBMC_DNS="%s"\n' "${DNS}" >> "${STAGE_DIR}/config.env"
 else
   printf '# SOFTBMC_DNS="192.0.2.1"\n' >> "${STAGE_DIR}/config.env"
+fi
+
+if [ "${ALLOW_INSECURE_DEV_API}" = "1" ]; then
+  if [ "${PROFILE}" != "dev" ]; then
+    echo "ERROR: SOFT_BMC_ALLOW_INSECURE_DEV_API=1 is only permitted for SOFT_BMC_PROFILE=dev" >&2
+    exit 1
+  fi
+  printf 'SOFTBMC_ALLOW_INSECURE_DEV_API=1\n' >> "${STAGE_DIR}/config.env"
 fi
 
 HAS_KEYS=0
