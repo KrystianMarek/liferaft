@@ -45,7 +45,7 @@ struct CrashReport {
     dmesg_tail: Vec<String>,
 }
 
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct NetworkStatus {
     iface: Option<String>,
@@ -54,6 +54,8 @@ struct NetworkStatus {
     mode: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     wifi_ssid: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    wifi_detail: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -365,11 +367,18 @@ fn print_console_banner(status: &Arc<Mutex<AgentStatus>>) {
             s.network.ipv4.as_deref().unwrap_or("0.0.0.0")
         ),
     };
+    let wifi_diag_line = s
+        .network
+        .wifi_detail
+        .as_deref()
+        .map(|d| format!("  WiFiDiag: {d}\n"))
+        .unwrap_or_default();
     let banner = format!(
         concat!(
             "============================================================\n",
             "  soft-bmc {} ({}, profile={}, mode={})\n",
             "  Network : iface={} mac={} ip={} ({})\n",
+            "{}",
             "  API/SSH : {}  |  ssh={} (port 22)\n",
             "  Booted  : disk={} esp={}\n",
             "  Storage : {}\n",
@@ -384,6 +393,7 @@ fn print_console_banner(status: &Arc<Mutex<AgentStatus>>) {
         s.network.mac.as_deref().unwrap_or("unknown"),
         s.network.ipv4.as_deref().unwrap_or("pending"),
         net_mode_display,
+        wifi_diag_line,
         api_display,
         s.ssh_mode,
         s.booted_disk.as_deref().unwrap_or("unknown"),
@@ -2305,6 +2315,7 @@ fn apply_static_ipv4(
         ipv4,
         mode: mode.to_string(),
         wifi_ssid,
+        wifi_detail: None,
     }
 }
 
@@ -2328,15 +2339,81 @@ fn run_udhcpc(iface: &str, tries: &str, interval: &str) -> bool {
         .unwrap_or(false)
 }
 
+fn process_is_alive(pid: &str) -> bool {
+    let trimmed = pid.trim();
+    !trimmed.is_empty()
+        && trimmed.bytes().all(|b| b.is_ascii_digit())
+        && Path::new(&format!("/proc/{trimmed}")).exists()
+}
+
+/// Extract a concise, non-secret summary line from `wpa_supplicant` logs or stderr.
+/// Never returns any line that mentions credential fields (`psk`, `passphrase`, `password`, etc.).
+fn sanitize_wifi_log_summary(raw: &str) -> Option<String> {
+    let mut fallback: Option<String> = None;
+    let is_sensitive = |lower: &str| {
+        lower.contains("psk")
+            || lower.contains("passphrase")
+            || lower.contains("password")
+            || lower.contains("sae_password")
+            || lower.contains("network_key")
+            || lower.contains("netowrk_key")
+    };
+    let truncate_line = |s: &str| -> String {
+        let compact = s.split_whitespace().collect::<Vec<_>>().join(" ");
+        let mut out = String::new();
+        for ch in compact.chars() {
+            if out.len() + ch.len_utf8() > 96 {
+                out.push_str("...");
+                break;
+            }
+            out.push(ch);
+        }
+        out
+    };
+    for line in raw.lines().rev() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        if is_sensitive(&lower) {
+            continue;
+        }
+        if fallback.is_none() {
+            fallback = Some(truncate_line(trimmed));
+        }
+        if trimmed.contains("CTRL-EVENT-")
+            || trimmed.contains("nl80211:")
+            || trimmed.contains("Failed")
+            || trimmed.contains("Trying to associate")
+            || trimmed.contains("Associated with")
+            || trimmed.contains("Authentication with")
+            || trimmed.contains("WPA:")
+            || trimmed.contains("No network")
+            || trimmed.contains("Could not")
+            || trimmed.contains("ioctl")
+        {
+            return Some(truncate_line(trimmed));
+        }
+    }
+    fallback
+}
+
+fn read_wpa_log_summary(log_path: &str) -> Option<String> {
+    std::fs::read_to_string(log_path)
+        .ok()
+        .and_then(|s| sanitize_wifi_log_summary(&s))
+}
+
 fn connect_wifi(
     wifi: &PreparedWifi,
     static_ip: Option<&str>,
     gateway: Option<&str>,
     dns: Option<&str>,
-) -> Option<NetworkStatus> {
+) -> Result<NetworkStatus, (Option<String>, String)> {
     if !Path::new("/usr/sbin/wpa_supplicant").exists() {
         eprintln!("[SOFT-BMC] WARN Wi-Fi configured but /usr/sbin/wpa_supplicant is not present");
-        return None;
+        return Err((None, "wpa-binary-missing".to_string()));
     }
 
     if Path::new("/usr/sbin/rfkill").exists() {
@@ -2356,71 +2433,110 @@ fn connect_wifi(
     }
     if wlans.is_empty() {
         eprintln!("[SOFT-BMC] WARN Wi-Fi configured but no wireless interface appeared");
-        return None;
+        return Err((None, "no-wlan-iface".to_string()));
     }
 
     let iface = wlans[0].clone();
-    println!(
-        "[SOFT-BMC] WIFI_CONNECTING iface={iface} ssid={}",
-        wifi.ssid_label.as_deref().unwrap_or("custom-wpa")
-    );
-    let _ = Command::new("/bin/busybox")
-        .args(["ip", "link", "set", &iface, "up"])
-        .status();
-
     let pid_file = "/run/wpa_supplicant.pid";
-    if let Ok(old_pid) = std::fs::read_to_string(pid_file) {
-        let trimmed = old_pid.trim();
-        if !trimmed.is_empty() {
+    let log_file = "/run/wpa_supplicant.log";
+
+    let existing_pid = std::fs::read_to_string(pid_file)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|p| process_is_alive(p));
+
+    if !(existing_pid.is_some() && iface_has_carrier(&iface)) {
+        println!(
+            "[SOFT-BMC] WIFI_CONNECTING iface={iface} ssid={}",
+            wifi.ssid_label.as_deref().unwrap_or("custom-wpa")
+        );
+        let _ = Command::new("/bin/busybox")
+            .args(["ip", "link", "set", &iface, "up"])
+            .status();
+
+        if let Some(old_pid) = existing_pid {
             let _ = Command::new("/bin/busybox")
-                .args(["kill", trimmed])
+                .args(["kill", &old_pid])
                 .status();
             thread::sleep(Duration::from_millis(200));
         }
-    }
-    let _ = std::fs::remove_file(format!("/run/wpa_supplicant/{iface}"));
+        let _ = std::fs::remove_file(format!("/run/wpa_supplicant/{iface}"));
+        let _ = std::fs::remove_file(log_file);
 
-    let started = Command::new("/usr/sbin/wpa_supplicant")
-        .args([
-            "-B",
-            "-i",
-            &iface,
-            "-c",
-            &wifi.conf_path,
-            "-D",
-            "nl80211",
-            "-P",
-            pid_file,
-            "-f",
-            "/run/wpa_supplicant.log",
-        ])
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false);
-    if !started {
-        eprintln!("[SOFT-BMC] WARN wpa_supplicant failed to start on {iface}");
-        return None;
-    }
-
-    let mut associated = false;
-    for _ in 0..50 {
-        if iface_has_carrier(&iface) {
-            associated = true;
-            break;
+        let launch = Command::new("/usr/sbin/wpa_supplicant")
+            .args([
+                "-B",
+                "-i",
+                &iface,
+                "-c",
+                &wifi.conf_path,
+                "-D",
+                "nl80211",
+                "-P",
+                pid_file,
+                "-f",
+                log_file,
+            ])
+            .output();
+        match launch {
+            Ok(out) if out.status.success() => {}
+            Ok(out) => {
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                let summary = sanitize_wifi_log_summary(&format!("{stdout}\n{stderr}"))
+                    .or_else(|| read_wpa_log_summary(log_file))
+                    .unwrap_or_else(|| format!("exit={}", out.status));
+                let detail = format!("wpa-start-failed: {summary}");
+                eprintln!("[SOFT-BMC] WARN wpa_supplicant failed to start on {iface}: {summary}");
+                return Err((Some(iface), detail));
+            }
+            Err(e) => {
+                let detail = format!("wpa-exec-failed: {e}");
+                eprintln!("[SOFT-BMC] WARN wpa_supplicant exec failed on {iface}: {e}");
+                return Err((Some(iface), detail));
+            }
         }
-        thread::sleep(Duration::from_millis(500));
+
+        let mut associated = false;
+        let mut exited_early = false;
+        for step in 0..50 {
+            if iface_has_carrier(&iface) {
+                associated = true;
+                break;
+            }
+            if step >= 4 {
+                let alive = std::fs::read_to_string(pid_file)
+                    .ok()
+                    .is_some_and(|p| process_is_alive(&p));
+                if !alive {
+                    exited_early = true;
+                    break;
+                }
+            }
+            thread::sleep(Duration::from_millis(500));
+        }
+        if !associated {
+            let reason = read_wpa_log_summary(log_file);
+            let prefix = if exited_early {
+                "wpa-exited"
+            } else {
+                "assoc-timeout"
+            };
+            let detail = match reason {
+                Some(r) => format!("{prefix}: {r}"),
+                None => prefix.to_string(),
+            };
+            eprintln!("[SOFT-BMC] WARN Wi-Fi did not associate on {iface} ({detail})");
+            return Err((Some(iface), detail));
+        }
+        println!(
+            "[SOFT-BMC] WIFI_ASSOCIATED iface={iface} ssid={}",
+            wifi.ssid_label.as_deref().unwrap_or("custom-wpa")
+        );
     }
-    if !associated {
-        eprintln!("[SOFT-BMC] WARN Wi-Fi association timed out on {iface}");
-        return None;
-    }
-    println!(
-        "[SOFT-BMC] WIFI_ASSOCIATED iface={iface} ssid={}",
-        wifi.ssid_label.as_deref().unwrap_or("custom-wpa")
-    );
 
     if let Some(ip_cidr) = static_ip {
-        return Some(apply_static_ipv4(
+        return Ok(apply_static_ipv4(
             &iface,
             ip_cidr,
             gateway,
@@ -2439,17 +2555,18 @@ fn connect_wifi(
             wifi.ssid_label.as_deref().unwrap_or("custom-wpa"),
             ipv4.as_deref().unwrap_or("unknown")
         );
-        return Some(NetworkStatus {
+        return Ok(NetworkStatus {
             iface: Some(iface),
             mac,
             ipv4,
             mode: "wifi-dhcp".to_string(),
             wifi_ssid: wifi.ssid_label.clone(),
+            wifi_detail: None,
         });
     }
 
     eprintln!("[SOFT-BMC] WARN Wi-Fi associated on {iface} but DHCP did not obtain a lease");
-    None
+    Err((Some(iface), "associated-no-dhcp".to_string()))
 }
 
 fn configure_network(
@@ -2528,25 +2645,40 @@ fn configure_network(
                     ipv4,
                     mode: "dhcp".to_string(),
                     wifi_ssid: None,
+                    wifi_detail: None,
                 };
             }
         }
     }
 
+    let mut wifi_err_iface: Option<String> = None;
+    let mut wifi_err_detail: Option<String> = None;
     if let Some(wifi_cfg) = wifi {
-        if let Some(net) = connect_wifi(wifi_cfg, static_ip, gateway, dns) {
-            return net;
+        match connect_wifi(wifi_cfg, static_ip, gateway, dns) {
+            Ok(net) => return net,
+            Err((iface, detail)) => {
+                wifi_err_iface = iface;
+                wifi_err_detail = Some(detail);
+            }
         }
     }
 
-    let primary = wired
-        .first()
-        .cloned()
-        .or_else(|| list_wireless_ifaces().into_iter().next());
+    let primary = if wifi.is_some() && !wired_has_carrier {
+        wifi_err_iface
+            .or_else(|| list_wireless_ifaces().into_iter().next())
+            .or_else(|| wired.first().cloned())
+    } else {
+        wired
+            .first()
+            .cloned()
+            .or_else(|| list_wireless_ifaces().into_iter().next())
+    };
     let Some(primary) = primary else {
         eprintln!("[SOFT-BMC] WARN no physical wired or wireless network interface found");
         return NetworkStatus {
             mode: "no-nic".to_string(),
+            wifi_ssid: wifi.and_then(|w| w.ssid_label.clone()),
+            wifi_detail: wifi_err_detail,
             ..Default::default()
         };
     };
@@ -2567,6 +2699,7 @@ fn configure_network(
             ipv4: None,
             mode: pending_mode.to_string(),
             wifi_ssid: wifi.and_then(|w| w.ssid_label.clone()),
+            wifi_detail: wifi_err_detail,
         }
     } else {
         let _ = Command::new("/bin/busybox")
@@ -2582,6 +2715,7 @@ fn configure_network(
             ipv4: Some("10.0.2.15".to_string()),
             mode: "fallback-slirp".to_string(),
             wifi_ssid: None,
+            wifi_detail: None,
         }
     }
 }
@@ -2633,21 +2767,39 @@ fn spawn_background_network_retry(
                     ipv4,
                     mode: "dhcp".to_string(),
                     wifi_ssid: None,
+                    wifi_detail: None,
                 };
                 print_console_banner(&status);
                 return;
             }
         }
         if let Some(ref wifi_cfg) = wifi {
-            if let Some(net) = connect_wifi(
+            match connect_wifi(
                 wifi_cfg,
                 static_ip.as_deref(),
                 gateway.as_deref(),
                 dns.as_deref(),
             ) {
-                status.lock().unwrap().network = net;
-                print_console_banner(&status);
-                return;
+                Ok(net) => {
+                    status.lock().unwrap().network = net;
+                    print_console_banner(&status);
+                    return;
+                }
+                Err((wlan_iface, detail)) => {
+                    let changed = {
+                        let mut guard = status.lock().unwrap();
+                        let prev = guard.network.clone();
+                        if let Some(iface) = wlan_iface {
+                            guard.network.mac = read_iface_mac(&iface);
+                            guard.network.iface = Some(iface);
+                        }
+                        guard.network.wifi_detail = Some(detail);
+                        guard.network != prev
+                    };
+                    if changed {
+                        print_console_banner(&status);
+                    }
+                }
             }
         }
     });
@@ -4074,5 +4226,22 @@ spec:
         assert!(openapi_codes.contains(sample_err["code"].as_str().unwrap()));
         assert!(sample_err["error"].is_string());
         assert!(sample_err["details"].is_object());
+    }
+
+    #[test]
+    fn wifi_log_summary_extracts_events_and_redacts_secrets() {
+        let log = "\
+Successfully initialized wpa_supplicant\n\
+wlan0: Trying to associate with aa:bb:cc:dd:ee:ff (SSID='LabNet' freq=5180 MHz)\n\
+psk=\"super-secret-value\"\n\
+wlan0: CTRL-EVENT-ASSOC-REJECT bssid=aa:bb:cc:dd:ee:ff status_code=16\n\
+passphrase=should-never-appear\n";
+        let summary = sanitize_wifi_log_summary(log).expect("should extract event");
+        assert!(summary.contains("CTRL-EVENT-ASSOC-REJECT"));
+        assert!(!summary.contains("super-secret-value"));
+        assert!(!summary.contains("should-never-appear"));
+
+        let secret_only = "psk=\"top-secret\"\npassword=hidden\nsae_password=nope\n";
+        assert_eq!(sanitize_wifi_log_summary(secret_only), None);
     }
 }

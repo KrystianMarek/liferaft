@@ -671,7 +671,7 @@ fn escape_wpa_quoted(s: &str) -> String {
 
 /// Render a `wpa_supplicant.conf` for WPA2-PSK / WPA3-SAE transition networks.
 pub fn render_wpa_supplicant_conf(cfg: &WifiConfig) -> String {
-    let mut out = String::from("ctrl_interface=/run/wpa_supplicant\nupdate_config=0\n");
+    let mut out = String::from("ctrl_interface=/run/wpa_supplicant\nupdate_config=0\nsae_pwe=2\n");
     if let Some(ref cc) = cfg.country {
         out.push_str(&format!("country={cc}\n"));
     }
@@ -685,7 +685,7 @@ pub fn render_wpa_supplicant_conf(cfg: &WifiConfig) -> String {
     out.push_str("network={\n");
     out.push_str(&format!("    ssid=\"{ssid_esc}\"\n"));
     out.push_str(&psk_line);
-    out.push_str("    key_mgmt=WPA-PSK SAE\n");
+    out.push_str("    key_mgmt=WPA-PSK WPA-PSK-SHA256 SAE\n");
     out.push_str("    ieee80211w=1\n");
     out.push_str("    scan_ssid=1\n");
     out.push_str("}\n");
@@ -1091,10 +1091,11 @@ IGNORED_KEY=foo
         assert!(tls_dbg.contains("<redacted>"));
 
         let conf = render_wpa_supplicant_conf(&cfg);
+        assert!(conf.contains("sae_pwe=2"));
         assert!(conf.contains("country=US"));
         assert!(conf.contains("ssid=\"my\\\"net\""));
         assert!(conf.contains("psk=\"super-secret-psk\""));
-        assert!(conf.contains("key_mgmt=WPA-PSK SAE"));
+        assert!(conf.contains("key_mgmt=WPA-PSK WPA-PSK-SHA256 SAE"));
         assert!(conf.contains("scan_ssid=1"));
 
         let hex_cfg = WifiConfig {
