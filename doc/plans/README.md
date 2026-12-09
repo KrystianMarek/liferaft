@@ -20,6 +20,7 @@ This directory contains implementation plans, feature roadmaps, and design docum
 | [2026-12-08-bare-metal-usb-wifi-bootstrap.md](2026-12-08-bare-metal-usb-wifi-bootstrap.md) | Bare-metal Wi-Fi bootstrap stack (`wpa_supplicant`, `iwlwifi` + firmware, gitignored `SOFT_BMC_WIFI_FILE` injection & Wi-Fi fallback) (`soft-bmc-usb-wifi`) | Complete | 2026-12-08 |
 | [2026-12-08-p1-storage-and-api-mtls-hardening.md](2026-12-08-p1-storage-and-api-mtls-hardening.md) | P1 storage safety & API mTLS hardening (`soft-bmc-storage-passive`, `attest`, `ownership`, `write-intent`, `soft-bmc-api-mtls`) | Complete | 2026-12-08 |
 | [2026-12-08-boot-target-usb-install-and-api-contract.md](2026-12-08-boot-target-usb-install-and-api-contract.md) | Verified local boot target, USB-to-NVMe self-install & versioned REST API contract (`soft-bmc-boot-target`, `soft-bmc-usb-install`, `soft-bmc-api-contract`) | Complete | 2026-12-08 |
+| [2026-12-09-usb-auto-installer-and-distinct-consoles.md](2026-12-09-usb-auto-installer-and-distinct-consoles.md) | Destructive USB auto-installer with build-time Enter/auto guard, auto-reboot, distinct USB vs internal-ESP console screens & removal of `/v1/bootstrap/install` (`soft-bmc-usb-autoflash`) | Complete | 2026-12-09 |
 
 Status vocabulary: `Planning` → `Approved` → `Active` → `Complete` / `Superseded` / `Parked` / `Disabled`.
 

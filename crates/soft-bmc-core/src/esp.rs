@@ -173,6 +173,10 @@ pub struct EspBootstrapConfig {
     pub local_boot_manifest_sha256: Option<String>,
     pub local_boot_allow_unsigned: Option<bool>,
     pub boot_signing_pub: Option<String>,
+    pub usb_install_guard: Option<bool>,
+    pub usb_install_countdown_secs: Option<u64>,
+    pub usb_install_disk: Option<String>,
+    pub usb_install_esp_mib: Option<u64>,
     pub tls: EspTlsMaterials,
 }
 
@@ -601,6 +605,22 @@ pub fn parse_config_env(raw: &str) -> EspBootstrapConfig {
             "SOFTBMC_LOCAL_BOOT_ALLOW_UNSIGNED" => {
                 cfg.local_boot_allow_unsigned =
                     Some(val == "1" || val.eq_ignore_ascii_case("true"));
+            }
+            "SOFTBMC_USB_INSTALL_GUARD" => {
+                cfg.usb_install_guard = Some(val == "1" || val.eq_ignore_ascii_case("true"));
+            }
+            "SOFTBMC_USB_INSTALL_COUNTDOWN_SECS" => {
+                if let Ok(secs) = val.parse::<u64>() {
+                    if secs <= 120 {
+                        cfg.usb_install_countdown_secs = Some(secs);
+                    }
+                }
+            }
+            "SOFTBMC_INSTALL_DISK" => cfg.usb_install_disk = Some(val),
+            "SOFTBMC_INSTALL_ESP_MIB" => {
+                if let Ok(mib) = val.parse::<u64>() {
+                    cfg.usb_install_esp_mib = Some(mib);
+                }
             }
             _ => {}
         }
@@ -1037,6 +1057,10 @@ SOFTBMC_GATEWAY=192.0.2.1
 SOFTBMC_DNS=192.0.2.1
 SOFTBMC_PROTECTED_VGS="vg_host, vg_backup"
 SOFTBMC_PROTECTED_PART_LABELS="STATE,EPHEMERAL"
+SOFTBMC_USB_INSTALL_GUARD=0
+SOFTBMC_USB_INSTALL_COUNTDOWN_SECS=3
+SOFTBMC_INSTALL_DISK="/dev/nvme0n1"
+SOFTBMC_INSTALL_ESP_MIB=1024
 IGNORED_KEY=foo
 "#;
         let cfg = parse_config_env(raw);
@@ -1050,6 +1074,10 @@ IGNORED_KEY=foo
         assert_eq!(cfg.dns.as_deref(), Some("192.0.2.1"));
         assert_eq!(cfg.protected_vgs, vec!["vg_host", "vg_backup"]);
         assert_eq!(cfg.protected_part_labels, vec!["STATE", "EPHEMERAL"]);
+        assert_eq!(cfg.usb_install_guard, Some(false));
+        assert_eq!(cfg.usb_install_countdown_secs, Some(3));
+        assert_eq!(cfg.usb_install_disk.as_deref(), Some("/dev/nvme0n1"));
+        assert_eq!(cfg.usb_install_esp_mib, Some(1024));
     }
 
     #[test]

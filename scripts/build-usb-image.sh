@@ -31,6 +31,11 @@ set -euo pipefail
 #   SOFT_BMC_EMBED_PKI            1 to also embed SOFT_BMC_PKI_DIR into the UKI initramfs
 #   SOFT_BMC_ALLOW_NO_PKI_IMAGE   1 to explicitly allow building a prod USB without PKI
 #   SOFT_BMC_ALLOW_INSECURE_DEV_API 1 (dev only) write SOFTBMC_ALLOW_INSECURE_DEV_API=1 to config.env
+#   SOFT_BMC_USB_INSTALL_GUARD    1 (default) require Enter on console before wiping internal drive;
+#                                 0 unattended auto-flash after countdown
+#   SOFT_BMC_USB_INSTALL_COUNTDOWN_SECS  Countdown seconds for unattended auto-flash (default: 5)
+#   SOFT_BMC_USB_INSTALL_DISK     Optional explicit internal disk (e.g. /dev/nvme0n1) for multi-disk hosts
+#   SOFT_BMC_USB_INSTALL_ESP_MIB  Optional target Partition 1 ESP size in MiB (default: 512)
 #   SOFT_BMC_REBUILD_UKI          1 to force rebuilding the bare-metal UKI before packaging
 
 ARCH="${1:-x86_64}"
@@ -49,6 +54,10 @@ PKI_DIR="${SOFT_BMC_PKI_DIR:-}"
 EMBED_PKI="${SOFT_BMC_EMBED_PKI:-0}"
 ALLOW_NO_PKI="${SOFT_BMC_ALLOW_NO_PKI_IMAGE:-0}"
 ALLOW_INSECURE_DEV_API="${SOFT_BMC_ALLOW_INSECURE_DEV_API:-0}"
+USB_INSTALL_GUARD="${SOFT_BMC_USB_INSTALL_GUARD:-1}"
+USB_INSTALL_COUNTDOWN_SECS="${SOFT_BMC_USB_INSTALL_COUNTDOWN_SECS:-5}"
+USB_INSTALL_DISK="${SOFT_BMC_USB_INSTALL_DISK:-}"
+USB_INSTALL_ESP_MIB="${SOFT_BMC_USB_INSTALL_ESP_MIB:-}"
 REBUILD_UKI="${SOFT_BMC_REBUILD_UKI:-0}"
 
 case "${ARCH}" in
@@ -142,6 +151,27 @@ if [ "${ALLOW_INSECURE_DEV_API}" = "1" ]; then
   printf 'SOFTBMC_ALLOW_INSECURE_DEV_API=1\n' >> "${STAGE_DIR}/config.env"
 fi
 
+case "${USB_INSTALL_GUARD}" in
+  0|false|FALSE)
+    printf 'SOFTBMC_USB_INSTALL_GUARD=0\n' >> "${STAGE_DIR}/config.env"
+    printf 'SOFTBMC_USB_INSTALL_COUNTDOWN_SECS=%s\n' "${USB_INSTALL_COUNTDOWN_SECS}" >> "${STAGE_DIR}/config.env"
+    ;;
+  1|true|TRUE)
+    printf 'SOFTBMC_USB_INSTALL_GUARD=1\n' >> "${STAGE_DIR}/config.env"
+    ;;
+  *)
+    echo "ERROR: SOFT_BMC_USB_INSTALL_GUARD must be 1 or 0 (got '${USB_INSTALL_GUARD}')" >&2
+    exit 1
+    ;;
+esac
+
+if [ -n "${USB_INSTALL_DISK}" ]; then
+  printf 'SOFTBMC_INSTALL_DISK="%s"\n' "${USB_INSTALL_DISK}" >> "${STAGE_DIR}/config.env"
+fi
+if [ -n "${USB_INSTALL_ESP_MIB}" ]; then
+  printf 'SOFTBMC_INSTALL_ESP_MIB=%s\n' "${USB_INSTALL_ESP_MIB}" >> "${STAGE_DIR}/config.env"
+fi
+
 HAS_KEYS=0
 if [ -n "${SSH_KEYS_FILE}" ]; then
   if [ ! -f "${SSH_KEYS_FILE}" ]; then
@@ -198,7 +228,7 @@ fi
 STAGE_REL="${STAGE_DIR#"${REPO_ROOT}/"}"
 USB_IMG_REL="${OUT_DIR}/soft-bmc-usb-${PROFILE}.img"
 
-echo "==> Building dd-able bare-metal USB bootstrap image (${USB_IMG_REL}, pki=${HAS_PKI}, keys=${HAS_KEYS}, wifi=${HAS_WIFI}, wpa_conf=${HAS_WPA_CONF})..."
+echo "==> Building dd-able bare-metal USB installer image (${USB_IMG_REL}, guard=${USB_INSTALL_GUARD}, pki=${HAS_PKI}, keys=${HAS_KEYS}, wifi=${HAS_WIFI}, wpa_conf=${HAS_WPA_CONF})..."
 docker run --rm \
   --platform "${DOCKER_PLATFORM}" \
   -v "${REPO_ROOT}:/workspace" \

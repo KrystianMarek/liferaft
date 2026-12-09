@@ -221,68 +221,6 @@ components:
           pattern: '^[0-9a-fA-F]{64}$'
         signatureBase64:
           type: string
-    BootstrapInstallRequest:
-      type: object
-      additionalProperties: false
-      required: [targetDisk]
-      properties:
-        targetDisk:
-          type: string
-          pattern: '^/dev/'
-        espSizeMiB:
-          type: integer
-          minimum: 256
-          maximum: 4096
-          default: 512
-        wipeExisting:
-          type: boolean
-          default: false
-        copyPki:
-          type: boolean
-          default: true
-        copyWifi:
-          type: boolean
-          default: false
-        copyAuthorizedKeys:
-          type: boolean
-          default: false
-        configOverrides:
-          type: object
-          additionalProperties: false
-          properties:
-            wait:
-              type: boolean
-            ipxeUrl:
-              type: string
-            staticIp:
-              type: string
-            gateway:
-              type: string
-            dns:
-              type: string
-            downloadTimeoutSecs:
-              type: integer
-              minimum: 30
-              maximum: 7200
-            localBootFallback:
-              type: boolean
-            localBootPartLabel:
-              type: string
-            localBootLv:
-              type: string
-            localBootManifestSha256:
-              type: string
-              pattern: '^[0-9a-fA-F]{64}$'
-            allowInsecureDevApi:
-              type: boolean
-        protectedVgs:
-          type: array
-          items:
-            type: string
-        protectedPartLabels:
-          type: array
-          items:
-            type: string
 paths:
   /v1/healthz:
     get:
@@ -479,47 +417,6 @@ paths:
                 $ref: '#/components/schemas/ApiErrorResponse'
         '422':
           description: Unproven boot media, ESP/USB protection, or policy violation
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ApiErrorResponse'
-  /v1/bootstrap/install:
-    post:
-      summary: Preview (default) or confirmed USB-to-internal-disk Partition 1 ESP self-install
-      x-soft-bmc-role: readonly (preview) / admin (confirm=true)
-      parameters:
-        - $ref: '#/components/parameters/ConfirmQuery'
-        - $ref: '#/components/parameters/StateDigestQuery'
-        - $ref: '#/components/parameters/PlanDigestQuery'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/BootstrapInstallRequest'
-      responses:
-        '200':
-          description: Preview plan or committed ESP attestation report
-        '400':
-          description: Invalid request or missing confirm digest
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ApiErrorResponse'
-        '403':
-          description: Insufficient role
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ApiErrorResponse'
-        '409':
-          description: State/plan drift or concurrent mutation
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ApiErrorResponse'
-        '422':
-          description: Not booted from USB, USB target protected, non-empty disk, or protected VG/label
           content:
             application/json:
               schema:

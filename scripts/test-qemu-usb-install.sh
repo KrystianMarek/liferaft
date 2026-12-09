@@ -1,19 +1,17 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# End-to-end QEMU UEFI verification of Stage 2 (soft-bmc-usb-install):
+# End-to-end QEMU UEFI verification of unattended USB auto-installer (guard=0, prod mTLS):
 #   1. Prod USB build fails fast without SOFT_BMC_PKI_DIR.
-#   2. Ephemeral mTLS PKI staged onto prod bare-metal USB image via SOFT_BMC_PKI_DIR.
-#   3. Boot QEMU UEFI (OVMF on x86_64, AAVMF on aarch64) with virtual USB stick
-#      (qemu-xhci + usb-storage) + blank 2 GiB NVMe + e1000e/virtio-net NIC.
-#   4. Verify HTTPS mTLS active from USB ESP (boot_mode=usb-bootstrap, pki_source=esp:/soft-bmc/pki).
-#   5. Verify OU=readonly can preview POST /v1/bootstrap/install, gets 403 on confirm=true.
-#   6. Verify targeting booted USB disk (/dev/sda) is refused with HTTP 422.
-#   7. Confirm POST /v1/bootstrap/install onto /dev/nvme0n1 with OU=admin + plan_digest,
-#      capturing attested Partition 1 ESP raw SHA-256.
-#   8. Shut down QEMU, DETACH the USB stick completely, cold-boot from NVMe alone.
-#   9. Verify boot_mode=normal, HTTPS mTLS active from internal NVMe ESP, and
-#      Partition 1 ESP raw SHA-256 matches the install attestation bit-for-bit.
+#   2. Ephemeral mTLS PKI staged onto prod bare-metal USB image with SOFT_BMC_USB_INSTALL_GUARD=0.
+#   3. Pre-populate a 2 GiB virtual NVMe with an existing GPT partition (proving destructive flush).
+#   4. Phase 1: Boot QEMU UEFI (OVMF on x86_64, AAVMF on aarch64) with virtual USB + NVMe (-no-reboot).
+#      Verify distinct USB INSTALLER [DESTRUCTIVE] screen, AUTO-FLASH countdown, SHA-256 verification,
+#      USB_INSTALL_COMPLETE, and USB_INSTALL_REBOOTING (clean QEMU exit on reboot).
+#   5. Phase 2: DETACH the USB stick completely, cold-boot from NVMe alone.
+#   6. Verify distinct SOFT-BMC READY [INTERNAL ESP — PROTECTED] screen, boot_mode=normal,
+#      HTTPS mTLS active from /dev/nvme0n1p1, POST /v1/bootstrap/install returns HTTP 404,
+#      and Partition 1 ESP raw SHA-256 matches the USB installer attestation bit-for-bit.
 #
 # Usage:
 #   scripts/test-qemu-usb-install.sh [x86_64|aarch64]
@@ -25,10 +23,12 @@ MAC_ADDR="52:54:00:12:34:57"
 
 case "${ARCH}" in
   x86_64)
+    DOCKER_PLATFORM="linux/amd64"
     QEMU_BIN="qemu-system-x86_64"
     NIC_DEVICE="e1000e,netdev=net0,mac=${MAC_ADDR}"
     ;;
   aarch64)
+    DOCKER_PLATFORM="linux/arm64"
     QEMU_BIN="qemu-system-aarch64"
     NIC_DEVICE="virtio-net-pci,netdev=net0,mac=${MAC_ADDR}"
     ;;
@@ -82,6 +82,7 @@ wait_for_marker() {
   local log_file="$1"
   local pattern="$2"
   local label="$3"
+  local allow_exit="${4:-0}"
   local start_ts
   start_ts="$(date +%s)"
   while true; do
@@ -94,7 +95,7 @@ wait_for_marker() {
       tail -n 60 "${log_file}" >&2 || true
       return 1
     fi
-    if [ -n "${QEMU_PID}" ] && ! kill -0 "${QEMU_PID}" 2>/dev/null; then
+    if [ "${allow_exit}" != "1" ] && [ -n "${QEMU_PID}" ] && ! kill -0 "${QEMU_PID}" 2>/dev/null; then
       echo "ERROR: QEMU exited before ${label}" >&2
       tail -n 60 "${log_file}" >&2 || true
       return 1
@@ -122,31 +123,40 @@ subjectKeyIdentifier = hash
 
 [v3_server]
 basicConstraints = CA:FALSE
-keyUsage = digitalSignature,keyEncipherment
+keyUsage = critical,digitalSignature,keyEncipherment
 extendedKeyUsage = serverAuth
-subjectAltName = IP:127.0.0.1,DNS:localhost
+subjectAltName = IP:127.0.0.1,IP:10.0.2.15,DNS:localhost
 
 [v3_client]
 basicConstraints = CA:FALSE
-keyUsage = digitalSignature
+keyUsage = critical,digitalSignature
 extendedKeyUsage = clientAuth
 CNF
 
-  openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -pkeyopt ec_param_enc:named_curve -out "${dir}/ca.key" 2>/dev/null
-  openssl req -x509 -new -key "${dir}/ca.key" -sha256 -days 2 -config "${dir}/openssl.cnf" -extensions v3_ca -subj "/CN=soft-bmc-usb-install-ca" -out "${dir}/node/ca.crt" 2>/dev/null
+  openssl req -x509 -newkey rsa:2048 -nodes -days 2 \
+    -keyout "${dir}/ca.key" -out "${dir}/node/ca.crt" \
+    -config "${dir}/openssl.cnf" -extensions v3_ca >/dev/null 2>&1
 
-  openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -pkeyopt ec_param_enc:named_curve -out "${dir}/node/node.key" 2>/dev/null
-  openssl req -new -key "${dir}/node/node.key" -subj "/CN=soft-bmc-node" -out "${dir}/node.csr" 2>/dev/null
-  openssl x509 -req -sha256 -in "${dir}/node.csr" -CA "${dir}/node/ca.crt" -CAkey "${dir}/ca.key" -CAcreateserial -days 2 -extfile "${dir}/openssl.cnf" -extensions v3_server -out "${dir}/node/node.crt" 2>/dev/null
+  openssl req -newkey rsa:2048 -nodes \
+    -keyout "${dir}/node/node.key" -out "${dir}/node.csr" \
+    -subj "/CN=soft-bmc-node" >/dev/null 2>&1
+  openssl x509 -req -in "${dir}/node.csr" \
+    -CA "${dir}/node/ca.crt" -CAkey "${dir}/ca.key" -CAcreateserial \
+    -out "${dir}/node/node.crt" -days 2 \
+    -extfile "${dir}/openssl.cnf" -extensions v3_server >/dev/null 2>&1
 
   for role in readonly admin; do
-    openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -pkeyopt ec_param_enc:named_curve -out "${dir}/clients/${role}.key" 2>/dev/null
-    openssl req -new -key "${dir}/clients/${role}.key" -subj "/CN=client-${role}/OU=${role}" -out "${dir}/clients/${role}.csr" 2>/dev/null
-    openssl x509 -req -sha256 -in "${dir}/clients/${role}.csr" -CA "${dir}/node/ca.crt" -CAkey "${dir}/ca.key" -CAcreateserial -days 2 -extfile "${dir}/openssl.cnf" -extensions v3_client -out "${dir}/clients/${role}.crt" 2>/dev/null
+    openssl req -newkey rsa:2048 -nodes \
+      -keyout "${dir}/clients/${role}.key" -out "${dir}/clients/${role}.csr" \
+      -subj "/CN=test-${role}/OU=${role}" >/dev/null 2>&1
+    openssl x509 -req -in "${dir}/clients/${role}.csr" \
+      -CA "${dir}/node/ca.crt" -CAkey "${dir}/ca.key" -CAcreateserial \
+      -out "${dir}/clients/${role}.crt" -days 2 \
+      -extfile "${dir}/openssl.cnf" -extensions v3_client >/dev/null 2>&1
   done
 }
 
-# 1) Verify prod USB build fails fast without SOFT_BMC_PKI_DIR
+# 1) Verify prod USB build fails fast without PKI
 echo "==> 1) Verifying prod USB build fails fast without SOFT_BMC_PKI_DIR..."
 if SOFT_BMC_PROFILE=prod SOFT_BMC_PKI_DIR="" SOFT_BMC_EMBED_PKI=0 SOFT_BMC_ALLOW_NO_PKI_IMAGE=0 \
   "${REPO_ROOT}/scripts/build-usb-image.sh" "${ARCH}" >/dev/null 2>&1; then
@@ -155,15 +165,27 @@ if SOFT_BMC_PROFILE=prod SOFT_BMC_PKI_DIR="" SOFT_BMC_EMBED_PKI=0 SOFT_BMC_ALLOW
 fi
 echo "  [OK] build-usb-image.sh refused prod build without PKI"
 
-# 2) Generate ephemeral mTLS PKI and build prod USB image with SOFT_BMC_PKI_DIR staged
-echo "==> 2) Generating ephemeral PKI and building prod bare-metal USB image (${ARCH})..."
+# 2) Generate ephemeral mTLS PKI and build unattended (guard=0) prod USB installer image
+echo "==> 2) Generating ephemeral PKI and building unattended prod USB installer (${ARCH}, guard=0)..."
 generate_ephemeral_pki "${PKI_TMP}"
-SOFT_BMC_PROFILE=prod SOFT_BMC_WAIT=1 SOFT_BMC_REBUILD_UKI="${SOFT_BMC_REBUILD_UKI:-0}" SOFT_BMC_PKI_DIR="${PKI_TMP}/node" \
+SOFT_BMC_PROFILE=prod \
+SOFT_BMC_WAIT=1 \
+SOFT_BMC_USB_INSTALL_GUARD=0 \
+SOFT_BMC_USB_INSTALL_COUNTDOWN_SECS=2 \
+SOFT_BMC_REBUILD_UKI="${SOFT_BMC_REBUILD_UKI:-0}" \
+SOFT_BMC_PKI_DIR="${PKI_TMP}/node" \
   "${REPO_ROOT}/scripts/build-usb-image.sh" "${ARCH}"
 
 USB_IMG="${BUILD_DIR}/soft-bmc-usb-prod.img"
 rm -f "${WORK_NVME}" "${SERIAL_USB}" "${SERIAL_NVME}" "${RESP_FILE}"
 truncate -s 2G "${WORK_NVME}"
+
+# 3) Pre-populate virtual NVMe with a stale GPT partition to prove destructive flush
+echo "==> 3) Pre-populating virtual NVMe with stale GPT partition..."
+WORK_NVME_REL="${WORK_NVME#"${REPO_ROOT}/"}"
+docker run --rm --platform "${DOCKER_PLATFORM}" -v "${REPO_ROOT}:/workspace" -w /workspace \
+  "soft-bmc-builder:${ARCH}" \
+  sgdisk --clear --new=1:2048:+256M --typecode=1:8300 --change-name=1:OLD_OS "${WORK_NVME_REL}" >/dev/null
 
 HOST_OS="$(uname -s)"
 HOST_ARCH="$(uname -m)"
@@ -194,8 +216,8 @@ else
   MACHINE_ARGS=(-machine "virt,highmem=on" "${ACCEL_ARGS[@]}")
 fi
 
-# 3) Phase 1: Boot QEMU UEFI from virtual USB stick + blank 2 GiB NVMe
-echo "==> 3) Phase 1: Booting QEMU UEFI (${ARCH}) from prod USB stick + blank NVMe..."
+# 4) Phase 1: Boot QEMU UEFI from virtual USB stick + pre-populated NVMe (-no-reboot catches auto-reboot)
+echo "==> 4) Phase 1: Booting QEMU UEFI (${ARCH}) from unattended prod USB installer..."
 "${QEMU_BIN}" \
   "${MACHINE_ARGS[@]}" \
   -m 2048 \
@@ -215,78 +237,25 @@ echo "==> 3) Phase 1: Booting QEMU UEFI (${ARCH}) from prod USB stick + blank NV
   -serial "file:${SERIAL_USB}" >/dev/null 2>&1 &
 QEMU_PID=$!
 
-wait_for_marker "${SERIAL_USB}" "CONTROL_LOOP_ACTIVE" "Phase 1 USB prod control loop"
+wait_for_marker "${SERIAL_USB}" "USB_INSTALL_REBOOTING" "Phase 1 auto-flash completion & reboot" 1
+wait "${QEMU_PID}" 2>/dev/null || true
+QEMU_PID=""
 
-RO_CURL=(curl -sS --max-time 20 --cacert "${PKI_TMP}/node/ca.crt" --cert "${PKI_TMP}/clients/readonly.crt" --key "${PKI_TMP}/clients/readonly.key")
-ADMIN_CURL=(curl -sS --max-time 60 --cacert "${PKI_TMP}/node/ca.crt" --cert "${PKI_TMP}/clients/admin.crt" --key "${PKI_TMP}/clients/admin.key")
+grep -Fq "SOFT-BMC USB INSTALLER  [DESTRUCTIVE]" "${SERIAL_USB}"
+grep -Fq "OLD_OS" "${SERIAL_USB}"
+grep -Fq "AUTO-FLASH" "${SERIAL_USB}"
+grep -Fq "SOFT-BMC USB INSTALL COMPLETE  [VERIFIED]" "${SERIAL_USB}"
 
-# 4) Verify HTTPS mTLS status (boot_mode=usb-bootstrap, pki_source=esp:/soft-bmc/pki)
-echo "==> 4) Verifying Phase 1 HTTPS mTLS status..."
-"${RO_CURL[@]}" -f "https://127.0.0.1:${API_PORT}/v1/status" > "${RESP_FILE}"
-python3 -c "
-import json, sys
-d = json.load(open(sys.argv[1]))
-assert d.get('profile') == 'prod', d
-assert d.get('boot_mode') == 'usb-bootstrap', d
-assert d.get('api_mode') == 'https-mtls', d
-assert d.get('ssh_mode') == 'disabled', d
-print('  [OK] Phase 1 status:', d['boot_mode'], d['api_mode'], d['booted_esp'])
-" "${RESP_FILE}"
-
-# 5) Verify targeting booted USB disk is refused with HTTP 422
-echo "==> 5) Verifying booted USB disk (/dev/sda) refusal (HTTP 422)..."
-CODE="$("${RO_CURL[@]}" -X POST -H "Content-Type: application/json" \
-  -d '{"targetDisk":"/dev/sda"}' \
-  -o "${RESP_FILE}" -w "%{http_code}" "https://127.0.0.1:${API_PORT}/v1/bootstrap/install")"
-if [ "${CODE}" != "422" ]; then
-  echo "ERROR: expected HTTP 422 for /dev/sda bootstrap install, got ${CODE}: $(cat "${RESP_FILE}")" >&2
+INSTALLED_ESP_SHA="$(grep -E "USB_INSTALL_COMPLETE " "${SERIAL_USB}" | sed -n 's/.*esp_sha256=\([0-9a-f]\{64\}\).*/\1/p' | tail -n 1)"
+if [ -z "${INSTALLED_ESP_SHA}" ]; then
+  echo "ERROR: could not extract esp_sha256 from Phase 1 USB_INSTALL_COMPLETE log" >&2
+  tail -n 60 "${SERIAL_USB}" >&2 || true
   exit 1
 fi
-echo "  [OK] Booted USB disk /dev/sda refused with HTTP 422"
+echo "  [OK] Phase 1 unattended USB auto-flash verified & rebooted cleanly (esp_sha256=${INSTALLED_ESP_SHA})"
 
-# 6) Preview with OU=readonly, verify OU=readonly gets 403 on confirm=true
-echo "==> 6) Previewing POST /v1/bootstrap/install onto /dev/nvme0n1..."
-INSTALL_BODY='{"targetDisk":"/dev/nvme0n1","espSizeMiB":512,"copyPki":true,"configOverrides":{"wait":true}}'
-"${RO_CURL[@]}" -f -X POST -H "Content-Type: application/json" -d "${INSTALL_BODY}" \
-  "https://127.0.0.1:${API_PORT}/v1/bootstrap/install" > "${RESP_FILE}"
-PLAN_DIGEST="$(python3 -c "
-import json, sys
-d = json.load(open(sys.argv[1]))
-assert d['outcome'] == 'preview', d
-assert d['plan']['targetDisk'] == '/dev/nvme0n1', d
-assert d['plan']['pkiStaged'] is True, d
-print(d['planDigest'])
-" "${RESP_FILE}")"
-echo "  [OK] Preview succeeded (planDigest=${PLAN_DIGEST})"
-
-CODE="$("${RO_CURL[@]}" -X POST -H "Content-Type: application/json" -d "${INSTALL_BODY}" \
-  -o "${RESP_FILE}" -w "%{http_code}" \
-  "https://127.0.0.1:${API_PORT}/v1/bootstrap/install?confirm=true&plan_digest=${PLAN_DIGEST}")"
-if [ "${CODE}" != "403" ]; then
-  echo "ERROR: expected HTTP 403 for OU=readonly confirm=true, got ${CODE}: $(cat "${RESP_FILE}")" >&2
-  exit 1
-fi
-echo "  [OK] OU=readonly denied HTTP 403 on confirm=true"
-
-# 7) Confirm install with OU=admin + plan_digest
-echo "==> 7) Committing USB-to-NVMe self-install with OU=admin..."
-"${ADMIN_CURL[@]}" -f -X POST -H "Content-Type: application/json" -d "${INSTALL_BODY}" \
-  "https://127.0.0.1:${API_PORT}/v1/bootstrap/install?confirm=true&plan_digest=${PLAN_DIGEST}" > "${RESP_FILE}"
-INSTALLED_ESP_SHA="$(python3 -c "
-import json, sys
-d = json.load(open(sys.argv[1]))
-assert d['outcome'] == 'committed', d
-att = d['report']['espAttestation']
-assert att['observationStatus'] == 'observed' and att['rawSha256'], att
-print(att['rawSha256'])
-" "${RESP_FILE}")"
-echo "  [OK] Committed USB-to-NVMe install (attested ESP rawSha256=${INSTALLED_ESP_SHA})"
-
-# 8) Shut down QEMU and DETACH USB completely; cold-boot from NVMe alone!
-echo "==> 8) Stopping Phase 1 VM and cold-booting Phase 2 from NVMe ALONE (USB detached)..."
-stop_qemu
-sleep 1
-
+# 5) Phase 2: DETACH USB completely; cold-boot from NVMe alone!
+echo "==> 5) Phase 2: Cold-booting from internal NVMe ALONE (USB detached)..."
 "${QEMU_BIN}" \
   "${MACHINE_ARGS[@]}" \
   -m 2048 \
@@ -305,8 +274,18 @@ QEMU_PID=$!
 
 wait_for_marker "${SERIAL_NVME}" "CONTROL_LOOP_ACTIVE" "Phase 2 NVMe-only prod control loop"
 
-# 9) Verify boot_mode=normal, HTTPS mTLS from internal NVMe ESP, and matching ESP SHA-256
-echo "==> 9) Verifying Phase 2 NVMe-only status and ESP attestation SHA-256..."
+grep -Fq "SOFT-BMC READY  [INTERNAL ESP — PROTECTED]" "${SERIAL_NVME}"
+if grep -Fq "USB INSTALLER" "${SERIAL_NVME}"; then
+  echo "ERROR: internal NVMe boot unexpectedly showed USB INSTALLER banner!" >&2
+  exit 1
+fi
+echo "  [OK] Distinct internal-ESP console screen verified on NVMe boot"
+
+RO_CURL=(curl -sS --max-time 30 --cacert "${PKI_TMP}/node/ca.crt" --cert "${PKI_TMP}/clients/readonly.crt" --key "${PKI_TMP}/clients/readonly.key")
+ADMIN_CURL=(curl -sS --max-time 30 --cacert "${PKI_TMP}/node/ca.crt" --cert "${PKI_TMP}/clients/admin.crt" --key "${PKI_TMP}/clients/admin.key")
+
+# 6) Verify boot_mode=normal, HTTPS mTLS from internal NVMe ESP, removed /v1/bootstrap/install (404), and matching ESP SHA-256
+echo "==> 6) Verifying Phase 2 NVMe-only mTLS status, removed /v1/bootstrap/install (404), and ESP SHA-256..."
 "${RO_CURL[@]}" -f "https://127.0.0.1:${API_PORT}/v1/status" > "${RESP_FILE}"
 python3 -c "
 import json, sys
@@ -319,12 +298,22 @@ assert d.get('booted_disk') == '/dev/nvme0n1', d
 print('  [OK] Phase 2 status:', d['boot_mode'], d['api_mode'], d['booted_esp'])
 " "${RESP_FILE}"
 
+REMOVED_CODE="$("${ADMIN_CURL[@]}" -X POST -H "Content-Type: application/json" -d '{}' \
+  -o "${RESP_FILE}" -w "%{http_code}" "https://127.0.0.1:${API_PORT}/v1/bootstrap/install")"
+if [ "${REMOVED_CODE}" != "404" ]; then
+  echo "ERROR: expected HTTP 404 for removed POST /v1/bootstrap/install, got ${REMOVED_CODE}: $(cat "${RESP_FILE}")" >&2
+  exit 1
+fi
+echo "  [OK] Removed POST /v1/bootstrap/install returns HTTP 404"
+
 "${RO_CURL[@]}" -f "https://127.0.0.1:${API_PORT}/v1/storage/inspect" > "${RESP_FILE}"
 NVME_ESP_SHA="$(python3 -c "
 import json, sys
 d = json.load(open(sys.argv[1]))
 nvme = [x for x in d['disks'] if x['path'] == '/dev/nvme0n1']
 assert len(nvme) == 1, d['disks']
+assert len(nvme[0]['partitions']) == 1, nvme[0]['partitions']
+assert nvme[0]['partitions'][0]['name'] == 'EFI System Partition', nvme[0]['partitions'][0]
 print(nvme[0]['espAttestation']['rawSha256'])
 " "${RESP_FILE}")"
 
@@ -333,4 +322,4 @@ if [ "${NVME_ESP_SHA}" != "${INSTALLED_ESP_SHA}" ]; then
   exit 1
 fi
 echo "  [OK] Cold-boot NVMe Partition 1 ESP raw SHA-256 matches install attestation bit-for-bit (${NVME_ESP_SHA})"
-echo "==> PASS QEMU UEFI USB-to-NVMe Prod Self-Install E2E (${ARCH})!"
+echo "==> PASS QEMU UEFI Unattended USB Auto-Install E2E (${ARCH})!"

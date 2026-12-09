@@ -1,10 +1,12 @@
-# Bare-Metal USB Bootstrap
+# Bare-Metal USB Auto-Installer
 
 ## Purpose
 
-Build, customize, and flash a `dd`-able, EFI-only, GRUB-less USB bootstrap
-image (`build/<arch>/soft-bmc-usb-<profile>.img`) that boots consumer-grade
-`x86_64` or `aarch64` UEFI hardware directly into `soft-bmc`.
+Build, customize, and flash a `dd`-able, EFI-only, GRUB-less USB installer
+image (`build/<arch>/soft-bmc-usb-<profile>.img`) that destructively flushes
+the target machine's internal drive, installs `soft-bmc` onto a protected
+Partition 1 FAT32 ESP with SHA-256 verification, and auto-reboots into the
+newly installed internal ESP.
 
 ## When to Use
 
@@ -38,12 +40,20 @@ export SOFT_BMC_SSH_AUTHORIZED_KEYS="$HOME/.ssh/id_ed25519.pub"
 # Optional: inject gitignored Wi-Fi credentials (NETWORK=... / NETWORK_KEY=...)
 # export SOFT_BMC_WIFI_FILE=".secret/wifi"
 
+# Destructive USB auto-installer guard (build-time gate):
+#   1 (default) = show destructive warning screen and wait for Enter (tty0 or serial)
+#   0           = unattended auto-flash after SOFT_BMC_USB_INSTALL_COUNTDOWN_SECS (default 5s)
+export SOFT_BMC_USB_INSTALL_GUARD=1
+# Optional multi-disk target pin (auto-selects when exactly one internal disk exists):
+# export SOFT_BMC_USB_INSTALL_DISK="/dev/nvme0n1"
+# export SOFT_BMC_USB_INSTALL_ESP_MIB=512
+
 # Optional: pre-populate an iPXE URL (defaults to wait mode SOFTBMC_WAIT=1)
 # export SOFT_BMC_IPXE_URL="http://192.0.2.10:8080/auto.ipxe"
 
 make build-usb ARCH=x86_64
-# Production mTLS USB image:
-# PROFILE=prod SOFT_BMC_PKI_DIR=".secret/pki/node-01" make build-usb ARCH=x86_64
+# Production mTLS unattended auto-flash USB image:
+# PROFILE=prod SOFT_BMC_USB_INSTALL_GUARD=0 SOFT_BMC_PKI_DIR=".secret/pki/node-01" make build-usb ARCH=x86_64
 ```
 
 Output: `build/x86_64/soft-bmc-usb-dev.img` (~520 MiB raw GPT image with a
@@ -52,14 +62,12 @@ single `512 MiB` 4 KiB-cluster FAT32 ESP labeled `SOFTBMC-USB` / `SOFTBMCUSB`).
 ### Step 2 — Verify in QEMU UEFI (Recommended Before Flashing)
 
 ```bash
+# Guarded dev installer (guard=1): verifies Enter prompt, install, reboot, NVMe cold boot, SSH, Wi-Fi & iPXE kexec
 make test-qemu-usb ARCH=x86_64
-```
 
-This boots the generated USB image in QEMU/OVMF via virtual xHCI USB storage
-alongside a blank virtual NVMe disk and Intel `e1000e` NIC, validating UEFI
-boot, `/soft-bmc/config.env` + `/soft-bmc/authorized_keys` overrides, key-only
-SSH, wired DHCP, `/dev/nvme0n1` discovery, booted-USB wipe protection
-(HTTP `422`), and mock-Smee iPXE -> `kexec`.
+# Unattended prod mTLS installer (guard=0): verifies destructive flush of pre-populated NVMe, auto-reboot & NVMe mTLS cold boot
+make test-qemu-usb-install ARCH=x86_64
+```
 
 ### Step 3 — Flash the USB Stick (`scripts/flash-usb.sh`)
 
@@ -90,8 +98,12 @@ least as large as the image before writing.
 Re-mount the `SOFTBMCUSB` FAT32 partition on macOS or Linux and edit:
 
 - `/soft-bmc/config.env`:
-  - `SOFTBMC_WAIT=1` (stay in BMC control mode) or `SOFTBMC_WAIT=0` (auto-chain
-    iPXE immediately on boot)
+  - `SOFTBMC_USB_INSTALL_GUARD=1` (require Enter before wiping) or `0`
+    (unattended auto-flash after `SOFTBMC_USB_INSTALL_COUNTDOWN_SECS`)
+  - Optional `SOFTBMC_INSTALL_DISK=/dev/nvme0n1` (required only when a host has
+    multiple internal non-USB disks) and `SOFTBMC_INSTALL_ESP_MIB=512`
+  - `SOFTBMC_WAIT=1` (stay in BMC control mode after internal NVMe boot) or
+    `SOFTBMC_WAIT=0` (auto-chain iPXE immediately on internal boot)
   - `SOFTBMC_IPXE_URL="http://<smee-host>:8080/auto.ipxe"`
   - Optional static networking: `SOFTBMC_STATIC_IP`, `SOFTBMC_GATEWAY`,
     `SOFTBMC_DNS`
@@ -111,24 +123,45 @@ Re-mount the `SOFTBMCUSB` FAT32 partition on macOS or Linux and edit:
 Eject cleanly (`diskutil eject /dev/diskN` on macOS or `sudo sync && sudo
 umount` on Linux).
 
-### Step 5 — Boot the Bare-Metal Target
+### Step 5 — Boot the Bare-Metal Target (Destructive USB Auto-Installer)
 
 1. Disable **UEFI Secure Boot** in firmware setup (until own-key UKI signing is
    configured).
-2. Connect wired Ethernet and insert the USB stick.
+2. Connect wired Ethernet (or ensure `wifi.env` was staged) and insert the USB
+   stick.
 3. Open the UEFI boot menu (for example `F12`, `F11`, or `Esc` depending on
    vendor) and select the USB drive.
-4. Wait ~10-20 seconds for the `soft-bmc` status banner to appear on the local
-   display (`tty0`) and serial console (`ttyS0` / `ttyAMA0`).
+4. `soft-bmc` immediately enters the **`SOFT-BMC USB INSTALLER [DESTRUCTIVE]`**
+   screen on `tty0` and serial, listing the source USB stick, selected internal
+   target drive, and any existing partitions/VGs that will be erased:
+   - With `SOFT_BMC_USB_INSTALL_GUARD=1` (default): review the target drive
+     and press **Enter** on the local keyboard or serial console to erase and
+     install (or power off to abort without writing anything).
+   - With `SOFT_BMC_USB_INSTALL_GUARD=0`: unattended mode counts down
+     `SOFT_BMC_USB_INSTALL_COUNTDOWN_SECS` (default 5s) and proceeds
+     automatically.
+5. The installer zaps existing partition headers/GPT, creates Partition 1 FAT32
+   ESP (`512 MiB`), copies `systemd-boot`, the `soft-bmc` UKI, runtime
+   `config.env`, and staged `authorized_keys` / `wifi.env` / `pki/*`, verifies
+   every file and the raw ESP SHA-256, displays
+   **`SOFT-BMC USB INSTALL COMPLETE [VERIFIED]`**, and **auto-reboots** in 5s.
+   Unplug the USB stick during reboot if firmware prefers USB over internal
+   NVMe.
+6. If zero internal disks or multiple ambiguous internal disks exist (without
+   `SOFTBMC_INSTALL_DISK`), the installer fails closed without writing to any
+   disk, displays **`SOFT-BMC USB INSTALLER [BLOCKED / DIAGNOSTICS]`**, and
+   brings up network + dev SSH for inspection.
 
-## Verification
+## Verification (After Rebooting into Internal ESP)
 
-1. Read the assigned IPv4 address, MAC address, detected internal storage, and
-   SSH mode from the `tty0` banner.
+1. Confirm the local display (`tty0`) / serial console now shows the distinct
+   **`SOFT-BMC READY [INTERNAL ESP — PROTECTED]`** banner with
+   `booted_disk=/dev/nvme0n1`, IPv4 address, MAC address, and API/SSH status.
 2. Query the status and storage API from an operator workstation:
 
    ```bash
-   curl -s http://<node-ip>:8443/
+   # dev profile (or with --cacert/--cert/--key over https:// in prod)
+   curl -s http://<node-ip>:8443/v1/status
    curl -s http://<node-ip>:8443/v1/storage/inspect
    ```
 
@@ -138,44 +171,16 @@ umount` on Linux).
    ssh -i ~/.ssh/id_ed25519 root@<node-ip>
    ```
 
-4. Confirm the internal disk (e.g. `/dev/nvme0n1`) appears with
-   `"removable": false` and the booted USB stick appears with
-   `"removable": true` (and cannot be modified via `/v1/storage/apply`).
-
-### Step 6 — Self-Install to Internal NVMe/Disk (`POST /v1/bootstrap/install`)
-
-Once booted from the USB stick (`isUsbBootstrap: true`), install `soft-bmc`
-onto Partition 1 ESP of an internal disk (and copy `/soft-bmc/pki/*` +
-sanitized `/soft-bmc/config.env`) using the two-phase preview/confirm API:
-
-```bash
-# 1. Preview (read-only; returns stateDigest, planDigest, and planned actions)
-curl --cacert ca.crt --cert admin.crt --key admin.key \
-  -X POST "https://<node-ip>:8443/v1/bootstrap/install" \
-  -H "Content-Type: application/json" \
-  -d '{"targetDisk":"/dev/nvme0n1","espSizeMiB":512,"copyPki":true}'
-
-# 2. Commit (admin role required; bind to planDigest from preview)
-curl --cacert ca.crt --cert admin.crt --key admin.key \
-  -X POST "https://<node-ip>:8443/v1/bootstrap/install?confirm=true&plan_digest=<planDigest>" \
-  -H "Content-Type: application/json" \
-  -d '{"targetDisk":"/dev/nvme0n1","espSizeMiB":512,"copyPki":true}'
-```
-
-The installer refuses to target the booted USB disk (`422
-booted_usb_protected`), refuses non-empty internal disks unless
-`"wipeExisting": true` is explicitly passed (`422 policy_violation`), always
-refuses disks holding protected VGs or partition labels, and returns a verified
-Partition 1 ESP raw SHA-256 attestation. After commit, detach the USB stick and
-cold-boot directly from the internal NVMe disk. Validate this entire flow in
-QEMU/OVMF with `make test-qemu-usb-install ARCH=x86_64`.
+4. Confirm Partition 1 ESP is attested (`espAttestation.rawSha256`) and
+   protected from subsequent LVM / OS installations.
 
 ## Rollback
 
-Remove the USB stick and reboot the machine to return to its existing UEFI boot
-order. Booting `soft-bmc` from USB in default `SOFTBMC_WAIT=1` mode makes zero
-writes to internal disks until an explicit storage apply or provisioning action
-is triggered.
+With `SOFT_BMC_USB_INSTALL_GUARD=1`, powering off or unplugging the USB stick
+**before pressing Enter** leaves the internal drive completely untouched. Once
+Enter is pressed (or with `SOFT_BMC_USB_INSTALL_GUARD=0` after the countdown),
+the internal drive is intentionally wiped and replaced with the clean
+`soft-bmc` Partition 1 ESP.
 
 ## Gotchas
 
@@ -197,6 +202,7 @@ is triggered.
 
 ## Related
 
+- [Implementation Plan: Destructive USB Auto-Installer & Distinct Consoles](../plans/2026-12-09-usb-auto-installer-and-distinct-consoles.md)
 - [Implementation Plan: Bare-Metal USB Bootstrap Image](../plans/2026-12-08-bare-metal-usb-bootstrap-image.md)
 - [Control Plane Architecture](../architecture/control-plane.md)
 - [Runbooks Index](README.md) · [Wiki Index](../index.md)

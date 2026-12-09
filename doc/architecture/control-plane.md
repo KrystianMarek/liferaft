@@ -170,7 +170,6 @@ Rust-validated cross-language fixtures live under `api/v1/`
 | `POST /v1/storage/plan` | `readonly`+ | Side-effect-free `StorageTemplate` dry-run reconciliation plan |
 | `POST /v1/storage/apply` | `readonly` (preview) / `admin` (`confirm=true`) | Preview by default; digest-bound (`state_digest`/`plan_digest`) commit with `409` drift/lock protection |
 | `POST /v1/boot/target/stage` | `readonly` (preview) / `admin` (`confirm=true`) | Preview or commit ESP-immutable verified local boot target (`SOFTBMC-BOOT` partition or LV) |
-| `POST /v1/bootstrap/install` | `readonly` (preview) / `admin` (`confirm=true`) | Preview or commit USB-to-internal-disk Partition 1 ESP self-install with ESP SHA-256 attestation |
 | `POST /v1/boot/kexec` | `bmc-automation`+ | Strict iPXE or verified local `kexec_file_load` (`deny_unknown_fields`, `409 boot_in_progress` guard) |
 
 ### Planned Endpoints (Future Milestones)

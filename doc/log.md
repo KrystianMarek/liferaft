@@ -13,6 +13,16 @@ Timeline: `grep "^## \[" doc/log.md | head`.
 
 ---
 
+## [2026-12-09] progress | Completed destructive USB auto-installer, distinct consoles & bare-metal Wi-Fi verification
+
+- Completed `soft-bmc-usb-autoflash` ([doc/plans/2026-12-09-usb-auto-installer-and-distinct-consoles.md](plans/2026-12-09-usb-auto-installer-and-distinct-consoles.md)):
+  - Booting from a `soft-bmc` USB stick now acts as a destructive internal-drive installer: selects the internal target disk (`select_install_target_disk`, auto-selecting a single internal disk or honoring `SOFTBMC_INSTALL_DISK`, failing closed on 0 or >1 ambiguous disks), wipes existing partition headers + GPT, installs `soft-bmc` + runtime config/keys/Wi-Fi/PKI onto Partition 1 FAT32 ESP with SHA-256 verification, and auto-reboots into the internal NVMe ESP.
+  - Added build-time `SOFT_BMC_USB_INSTALL_GUARD` knob (`1` default = Enter confirmation prompt on `tty0` + serial; `0` = unattended auto-flash after countdown).
+  - Separated console screens (`SOFT-BMC USB INSTALLER [DESTRUCTIVE]` vs `SOFT-BMC READY [INTERNAL ESP — PROTECTED]` vs `SOFT-BMC CRASH RECOVERY`) and removed redundant `POST /v1/bootstrap/install` from agent, OpenAPI spec, and fixtures.
+  - Verified with 68/68 workspace tests, `clippy -D warnings`, and live `x86_64` OVMF QEMU UEFI E2E for both `guard=0` prod mTLS (`test-qemu-usb-install.sh`) and `guard=1` dev guarded Enter prompt + NVMe cold boot (`test-qemu-usb.sh`).
+- Also verified bare-metal `x86_64` UEFI Wi-Fi association, DHCP, SSH, and REST API after bundling Debian `6.12` mac80211 crypto modules (`e588b7a`) and adding `scripts/flash-usb.sh` (`d618332`).
+- Updated [doc/runbooks/usb-bootstrap.md](runbooks/usb-bootstrap.md), [doc/architecture/control-plane.md](architecture/control-plane.md), [doc/status.md](status.md), [doc/index.md](index.md), and [doc/plans/README.md](plans/README.md).
+
 ## [2026-12-08] progress | Completed verified boot target, USB-to-NVMe self-install & API contract
 
 - Completed all three stages of [doc/plans/2026-12-08-boot-target-usb-install-and-api-contract.md](plans/2026-12-08-boot-target-usb-install-and-api-contract.md):

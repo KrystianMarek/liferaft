@@ -10,8 +10,8 @@ use rustls::{ServerConfig, ServerConnection, StreamOwned};
 use serde::Serialize;
 use soft_bmc_core::bootstrap::{
     collect_source_assets_from_dir, execute_bootstrap_install_live, plan_bootstrap_install,
-    probe_raw_disk_signature, BootstrapInstallError, BootstrapInstallPlan, BootstrapInstallReport,
-    BootstrapInstallRequest, CollectedBootstrapAssets,
+    probe_raw_disk_signature, select_install_target_disk, BootstrapConfigOverrides,
+    BootstrapInstallError, BootstrapInstallRequest, CollectedBootstrapAssets, DEFAULT_ESP_SIZE_MIB,
 };
 use soft_bmc_core::esp::{
     detect_boot_media_status_with_retry, esp_for_readonly_config, read_esp_bootstrap_config,
@@ -167,16 +167,39 @@ fn main() {
         .clone()
         .or_else(|| params.get("softbmc.dns").cloned());
 
+    let storage_policy = build_storage_policy(&boot_media, &esp_cfg, &params);
+    if is_usb_bootstrap && !crash_mode {
+        let guard_enabled = esp_cfg.usb_install_guard.unwrap_or_else(|| {
+            params
+                .get("softbmc.usb_install_guard")
+                .map(|v| v != "0" && !v.eq_ignore_ascii_case("false"))
+                .unwrap_or(true)
+        });
+        let countdown_secs = esp_cfg.usb_install_countdown_secs.unwrap_or(5);
+        // Destructive USB installer: flushes the internal drive, installs soft-bmc to
+        // Partition 1 ESP, verifies SHA-256, and auto-reboots into the internal drive.
+        // Only returns if installation could not proceed (e.g. 0 or >1 ambiguous disks).
+        run_usb_installer(
+            &profile,
+            &boot_media,
+            &esp_cfg,
+            &storage_policy,
+            guard_enabled,
+            countdown_secs,
+        );
+    }
+
     let boot_mode = if crash_mode {
         "crash"
     } else if is_usb_bootstrap {
-        "usb-bootstrap"
+        "usb-installer-fallback"
     } else {
         "normal"
     }
     .to_string();
 
     let wait_only = crash_mode
+        || is_usb_bootstrap
         || esp_cfg.wait.unwrap_or_else(|| {
             params
                 .get("softbmc.wait")
@@ -256,7 +279,9 @@ fn main() {
     let boot_cfg =
         BootRuntimeConfig::from_env(&profile, &esp_cfg, &params, Path::new("/etc/soft-bmc/pki"));
     let boot_in_flight = Arc::new(AtomicBool::new(false));
-    let storage_policy = build_storage_policy(&boot_media, &esp_cfg, &params);
+
+    print_console_banner(&status);
+
     start_status_server(
         Arc::clone(&status),
         boot_media.clone(),
@@ -275,8 +300,6 @@ fn main() {
             prepared_wifi.clone(),
         );
     }
-
-    print_console_banner(&status);
 
     if crash_mode {
         println!("[SOFT-BMC] CRASH_RECOVERY_READY addr=0.0.0.0:8443");
@@ -331,27 +354,86 @@ fn main() {
     }
 }
 
-fn print_console_banner(status: &Arc<Mutex<AgentStatus>>) {
-    let s = status.lock().unwrap().clone();
-    let disks_summary = inspect_storage()
-        .map(|st| {
-            st.disks
-                .iter()
-                .map(|d| {
-                    let kind = d.transport.as_str();
-                    let mib = d.size_bytes / (1024 * 1024);
-                    let size_str = if mib >= 1024 {
-                        format!("{}GiB", mib / 1024)
-                    } else {
-                        format!("{mib}MiB")
-                    };
-                    format!("{}({kind},{size_str})", d.path)
-                })
-                .collect::<Vec<_>>()
-                .join(", ")
-        })
-        .unwrap_or_else(|_| "unknown".to_string());
+fn write_console(msg: &str) {
+    print!("{msg}");
+    let _ = std::io::stdout().flush();
+    if let Ok(mut tty0) = std::fs::OpenOptions::new().write(true).open("/dev/tty0") {
+        let _ = tty0.write_all(msg.as_bytes());
+        let _ = tty0.flush();
+    }
+}
 
+fn format_gib_mib(bytes: u64) -> String {
+    let mib = bytes / (1024 * 1024);
+    if mib >= 1024 {
+        format!("{:.1} GiB", bytes as f64 / (1024.0 * 1024.0 * 1024.0))
+    } else {
+        format!("{mib} MiB")
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_usb_installer_screen(
+    version: &str,
+    arch: &str,
+    profile: &str,
+    source_esp: &str,
+    source_label: &str,
+    target_disk: &str,
+    target_transport: &str,
+    target_size_bytes: u64,
+    esp_size_mib: u64,
+    existing_summary: &str,
+    assets_summary: &str,
+    guard_enabled: bool,
+    countdown_secs: u64,
+) -> String {
+    let mode_line = if guard_enabled {
+        format!("GUARDED — Press ENTER to ERASE {target_disk} and install soft-bmc")
+    } else {
+        format!("AUTO-FLASH — Erasing {target_disk} in {countdown_secs}s (unattended)")
+    };
+    format!(
+        concat!(
+            "\n",
+            "############################################################\n",
+            "#         SOFT-BMC USB INSTALLER  [DESTRUCTIVE]            #\n",
+            "#    Flushes internal drive & installs soft-bmc to ESP     #\n",
+            "############################################################\n",
+            "  Version : {version} ({arch}, profile={profile})\n",
+            "  Source  : {source_esp} ({source_label})\n",
+            "  Target  : {target_disk} ({target_transport}, {target_size}) -> {esp_size_mib} MiB FAT32 ESP\n",
+            "  Erase   : {existing_summary}\n",
+            "  Assets  : {assets_summary}\n",
+            "  Mode    : {mode_line}\n",
+            "############################################################\n",
+        ),
+        version = version,
+        arch = arch,
+        profile = profile,
+        source_esp = source_esp,
+        source_label = source_label,
+        target_disk = target_disk,
+        target_transport = target_transport,
+        target_size = format_gib_mib(target_size_bytes),
+        esp_size_mib = esp_size_mib,
+        existing_summary = existing_summary,
+        assets_summary = assets_summary,
+        mode_line = mode_line,
+    )
+}
+
+fn render_console_banner(s: &AgentStatus, disks_summary: &str) -> String {
+    let header = match s.boot_mode.as_str() {
+        "crash" => "  SOFT-BMC CRASH RECOVERY  [DIAGNOSTICS ACTIVE]",
+        "usb-installer-fallback" => "  SOFT-BMC USB INSTALLER   [BLOCKED / DIAGNOSTICS]",
+        _ => "  SOFT-BMC READY  [INTERNAL ESP — PROTECTED]",
+    };
+    let booted_note = if s.boot_mode == "normal" {
+        " (PROTECTED — ESP immutable)"
+    } else {
+        ""
+    };
     let net_mode_display = match &s.network.wifi_ssid {
         Some(ssid) => format!("{}, ssid={ssid}", s.network.mode),
         None => s.network.mode.clone(),
@@ -373,37 +455,392 @@ fn print_console_banner(status: &Arc<Mutex<AgentStatus>>) {
         .as_deref()
         .map(|d| format!("  WiFiDiag: {d}\n"))
         .unwrap_or_default();
-    let banner = format!(
+    let ipxe_display = s
+        .ipxe_url
+        .as_deref()
+        .unwrap_or("none (awaiting remote orchestration / iPXE / CAPI)");
+    format!(
         concat!(
+            "\n",
             "============================================================\n",
-            "  soft-bmc {} ({}, profile={}, mode={})\n",
-            "  Network : iface={} mac={} ip={} ({})\n",
-            "{}",
-            "  API/SSH : {}  |  ssh={} (port 22)\n",
-            "  Booted  : disk={} esp={}\n",
-            "  Storage : {}\n",
-            "  iPXE    : {}\n",
+            "{header}\n",
+            "============================================================\n",
+            "  Version : {version} ({arch}, profile={profile}, mode={mode})\n",
+            "  Booted  : disk={disk} esp={esp}{booted_note}\n",
+            "  Network : iface={iface} mac={mac} ip={ip} ({net_mode})\n",
+            "{wifi_diag_line}",
+            "  API/SSH : {api}  |  ssh={ssh} (port 22)\n",
+            "  Storage : {disks}\n",
+            "  iPXE    : {ipxe}\n",
             "============================================================\n",
         ),
-        s.version,
-        s.arch,
-        s.profile,
-        s.boot_mode,
-        s.network.iface.as_deref().unwrap_or("none"),
-        s.network.mac.as_deref().unwrap_or("unknown"),
-        s.network.ipv4.as_deref().unwrap_or("pending"),
-        net_mode_display,
-        wifi_diag_line,
-        api_display,
-        s.ssh_mode,
-        s.booted_disk.as_deref().unwrap_or("unknown"),
-        s.booted_esp.as_deref().unwrap_or("unknown"),
-        disks_summary,
-        s.ipxe_url.as_deref().unwrap_or("none"),
+        header = header,
+        version = s.version,
+        arch = s.arch,
+        profile = s.profile,
+        mode = s.boot_mode,
+        disk = s.booted_disk.as_deref().unwrap_or("unknown"),
+        esp = s.booted_esp.as_deref().unwrap_or("unknown"),
+        booted_note = booted_note,
+        iface = s.network.iface.as_deref().unwrap_or("none"),
+        mac = s.network.mac.as_deref().unwrap_or("unknown"),
+        ip = s.network.ipv4.as_deref().unwrap_or("pending"),
+        net_mode = net_mode_display,
+        wifi_diag_line = wifi_diag_line,
+        api = api_display,
+        ssh = s.ssh_mode,
+        disks = disks_summary,
+        ipxe = ipxe_display,
+    )
+}
+
+fn summarize_disks_fast() -> String {
+    let Ok(entries) = std::fs::read_dir("/sys/block") else {
+        return "unknown".to_string();
+    };
+    let mut names: Vec<String> = entries
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| {
+            !n.starts_with("loop")
+                && !n.starts_with("ram")
+                && !n.starts_with("dm-")
+                && !n.starts_with("zram")
+                && !n.starts_with("sr")
+        })
+        .collect();
+    names.sort();
+    let mut items = Vec::new();
+    for name in names {
+        let sectors: u64 = std::fs::read_to_string(format!("/sys/block/{name}/size"))
+            .ok()
+            .and_then(|s| s.trim().parse().ok())
+            .unwrap_or(0);
+        if sectors == 0 {
+            continue;
+        }
+        let kind = soft_bmc_core::esp::detect_disk_transport(&name).as_str();
+        items.push(format!(
+            "/dev/{name}({kind},{})",
+            format_gib_mib(sectors * 512)
+        ));
+    }
+    if items.is_empty() {
+        "none".to_string()
+    } else {
+        items.join(", ")
+    }
+}
+
+fn print_console_banner(status: &Arc<Mutex<AgentStatus>>) {
+    let s = status.lock().unwrap().clone();
+    let disks_summary = summarize_disks_fast();
+    let banner = render_console_banner(&s, &disks_summary);
+    write_console(&banner);
+}
+
+/// Wait for an Enter keypress (`\n` or `\r`) from either the local virtual
+/// terminal keyboard (`/dev/tty0`) or the kernel serial console (`stdin`).
+fn wait_for_enter_keypress() {
+    let triggered = Arc::new(AtomicBool::new(false));
+
+    let spawn_reader = |mut reader: Box<dyn Read + Send>, flag: Arc<AtomicBool>| {
+        thread::spawn(move || {
+            let mut buf = [0u8; 1];
+            while !flag.load(Ordering::SeqCst) {
+                match reader.read(&mut buf) {
+                    Ok(1) => {
+                        if buf[0] == b'\n' || buf[0] == b'\r' {
+                            flag.store(true, Ordering::SeqCst);
+                            break;
+                        }
+                    }
+                    Ok(0) => {
+                        thread::sleep(Duration::from_millis(100));
+                    }
+                    Err(_) => break,
+                    Ok(_) => {}
+                }
+            }
+        });
+    };
+
+    if let Ok(tty0) = std::fs::OpenOptions::new().read(true).open("/dev/tty0") {
+        spawn_reader(Box::new(tty0), Arc::clone(&triggered));
+    }
+    spawn_reader(Box::new(std::io::stdin()), Arc::clone(&triggered));
+
+    while !triggered.load(Ordering::SeqCst) {
+        thread::sleep(Duration::from_millis(100));
+    }
+}
+
+fn reboot_system_now() {
+    #[cfg(target_os = "linux")]
+    {
+        unsafe {
+            libc::sync();
+            libc::reboot(libc::LINUX_REBOOT_CMD_RESTART);
+        }
+    }
+}
+
+fn describe_existing_disk_contents(
+    state: &StorageState,
+    disk: &soft_bmc_core::storage::DiskInfo,
+) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    for p in &disk.partitions {
+        let label = if p.name.is_empty() {
+            format!("p{}", p.number)
+        } else {
+            p.name.clone()
+        };
+        let fs = p.detected_fs.as_deref().unwrap_or("raw");
+        parts.push(format!("{label}({fs})"));
+    }
+    let disk_prefix = if disk.path.chars().last().is_some_and(|c| c.is_ascii_digit()) {
+        format!("{}p", disk.path)
+    } else {
+        disk.path.clone()
+    };
+    let mut vgs: Vec<String> = state
+        .pvs
+        .iter()
+        .filter(|pv| pv.pv_name.starts_with(&disk_prefix) && !pv.vg_name.is_empty())
+        .map(|pv| pv.vg_name.clone())
+        .collect();
+    vgs.sort();
+    vgs.dedup();
+    for vg in vgs {
+        parts.push(format!("VG:{vg}"));
+    }
+    if parts.is_empty() {
+        "blank disk (no existing partitions)".to_string()
+    } else {
+        parts.join(", ")
+    }
+}
+
+fn run_usb_installer(
+    profile: &str,
+    boot_media: &BootMediaStatus,
+    esp_cfg: &EspBootstrapConfig,
+    storage_policy: &StoragePolicy,
+    guard_enabled: bool,
+    countdown_secs: u64,
+) {
+    let Some(source_esp) = boot_media.proven_esp() else {
+        return;
+    };
+
+    let fail_installer = |reason: &str| {
+        eprintln!("[SOFT-BMC] USB_INSTALL_FAILED reason={reason}");
+        write_console(&format!(
+            concat!(
+                "\n",
+                "############################################################\n",
+                "#         SOFT-BMC USB INSTALLER  [FAILED / BLOCKED]       #\n",
+                "############################################################\n",
+                "  Error : {reason}\n",
+                "  Action: Staying online for diagnostics (not rebooting)\n",
+                "############################################################\n",
+            ),
+            reason = reason
+        ));
+    };
+
+    let state = match inspect_storage() {
+        Ok(s) => s,
+        Err(e) => {
+            fail_installer(&format!("storage inspection failed: {e}"));
+            return;
+        }
+    };
+
+    let target_disk =
+        match select_install_target_disk(&state, boot_media, esp_cfg.usb_install_disk.as_deref()) {
+            Ok(d) => d.clone(),
+            Err(e) => {
+                fail_installer(&e.to_string());
+                return;
+            }
+        };
+
+    let esp_size_mib = esp_cfg.usb_install_esp_mib.unwrap_or(DEFAULT_ESP_SIZE_MIB);
+    let allow_insecure_dev_api = if profile == "dev" {
+        esp_cfg.allow_insecure_dev_api
+    } else {
+        None
+    };
+
+    let install_req = BootstrapInstallRequest {
+        target_disk: target_disk.path.clone(),
+        esp_size_mib,
+        wipe_existing: true,
+        copy_pki: true,
+        copy_wifi: true,
+        copy_authorized_keys: true,
+        config_overrides: BootstrapConfigOverrides {
+            wait: esp_cfg.wait,
+            ipxe_url: esp_cfg.ipxe_url.clone(),
+            static_ip: esp_cfg.static_ip.clone(),
+            gateway: esp_cfg.gateway.clone(),
+            dns: esp_cfg.dns.clone(),
+            download_timeout_secs: esp_cfg.download_timeout_secs,
+            local_boot_fallback: esp_cfg.local_boot_fallback,
+            local_boot_part_label: esp_cfg.local_boot_part_label.clone(),
+            local_boot_lv: esp_cfg.local_boot_lv.clone(),
+            local_boot_manifest_sha256: esp_cfg.local_boot_manifest_sha256.clone(),
+            allow_insecure_dev_api,
+        },
+        protected_vgs: vec![],
+        protected_part_labels: vec![],
+    };
+
+    let assets = match collect_live_usb_bootstrap_assets(boot_media, &install_req) {
+        Ok(a) => a,
+        Err(e) => {
+            fail_installer(&format!("failed to read USB installer assets: {e}"));
+            return;
+        }
+    };
+
+    let raw_sig = probe_raw_disk_signature(Path::new(&target_disk.path));
+    let plan = match plan_bootstrap_install(
+        &install_req,
+        &state,
+        boot_media,
+        storage_policy,
+        &assets,
+        raw_sig.as_deref(),
+    ) {
+        Ok(p) => p,
+        Err(e) => {
+            fail_installer(&e.to_string());
+            return;
+        }
+    };
+
+    let existing_summary = describe_existing_disk_contents(&state, &target_disk);
+    let assets_summary = format!(
+        "{} files (pki={}, wifi={}, ssh-keys={})",
+        assets.digests.len(),
+        if assets.pki_present { "yes" } else { "no" },
+        if assets.wifi_present { "yes" } else { "no" },
+        if assets.authorized_keys_present {
+            "yes"
+        } else {
+            "no"
+        },
     );
-    print!("{banner}");
-    if let Ok(mut tty0) = std::fs::OpenOptions::new().write(true).open("/dev/tty0") {
-        let _ = tty0.write_all(banner.as_bytes());
+
+    let screen = render_usb_installer_screen(
+        env!("CARGO_PKG_VERSION"),
+        std::env::consts::ARCH,
+        profile,
+        &source_esp.part_path.to_string_lossy(),
+        &source_esp.part_name,
+        &target_disk.path,
+        target_disk.transport.as_str(),
+        target_disk.size_bytes,
+        esp_size_mib,
+        &existing_summary,
+        &assets_summary,
+        guard_enabled,
+        countdown_secs,
+    );
+    write_console(&screen);
+
+    let mode_label = if guard_enabled { "guarded" } else { "auto" };
+    println!(
+        "[SOFT-BMC] USB_INSTALL_PROMPT target={} mode={mode_label} esp_mib={esp_size_mib}",
+        target_disk.path
+    );
+    let _ = std::io::stdout().flush();
+
+    if guard_enabled {
+        write_console(&format!(
+            "\n>>> WARNING: ALL DATA ON {} WILL BE ERASED. Press ENTER to proceed... ",
+            target_disk.path
+        ));
+        wait_for_enter_keypress();
+        write_console("\n[SOFT-BMC] USB_INSTALL_CONFIRMED proceeding...\n");
+    } else if countdown_secs > 0 {
+        for remaining in (1..=countdown_secs).rev() {
+            write_console(&format!(
+                "[SOFT-BMC] AUTO-FLASH erasing {} in {remaining}s...\n",
+                target_disk.path
+            ));
+            thread::sleep(Duration::from_secs(1));
+        }
+    }
+
+    write_console(&format!(
+        "[SOFT-BMC] USB_INSTALL_START target={} mode={mode_label}\n",
+        target_disk.path
+    ));
+    write_console(&format!(
+        "[1/3] Wiping {} and creating {} MiB Partition 1 FAT32 ESP...\n",
+        target_disk.path, esp_size_mib
+    ));
+    write_console(&format!(
+        "[2/3] Copying & SHA-256 verifying {} files onto {}...\n",
+        assets.digests.len(),
+        plan.target_esp_part_path
+    ));
+
+    match execute_bootstrap_install_live(&plan, &assets) {
+        Ok(report) => {
+            let esp_sha = report
+                .esp_attestation
+                .raw_sha256
+                .as_deref()
+                .unwrap_or("unavailable");
+            write_console(&format!(
+                concat!(
+                    "[3/3] Install VERIFIED!\n\n",
+                    "############################################################\n",
+                    "#         SOFT-BMC USB INSTALL COMPLETE  [VERIFIED]        #\n",
+                    "############################################################\n",
+                    "  Installed : {esp} on {disk}\n",
+                    "  ESP SHA256: {sha}\n",
+                    "  Files     : {count} verified (SHA-256 match)\n",
+                    "  Next      : Auto-rebooting into {disk} in 5s...\n",
+                    "              (Unplug USB stick if UEFI boots USB before NVMe)\n",
+                    "############################################################\n",
+                ),
+                esp = report.target_esp_part_path,
+                disk = report.target_disk,
+                sha = esp_sha,
+                count = report.verified_files.len(),
+            ));
+            println!(
+                "[SOFT-BMC] USB_INSTALL_COMPLETE target={} esp={} esp_sha256={} files={}",
+                report.target_disk,
+                report.target_esp_part_path,
+                esp_sha,
+                report.verified_files.len()
+            );
+            let _ = std::io::stdout().flush();
+
+            for remaining in (1..=5).rev() {
+                write_console(&format!("[SOFT-BMC] Rebooting in {remaining}s...\n"));
+                thread::sleep(Duration::from_secs(1));
+            }
+            println!(
+                "[SOFT-BMC] USB_INSTALL_REBOOTING target={}",
+                report.target_disk
+            );
+            let _ = std::io::stdout().flush();
+            reboot_system_now();
+            loop {
+                thread::sleep(Duration::from_secs(60));
+            }
+        }
+        Err(e) => {
+            fail_installer(&format!("installation failed: {e}"));
+        }
     }
 }
 
@@ -1352,7 +1789,6 @@ fn build_capabilities_response(status: &AgentStatus) -> serde_json::Value {
             "storageApplyWriteIntent": true,
             "bootTargetLocalVerified": true,
             "bootTargetStage": true,
-            "bootstrapUsbInstall": true,
             "typedErrors": true,
         },
         "endpoints": [
@@ -1365,7 +1801,6 @@ fn build_capabilities_response(status: &AgentStatus) -> serde_json::Value {
             { "method": "POST", "path": "/v1/storage/plan", "role": "readonly" },
             { "method": "POST", "path": "/v1/storage/apply", "role": "readonly (preview) / admin (confirm=true)" },
             { "method": "POST", "path": "/v1/boot/target/stage", "role": "readonly (preview) / admin (confirm=true)" },
-            { "method": "POST", "path": "/v1/bootstrap/install", "role": "readonly (preview) / admin (confirm=true)" },
             { "method": "POST", "path": "/v1/boot/kexec", "role": "bmc-automation" },
         ],
         "errorCodes": API_ERROR_CODES,
@@ -1423,9 +1858,7 @@ fn required_role_for_route(req: &HttpRequest) -> Result<ApiRole, (&'static str, 
         | ("GET", "/v1/diagnostics/crash")
         | ("GET", "/v1/storage/inspect")
         | ("POST", "/v1/storage/plan") => Ok(ApiRole::ReadOnly),
-        ("POST", "/v1/storage/apply")
-        | ("POST", "/v1/boot/target/stage")
-        | ("POST", "/v1/bootstrap/install") => {
+        ("POST", "/v1/storage/apply") | ("POST", "/v1/boot/target/stage") => {
             if request_wants_storage_commit(req) {
                 Ok(ApiRole::Admin)
             } else {
@@ -1445,7 +1878,6 @@ fn required_role_for_route(req: &HttpRequest) -> Result<ApiRole, (&'static str, 
             | "/v1/storage/plan"
             | "/v1/storage/apply"
             | "/v1/boot/target/stage"
-            | "/v1/bootstrap/install"
             | "/v1/boot/kexec",
         ) => Err((
             "HTTP/1.1 405 Method Not Allowed",
@@ -1641,16 +2073,6 @@ fn handle_http_request(
             inspect_storage,
             apply_plan_detailed,
         ),
-        ("POST", "/v1/bootstrap/install") => handle_bootstrap_install(
-            req,
-            boot_media,
-            storage_policy,
-            storage_lock,
-            inspect_storage,
-            collect_live_usb_bootstrap_assets,
-            |disk| probe_raw_disk_signature(Path::new(disk)),
-            execute_bootstrap_install_live,
-        ),
         ("GET", "/v1/boot/status") => {
             let s = status.lock().unwrap();
             (
@@ -1767,7 +2189,7 @@ fn collect_live_usb_bootstrap_assets(
         BootMediaStatus::Proven { esp } if esp.is_usb_bootstrap => esp,
         BootMediaStatus::Proven { esp } => {
             return Err(BootstrapInstallError::BootMediaNotUsb(format!(
-                "POST /v1/bootstrap/install requires booting from a proven USB bootstrap ESP (current boot ESP {} on {} is not USB bootstrap)",
+                "USB installer requires booting from a proven USB bootstrap ESP (current boot ESP {} on {} is not USB bootstrap)",
                 esp.part_path.display(),
                 esp.disk_path.display()
             )));
@@ -1788,174 +2210,6 @@ fn collect_live_usb_bootstrap_assets(
     let _ = soft_bmc_core::boot_target::unmount_boot_source(&mnt_dir);
     let _ = std::fs::remove_dir(&mnt_dir);
     res
-}
-
-#[allow(clippy::too_many_arguments)]
-fn handle_bootstrap_install<FInspect, FCollect, FRawSig, FExec>(
-    req: &HttpRequest,
-    boot_media: &BootMediaStatus,
-    storage_policy: &StoragePolicy,
-    storage_lock: &Arc<Mutex<()>>,
-    mut inspect_fn: FInspect,
-    mut collect_fn: FCollect,
-    mut raw_sig_fn: FRawSig,
-    mut exec_fn: FExec,
-) -> (&'static str, String)
-where
-    FInspect: FnMut() -> Result<StorageState, String>,
-    FCollect: FnMut(
-        &BootMediaStatus,
-        &BootstrapInstallRequest,
-    ) -> Result<CollectedBootstrapAssets, BootstrapInstallError>,
-    FRawSig: FnMut(&str) -> Option<String>,
-    FExec: FnMut(
-        &BootstrapInstallPlan,
-        &CollectedBootstrapAssets,
-    ) -> Result<BootstrapInstallReport, BootstrapInstallError>,
-{
-    let intent = match parse_storage_apply_intent(&req.query, &req.headers) {
-        Ok(i) => i,
-        Err(e) => return ("HTTP/1.1 400 Bad Request", api_error("invalid_request", e)),
-    };
-    let install_req: BootstrapInstallRequest = match serde_json::from_str(&req.body) {
-        Ok(r) => r,
-        Err(e) => {
-            return (
-                "HTTP/1.1 400 Bad Request",
-                api_error(
-                    "invalid_request",
-                    format!("invalid POST /v1/bootstrap/install JSON: {e}"),
-                ),
-            );
-        }
-    };
-
-    if !intent.commit {
-        let state = match inspect_fn() {
-            Ok(s) => s,
-            Err(e) => {
-                return (
-                    "HTTP/1.1 500 Internal Server Error",
-                    api_error("internal_error", e),
-                );
-            }
-        };
-        let state_digest = state.state_digest();
-        let assets = match collect_fn(boot_media, &install_req) {
-            Ok(a) => a,
-            Err(e) => return (e.http_status(), api_error(e.error_code(), e.to_string())),
-        };
-        let raw_sig = raw_sig_fn(&install_req.target_disk);
-        let plan = match plan_bootstrap_install(
-            &install_req,
-            &state,
-            boot_media,
-            storage_policy,
-            &assets,
-            raw_sig.as_deref(),
-        ) {
-            Ok(p) => p,
-            Err(e) => return (e.http_status(), api_error(e.error_code(), e.to_string())),
-        };
-        let payload = serde_json::json!({
-            "outcome": "preview",
-            "stateDigest": state_digest,
-            "planDigest": plan.plan_digest,
-            "plan": plan,
-            "state": state,
-        });
-        return (
-            "HTTP/1.1 200 OK",
-            serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_string()),
-        );
-    }
-
-    let _guard = match storage_lock.try_lock() {
-        Ok(g) => g,
-        Err(_) => {
-            return (
-                "HTTP/1.1 409 Conflict",
-                api_error(
-                    "mutation_in_progress",
-                    "another storage or bootstrap mutation is already in progress",
-                ),
-            );
-        }
-    };
-
-    let live_state = match inspect_fn() {
-        Ok(s) => s,
-        Err(e) => {
-            return (
-                "HTTP/1.1 500 Internal Server Error",
-                api_error("internal_error", e),
-            );
-        }
-    };
-    let live_state_digest = live_state.state_digest();
-    let assets = match collect_fn(boot_media, &install_req) {
-        Ok(a) => a,
-        Err(e) => return (e.http_status(), api_error(e.error_code(), e.to_string())),
-    };
-    let raw_sig = raw_sig_fn(&install_req.target_disk);
-    let live_plan = match plan_bootstrap_install(
-        &install_req,
-        &live_state,
-        boot_media,
-        storage_policy,
-        &assets,
-        raw_sig.as_deref(),
-    ) {
-        Ok(p) => p,
-        Err(e) => return (e.http_status(), api_error(e.error_code(), e.to_string())),
-    };
-
-    let state_mismatch = intent
-        .state_digest
-        .as_deref()
-        .is_some_and(|expected| expected != live_state_digest);
-    let plan_mismatch = intent
-        .plan_digest
-        .as_deref()
-        .is_some_and(|expected| expected != live_plan.plan_digest);
-
-    if state_mismatch || plan_mismatch {
-        let payload = serde_json::json!({
-            "code": "state_drift",
-            "error": "storage state or bootstrap install plan drifted since preview; re-preview before confirming",
-            "details": {
-                "expectedStateDigest": intent.state_digest,
-                "actualStateDigest": live_state_digest,
-                "expectedPlanDigest": intent.plan_digest,
-                "actualPlanDigest": live_plan.plan_digest,
-            },
-            "expectedStateDigest": intent.state_digest,
-            "actualStateDigest": live_state_digest,
-            "expectedPlanDigest": intent.plan_digest,
-            "actualPlanDigest": live_plan.plan_digest,
-        });
-        return (
-            "HTTP/1.1 409 Conflict",
-            serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_string()),
-        );
-    }
-
-    match exec_fn(&live_plan, &assets) {
-        Ok(report) => {
-            let payload = serde_json::json!({
-                "outcome": "committed",
-                "stateDigest": report.state_digest,
-                "planDigest": live_plan.plan_digest,
-                "plan": live_plan,
-                "report": report,
-            });
-            (
-                "HTTP/1.1 200 OK",
-                serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_string()),
-            )
-        }
-        Err(e) => (e.http_status(), api_error(e.error_code(), e.to_string())),
-    }
 }
 
 fn handle_storage_apply<FInspect, FApply>(
@@ -3549,206 +3803,90 @@ spec:
     }
 
     #[test]
-    fn bootstrap_install_enforces_preview_digest_lock_and_rbac() {
-        use soft_bmc_core::bootstrap::{
-            BootstrapAssetDigest, BootstrapInstallReport, CollectedBootstrapAssets,
-        };
-        use soft_bmc_core::esp::{BootedEsp, DiskTransport};
-        use soft_bmc_core::storage::{
-            DiskInfo, EspAttestation, EspObservationStatus, FsProbeStatus, GptPartInfo,
-            StorageProbes,
-        };
-        use std::collections::BTreeMap;
-
-        let boot_media = BootMediaStatus::Proven {
-            esp: BootedEsp {
-                disk_name: "sda".to_string(),
-                disk_path: PathBuf::from("/dev/sda"),
-                disk_guid: "11111111-1111-1111-1111-111111111111".to_string(),
-                part_path: PathBuf::from("/dev/sda1"),
-                part_name: "SOFTBMC-USB".to_string(),
-                part_uuid: "22222222-2222-2222-2222-222222222222".to_string(),
-                sector_size: 512,
-                removable: true,
-                transport: DiskTransport::Usb,
-                is_usb_bootstrap: true,
-                matched_by: "LoaderDevicePartUUID".to_string(),
-            },
-        };
-        let state = StorageState {
-            probe_complete: true,
-            probes: StorageProbes::default(),
-            disks: vec![
-                DiskInfo {
-                    path: "/dev/sda".to_string(),
-                    name: "sda".to_string(),
-                    size_bytes: 520 * 1024 * 1024,
-                    sector_size: 512,
-                    removable: true,
-                    transport: DiskTransport::Usb,
-                    has_gpt: true,
-                    disk_guid: Some("11111111-1111-1111-1111-111111111111".to_string()),
-                    gpt_header_valid: true,
-                    backup_gpt_valid: true,
-                    backup_at_disk_end: true,
-                    gpt_errors: vec![],
-                    esp_attestation: None,
-                    last_usable_lba: 1000000,
-                    partitions: vec![GptPartInfo {
-                        number: 1,
-                        path: "/dev/sda1".to_string(),
-                        name: "SOFTBMC-USB".to_string(),
-                        type_guid: "C12A7328-F81F-11D2-BA4B-00A0C93EC93B".to_string(),
-                        part_uuid: "22222222-2222-2222-2222-222222222222".to_string(),
-                        start_lba: 2048,
-                        end_lba: 1050623,
-                        start_byte: 2048 * 512,
-                        end_byte: 1050624 * 512 - 1,
-                        size_bytes: 512 * 1024 * 1024,
-                        is_esp: true,
-                        detected_fs: Some("vfat".to_string()),
-                        fs_probe_status: FsProbeStatus::Probed,
-                    }],
-                },
-                DiskInfo {
-                    path: "/dev/nvme0n1".to_string(),
-                    name: "nvme0n1".to_string(),
-                    size_bytes: 2048 * 1024 * 1024,
-                    sector_size: 512,
-                    removable: false,
-                    transport: DiskTransport::Nvme,
-                    has_gpt: false,
-                    disk_guid: None,
-                    gpt_header_valid: false,
-                    backup_gpt_valid: false,
-                    backup_at_disk_end: false,
-                    gpt_errors: vec![],
-                    esp_attestation: None,
-                    last_usable_lba: 0,
-                    partitions: vec![],
-                },
-            ],
-            pvs: vec![],
-            vgs: vec![],
-            lvs: vec![],
-        };
-        let policy = StoragePolicy::default();
-        let lock = Arc::new(Mutex::new(()));
-
-        let fake_collect = |_bm: &BootMediaStatus, _r: &BootstrapInstallRequest| {
-            let mut files = BTreeMap::new();
-            files.insert("EFI/BOOT/BOOTX64.EFI".to_string(), b"boot".to_vec());
-            Ok(CollectedBootstrapAssets {
-                files,
-                digests: vec![BootstrapAssetDigest {
-                    rel_path: "EFI/BOOT/BOOTX64.EFI".to_string(),
-                    size_bytes: 4,
-                    sha256: "a".repeat(64),
-                }],
-                pki_present: true,
-                wifi_present: false,
-                authorized_keys_present: false,
-            })
-        };
-
-        let mut hdrs = HashMap::new();
-        hdrs.insert("x-soft-bmc-confirm".to_string(), "true".to_string());
-        let hdr_req = HttpRequest {
-            method: "POST".to_string(),
-            path: "/v1/bootstrap/install".to_string(),
-            headers: hdrs,
-            ..Default::default()
-        };
-        assert_eq!(required_role_for_route(&hdr_req).unwrap(), ApiRole::Admin);
-
-        let preview_req = HttpRequest {
-            method: "POST".to_string(),
-            path: "/v1/bootstrap/install".to_string(),
-            body: r#"{"targetDisk":"/dev/nvme0n1"}"#.to_string(),
-            ..Default::default()
-        };
-        let mut exec_called = false;
-        let (code, body) = handle_bootstrap_install(
-            &preview_req,
-            &boot_media,
-            &policy,
-            &lock,
-            || Ok(state.clone()),
-            fake_collect,
-            |_| None,
-            |_, _| {
-                exec_called = true;
-                unreachable!()
-            },
+    fn usb_installer_and_internal_esp_console_screens_are_distinct() {
+        let guarded = render_usb_installer_screen(
+            "0.1.0",
+            "x86_64",
+            "dev",
+            "/dev/sda1",
+            "SOFTBMC-USB",
+            "/dev/nvme0n1",
+            "nvme",
+            256 * 1024 * 1024 * 1024,
+            512,
+            "ESP(vfat), VG:old",
+            "6 files (pki=no, wifi=yes, ssh-keys=yes)",
+            true,
+            5,
         );
-        assert_eq!(code, "HTTP/1.1 200 OK");
-        assert!(!exec_called);
-        let parsed: serde_json::Value = serde_json::from_str(&body).unwrap();
-        assert_eq!(parsed["outcome"], "preview");
-        let plan_digest = parsed["planDigest"].as_str().unwrap().to_string();
+        assert!(guarded.contains("SOFT-BMC USB INSTALLER  [DESTRUCTIVE]"));
+        assert!(guarded.contains("Press ENTER to ERASE /dev/nvme0n1"));
+        assert!(guarded.contains("VG:old"));
 
-        let drift_req = HttpRequest {
-            method: "POST".to_string(),
-            path: "/v1/bootstrap/install".to_string(),
-            query: format!("confirm=true&plan_digest={}", "0".repeat(64)),
-            body: r#"{"targetDisk":"/dev/nvme0n1"}"#.to_string(),
-            ..Default::default()
-        };
-        let (code, _) = handle_bootstrap_install(
-            &drift_req,
-            &boot_media,
-            &policy,
-            &lock,
-            || Ok(state.clone()),
-            fake_collect,
-            |_| None,
-            |_, _| unreachable!(),
+        let auto = render_usb_installer_screen(
+            "0.1.0",
+            "x86_64",
+            "prod",
+            "/dev/sda1",
+            "SOFTBMC-USB",
+            "/dev/nvme0n1",
+            "nvme",
+            256 * 1024 * 1024 * 1024,
+            512,
+            "blank disk",
+            "9 files (pki=yes, wifi=no, ssh-keys=no)",
+            false,
+            5,
         );
-        assert_eq!(code, "HTTP/1.1 409 Conflict");
+        assert!(auto.contains("SOFT-BMC USB INSTALLER  [DESTRUCTIVE]"));
+        assert!(auto.contains("AUTO-FLASH — Erasing /dev/nvme0n1 in 5s"));
 
-        let commit_req = HttpRequest {
-            method: "POST".to_string(),
-            path: "/v1/bootstrap/install".to_string(),
-            query: format!("confirm=true&plan_digest={plan_digest}"),
-            body: r#"{"targetDisk":"/dev/nvme0n1"}"#.to_string(),
-            ..Default::default()
-        };
-        let (code, body) = handle_bootstrap_install(
-            &commit_req,
-            &boot_media,
-            &policy,
-            &lock,
-            || Ok(state.clone()),
-            fake_collect,
-            |_| None,
-            |plan, assets| {
-                exec_called = true;
-                Ok(BootstrapInstallReport {
-                    target_disk: plan.target_disk.clone(),
-                    target_esp_part_path: plan.target_esp_part_path.clone(),
-                    esp_attestation: EspAttestation {
-                        part_number: 1,
-                        part_path: plan.target_esp_part_path.clone(),
-                        part_uuid: "99999999-9999-9999-9999-999999999999".to_string(),
-                        start_lba: 2048,
-                        end_lba: 1050623,
-                        start_byte: 2048 * 512,
-                        end_byte: 1050624 * 512 - 1,
-                        size_bytes: 512 * 1024 * 1024,
-                        raw_sha256: Some("b".repeat(64)),
-                        observation_status: EspObservationStatus::Observed,
-                        observation_error: None,
-                    },
-                    verified_files: assets.digests.clone(),
-                    state_digest: state.state_digest(),
-                    storage_state: state.clone(),
-                })
+        let internal_status = AgentStatus {
+            name: "soft-bmc-agent",
+            version: "0.1.0",
+            arch: "x86_64",
+            profile: "prod".to_string(),
+            boot_mode: "normal".to_string(),
+            booted_disk: Some("/dev/nvme0n1".to_string()),
+            booted_esp: Some("/dev/nvme0n1p1".to_string()),
+            boot_media: BootMediaStatus::Unknown {
+                reason: "test".to_string(),
             },
-        );
-        assert_eq!(code, "HTTP/1.1 200 OK");
-        assert!(exec_called);
-        let committed: serde_json::Value = serde_json::from_str(&body).unwrap();
-        assert_eq!(committed["outcome"], "committed");
+            api_mode: "https-mtls".to_string(),
+            ssh_mode: "disabled".to_string(),
+            network: NetworkStatus {
+                iface: Some("eth0".to_string()),
+                mac: Some("52:54:00:12:34:56".to_string()),
+                ipv4: Some("192.0.2.50".to_string()),
+                mode: "dhcp".to_string(),
+                wifi_ssid: None,
+                wifi_detail: None,
+            },
+            ipxe_url: None,
+            state: "ready".to_string(),
+            boot: BootStatus::default(),
+            crash_report: None,
+        };
+        let internal_banner =
+            render_console_banner(&internal_status, "/dev/nvme0n1(nvme,238.5 GiB)");
+        assert!(internal_banner.contains("SOFT-BMC READY  [INTERNAL ESP — PROTECTED]"));
+        assert!(internal_banner.contains("PROTECTED — ESP immutable"));
+        assert!(!internal_banner.contains("USB INSTALLER"));
+
+        let mut crash_status = internal_status;
+        crash_status.boot_mode = "crash".to_string();
+        let crash_banner = render_console_banner(&crash_status, "/dev/nvme0n1(nvme,238.5 GiB)");
+        assert!(crash_banner.contains("SOFT-BMC CRASH RECOVERY"));
+
+        // Confirm /v1/bootstrap/install is no longer exposed on the HTTP router.
+        let removed_req = HttpRequest {
+            method: "POST".to_string(),
+            path: "/v1/bootstrap/install".to_string(),
+            ..Default::default()
+        };
+        let (status_line, err_body) = required_role_for_route(&removed_req).unwrap_err();
+        assert_eq!(status_line, "HTTP/1.1 404 Not Found");
+        assert!(err_body.contains("\"not_found\""));
     }
 
     #[test]
@@ -4207,18 +4345,6 @@ spec:
                 "invalid fixture {invalid_kexec} must fail"
             );
         }
-
-        let valid_bs =
-            std::fs::read_to_string(fixtures.join("bootstrap-install.valid.json")).unwrap();
-        serde_json::from_str::<BootstrapInstallRequest>(&valid_bs)
-            .expect("valid bootstrap-install fixture must parse");
-        let invalid_bs =
-            std::fs::read_to_string(fixtures.join("bootstrap-install.invalid-unknown-field.json"))
-                .unwrap();
-        assert!(
-            serde_json::from_str::<BootstrapInstallRequest>(&invalid_bs).is_err(),
-            "unknown-field bootstrap-install fixture must fail"
-        );
 
         let sample_err_raw =
             std::fs::read_to_string(fixtures.join("api-error.sample.json")).unwrap();

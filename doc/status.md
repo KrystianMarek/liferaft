@@ -4,13 +4,43 @@ Current progress snapshot — the narrative complement to `bd status`. Refresh o
 any status change and during each [wiki-lint](runbooks/wiki-lint.md) pass. For
 the live work queue, run `bd ready` and `bd status`.
 
-_Last updated: 2026-12-08_
+_Last updated: 2026-12-09_
 
 ## In Progress
 
 - `soft-bmc-arch` (P1 epic) — Phase 0 architecture design & spikes active (4/6 child tasks complete).
 
 ## Done Recently
+
+- Completed `soft-bmc-usb-autoflash` (see
+  [doc/plans/2026-12-09-usb-auto-installer-and-distinct-consoles.md](plans/2026-12-09-usb-auto-installer-and-distinct-consoles.md)):
+  - Made USB boot a destructive self-installer by design: immediately detects
+    the internal target drive (auto-selecting a single internal non-USB disk or
+    honoring `SOFTBMC_INSTALL_DISK`, failing closed on 0 or >1 ambiguous
+    disks), zaps existing partition headers/GPT, creates Partition 1 FAT32 ESP,
+    copies & SHA-256-verifies `systemd-boot`, UKI, runtime `config.env`,
+    `authorized_keys`, `wifi.env`, and `pki/*`, and auto-reboots into the
+    installed internal NVMe ESP.
+  - Added build-time feature gate `SOFT_BMC_USB_INSTALL_GUARD` (`1` default =
+    destructive warning screen waiting for Enter on `tty0` or serial; `0` =
+    unattended auto-flash after countdown).
+  - Separated console screens across `/dev/tty0` + serial:
+    `SOFT-BMC USB INSTALLER [DESTRUCTIVE]` vs
+    `SOFT-BMC READY [INTERNAL ESP — PROTECTED]` vs
+    `SOFT-BMC CRASH RECOVERY`, and switched banner disk enumeration to fast
+    `/sys/block` reads before serving HTTP.
+  - Removed redundant `POST /v1/bootstrap/install` endpoint, capability flag,
+    and OpenAPI/fixture entries.
+  - Verified with 68/68 workspace unit tests, `clippy -D warnings`, and live
+    `x86_64` OVMF QEMU UEFI E2E for both `guard=0` prod mTLS
+    (`test-qemu-usb-install.sh`) and `guard=1` guarded dev Enter prompt +
+    NVMe cold boot + SSH + Wi-Fi + iPXE `kexec` (`test-qemu-usb.sh`).
+- Completed bare-metal Wi-Fi crypto module fix (`e588b7a`) and cross-platform
+  USB flash/verify helper (`scripts/flash-usb.sh`, `d618332`): bundled
+  Debian `6.12` mac80211 crypto modules (`ccm`, `cmac`, `gcm`, `seqiv`,
+  `aesni_intel`, etc.), added `sae_pwe=2` + `WPA-PSK-SHA256`, and verified
+  real bare-metal UEFI Wi-Fi association, DHCP, key-only SSH, and REST API on
+  physical `x86_64` hardware.
 
 - Completed all three stages of
   [doc/plans/2026-12-08-boot-target-usb-install-and-api-contract.md](plans/2026-12-08-boot-target-usb-install-and-api-contract.md)
