@@ -28,6 +28,10 @@ internal storage has not yet been provisioned.
 
 ### Step 1 — Build the USB Bootstrap Image
 
+For the dedicated image-building guide and default environment resolution, see
+[Build Bare-Metal USB Image (`.img`)](build-usb-image.md) (quickest default
+command: `./scripts/build-usb.sh`).
+
 ```bash
 # Optional: stage production mTLS PKI (ca.crt, node.crt, node.key) onto the USB ESP
 # Required when building PROFILE=prod unless SOFT_BMC_ALLOW_NO_PKI_IMAGE=1

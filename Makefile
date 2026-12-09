@@ -1,14 +1,15 @@
 ARCH ?= aarch64
 PROFILE ?= dev
 
-.PHONY: help lint test-unit build-uki build-disk build-usb flash-usb qemu-boot test-qemu-generic test-qemu-talos test-qemu-crash-generic test-qemu-crash-talos test-qemu-lvm test-qemu-usb test-qemu-usb-install test-qemu-prod-mtls test-qemu-boot-target test-qemu-bootloader clean
+.PHONY: help lint test-unit build-uki build-disk build-usb build-usb-img flash-usb qemu-boot test-qemu-generic test-qemu-talos test-qemu-crash-generic test-qemu-crash-talos test-qemu-lvm test-qemu-usb test-qemu-usb-install test-qemu-prod-mtls test-qemu-boot-target test-qemu-bootloader clean
 
 help:
 	@echo "soft-bmc development & QEMU virtual target pipeline"
 	@echo "  make test-unit                     Run Rust workspace unit tests"
 	@echo "  make build-uki ARCH=aarch64|x86_64 Build soft-bmc UKI via Docker builder"
 	@echo "  make build-disk ARCH=aarch64|x86_64 Build EFI-only GRUB-less GPT ESP disk"
-	@echo "  make build-usb ARCH=x86_64|aarch64 Build dd-able bare-metal USB bootstrap image"
+	@echo "  make build-usb ARCH=x86_64|aarch64 Build hermetic bare-metal UKI + USB image (CI/QEMU)"
+	@echo "  make build-usb-img ARCH=x86_64     Build operator USB .img with defaults (.secret/wifi, SSH key)"
 	@echo "  make flash-usb ARCH=x86_64|aarch64 Auto-detect USB drive, flash, verify SHA-256 & eject"
 	@echo "  make qemu-boot ARCH=aarch64|x86_64 Boot QEMU UEFI virtual target interactively"
 	@echo "  make test-qemu-generic ARCH=...    E2E QEMU test: UKI -> iPXE -> kexec generic Linux"
@@ -36,6 +37,9 @@ build-disk: build-uki
 build-usb:
 	SOFT_BMC_TARGET=baremetal ./scripts/build-uki.sh $(ARCH)
 	./scripts/build-usb-image.sh $(ARCH)
+
+build-usb-img:
+	./scripts/build-usb.sh --arch $(ARCH) --profile $(PROFILE)
 
 flash-usb:
 	./scripts/flash-usb.sh --arch $(ARCH) --profile $(PROFILE)

@@ -13,6 +13,12 @@ Timeline: `grep "^## \[" doc/log.md | head`.
 
 ---
 
+## [2026-12-09] progress | Added dedicated USB image build script (`scripts/build-usb.sh`) and runbook
+
+- Added operator-friendly wrapper [`scripts/build-usb.sh`](../scripts/build-usb.sh) (plus `make build-usb-img`) with sensible defaults for `ARCH=x86_64`, `PROFILE=dev`, `SOFT_BMC_USB_INSTALL_GUARD=1`, `SOFT_BMC_ALLOW_INSECURE_DEV_API=1` (dev), and automatic detection of `.secret/wifi`, SSH public keys, and `.secret/pki` (prod), plus `--dry-run` and `--rebuild-uki`.
+- Authored dedicated runbook [doc/runbooks/build-usb-image.md](runbooks/build-usb-image.md) and linked it from [doc/runbooks/README.md](runbooks/README.md), [doc/runbooks/usb-bootstrap.md](runbooks/usb-bootstrap.md), and [doc/index.md](index.md).
+- Rebuilt `build/x86_64/soft-bmc-usb-dev.img` with the latest Phase 1.1 bootloader UKI.
+
 ## [2026-12-09] progress | Completed Phase 1.1 bootloader (Smee-direct `allowPXE` pull, persistent boot-config & 30s countdown)
 
 - Completed `soft-bmc-bootloader` ([doc/plans/2026-12-09-bootloader-smee-pull-and-countdown.md](plans/2026-12-09-bootloader-smee-pull-and-countdown.md)):
