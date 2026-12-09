@@ -139,11 +139,17 @@ components:
       properties:
         phase:
           type: string
-          enum: [idle, scheduled, fetching, verifying, loading, executing, failed]
+          enum: [idle, probing, countdown, scheduled, fetching, verifying, loading, booting, held, failed]
         mode:
           type: string
           enum: [ipxe, local]
         target:
+          type: string
+        scheduledTarget:
+          type: string
+        countdownRemainingSecs:
+          type: integer
+        probeResult:
           type: string
         manifestSha256:
           type: string
@@ -155,6 +161,46 @@ components:
           type: integer
         error:
           type: string
+    BootTargetEntry:
+      type: object
+      additionalProperties: false
+      required: [mode]
+      properties:
+        mode:
+          type: string
+          enum: [none, local, ipxe]
+        source:
+          $ref: '#/components/schemas/BootTargetSource'
+        ipxeUrl:
+          type: string
+        fallbackToLocal:
+          type: boolean
+        expectedManifestSha256:
+          type: string
+          pattern: '^[0-9a-fA-F]{64}$'
+    BootConfig:
+      type: object
+      additionalProperties: false
+      properties:
+        defaultTarget:
+          $ref: '#/components/schemas/BootTargetEntry'
+        nextBoot:
+          oneOf:
+            - $ref: '#/components/schemas/BootTargetEntry'
+            - type: 'null'
+        autoBootTimeoutSecs:
+          oneOf:
+            - type: integer
+              minimum: 0
+              maximum: 3600
+            - type: 'null'
+    PowerResetRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        action:
+          type: string
+          enum: [reboot, poweroff]
     BootTargetSource:
       type: object
       additionalProperties: false
@@ -221,6 +267,8 @@ components:
           pattern: '^[0-9a-fA-F]{64}$'
         signatureBase64:
           type: string
+        updateBootConfig:
+          type: boolean
 paths:
   /v1/healthz:
     get:
@@ -263,7 +311,7 @@ paths:
                 type: object
   /v1/boot/status:
     get:
-      summary: Observed boot and kexec transition state
+      summary: Observed boot, Smee probe, countdown, and kexec transition state
       x-soft-bmc-role: readonly
       responses:
         '200':
@@ -272,6 +320,75 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/BootStatus'
+  /v1/boot/config:
+    get:
+      summary: Read active persistent boot configuration (/soft-bmc/boot-config.json)
+      x-soft-bmc-role: readonly
+      responses:
+        '200':
+          description: Active BootConfig JSON and persistence status
+    put:
+      summary: Atomically persist boot configuration to ESP /soft-bmc/boot-config.json
+      x-soft-bmc-role: admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BootConfig'
+      responses:
+        '200':
+          description: Persisted BootConfig JSON
+        '400':
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiErrorResponse'
+        '403':
+          description: Insufficient role (admin required)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiErrorResponse'
+        '409':
+          description: Concurrent storage/ESP mutation in progress
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiErrorResponse'
+        '422':
+          description: Unproven boot media or USB bootstrap disk protected
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiErrorResponse'
+  /v1/boot/targets:
+    get:
+      summary: Passively inspect staged local BootTarget manifests and verification status
+      x-soft-bmc-role: readonly
+      responses:
+        '200':
+          description: List of discovered local BootTarget manifests
+        '500':
+          description: Inspection failure
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiErrorResponse'
+  /v1/boot/hold:
+    post:
+      summary: Pause/abort an active auto-boot countdown and hold node in soft-bmc
+      x-soft-bmc-role: bmc-automation
+      responses:
+        '200':
+          description: Countdown cancelled and node held in soft-bmc
+        '403':
+          description: Insufficient role (bmc-automation or admin required)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiErrorResponse'
   /v1/diagnostics/crash:
     get:
       summary: Crash-kernel diagnostic report when booted in crash-recovery mode
@@ -448,6 +565,37 @@ paths:
                 $ref: '#/components/schemas/ApiErrorResponse'
         '409':
           description: Another boot/kexec transition is already in progress
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiErrorResponse'
+  /v1/power/reset:
+    post:
+      summary: Sync filesystems and cleanly reboot or power off the host
+      x-soft-bmc-role: bmc-automation
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PowerResetRequest'
+      responses:
+        '202':
+          description: Power transition scheduled
+        '400':
+          description: Invalid action or malformed request body
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiErrorResponse'
+        '403':
+          description: Insufficient role (bmc-automation or admin required)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiErrorResponse'
+        '409':
+          description: Another boot or power transition is already in progress
           content:
             application/json:
               schema:

@@ -2,12 +2,17 @@ mod boot;
 mod tls;
 
 use boot::{
-    execute_ipxe_kexec, execute_local_kexec, resolve_kexec_request, resolve_local_spec,
-    stage_boot_target_live, BootInFlightGuard, BootRuntimeConfig, BootStatus, IpxeRunOutcome,
-    ResolvedKexecPlan, StageBootTargetRequest,
+    execute_ipxe_kexec, execute_ipxe_kexec_with_spec, execute_local_kexec,
+    list_staged_local_targets, probe_ipxe_script, resolve_ipxe_chain_from_initial,
+    resolve_kexec_request, resolve_local_from_boot_entry, stage_boot_target_live,
+    BootInFlightGuard, BootRuntimeConfig, BootStatus, CountdownControl, IpxeProbeOutcome,
+    IpxeRunOutcome, ResolvedKexecPlan, ResolvedLocalKexec, StageBootTargetRequest,
 };
 use rustls::{ServerConfig, ServerConnection, StreamOwned};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use soft_bmc_core::boot_config::{
+    expand_boot_url, BootConfig, BootTargetEntry, BootTargetMode, DEFAULT_AUTO_BOOT_TIMEOUT_SECS,
+};
 use soft_bmc_core::bootstrap::{
     collect_source_assets_from_dir, execute_bootstrap_install_live, plan_bootstrap_install,
     probe_raw_disk_signature, select_install_target_disk, BootstrapConfigOverrides,
@@ -15,7 +20,7 @@ use soft_bmc_core::bootstrap::{
 };
 use soft_bmc_core::esp::{
     detect_boot_media_status_with_retry, esp_for_readonly_config, read_esp_bootstrap_config,
-    render_wpa_supplicant_conf, BootMediaStatus, EspBootstrapConfig,
+    render_wpa_supplicant_conf, write_esp_boot_config, BootMediaStatus, EspBootstrapConfig,
 };
 use soft_bmc_core::storage::{
     apply_plan_detailed, inspect_storage, plan_storage_with_policy, ApplyOutcome, ApplyReport,
@@ -84,6 +89,157 @@ struct AgentStatus {
     boot: BootStatus,
     #[serde(skip_serializing_if = "Option::is_none")]
     crash_report: Option<CrashReport>,
+}
+
+struct BootController {
+    config: Mutex<BootConfig>,
+    persisted: AtomicBool,
+    countdown: CountdownControl,
+}
+
+impl BootController {
+    fn new(cfg: BootConfig, persisted: bool) -> Self {
+        Self {
+            config: Mutex::new(cfg),
+            persisted: AtomicBool::new(persisted),
+            countdown: CountdownControl::new(),
+        }
+    }
+}
+
+fn synthesize_initial_boot_config(
+    esp_cfg: &EspBootstrapConfig,
+    ipxe_url: Option<&str>,
+    wait_only: bool,
+    boot_cfg: &BootRuntimeConfig,
+) -> (BootConfig, bool) {
+    if let Some(ref persisted) = esp_cfg.boot_config {
+        return (persisted.clone(), true);
+    }
+    if wait_only {
+        return (BootConfig::default(), false);
+    }
+    if let Some(url) = ipxe_url {
+        let cfg = BootConfig {
+            default_target: BootTargetEntry {
+                mode: BootTargetMode::Ipxe,
+                ipxe_url: Some(url.to_string()),
+                fallback_to_local: Some(boot_cfg.local_boot_fallback),
+                source: if boot_cfg.local_boot_fallback {
+                    boot_cfg.default_local_source.clone()
+                } else {
+                    None
+                },
+                expected_manifest_sha256: if boot_cfg.local_boot_fallback {
+                    boot_cfg.default_local_manifest_sha256.clone()
+                } else {
+                    None
+                },
+            },
+            next_boot: None,
+            auto_boot_timeout_secs: Some(0),
+        };
+        return (cfg, false);
+    }
+    if boot_cfg.local_boot_fallback {
+        let cfg = BootConfig {
+            default_target: BootTargetEntry {
+                mode: BootTargetMode::Local,
+                source: boot_cfg.default_local_source.clone(),
+                ipxe_url: None,
+                fallback_to_local: None,
+                expected_manifest_sha256: boot_cfg.default_local_manifest_sha256.clone(),
+            },
+            next_boot: None,
+            auto_boot_timeout_secs: Some(0),
+        };
+        return (cfg, false);
+    }
+    (
+        BootConfig {
+            default_target: BootTargetEntry::default(),
+            next_boot: None,
+            auto_boot_timeout_secs: Some(DEFAULT_AUTO_BOOT_TIMEOUT_SECS),
+        },
+        false,
+    )
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PowerResetRequest {
+    #[serde(default)]
+    action: Option<String>,
+}
+
+fn parse_power_reset_action(body: &str) -> Result<&'static str, String> {
+    if body.trim().is_empty() {
+        return Ok("reboot");
+    }
+    let req: PowerResetRequest = serde_json::from_str(body)
+        .map_err(|e| format!("invalid POST /v1/power/reset JSON: {e}"))?;
+    match req.action.as_deref().unwrap_or("reboot") {
+        "reboot" => Ok("reboot"),
+        "poweroff" => Ok("poweroff"),
+        other => Err(format!(
+            "unsupported power reset action '{other}' (expected 'reboot' or 'poweroff')"
+        )),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn trigger_power_reset(action: &str) {
+    unsafe {
+        libc::sync();
+        let cmd = if action == "poweroff" {
+            libc::LINUX_REBOOT_CMD_POWER_OFF
+        } else {
+            libc::LINUX_REBOOT_CMD_RESTART
+        };
+        libc::reboot(cmd);
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn trigger_power_reset(action: &str) {
+    println!("[SOFT-BMC] POWER_RESET_SIMULATED action={action}");
+}
+
+fn persist_boot_config_live(
+    boot_media: &BootMediaStatus,
+    cfg: &BootConfig,
+) -> Result<(), (&'static str, &'static str, String)> {
+    if let Some(reason) = boot_media.mutation_refusal_reason() {
+        return Err((
+            "HTTP/1.1 422 Unprocessable Entity",
+            "boot_media_unproven",
+            reason,
+        ));
+    }
+    let Some(esp) = boot_media.proven_esp() else {
+        return Err((
+            "HTTP/1.1 422 Unprocessable Entity",
+            "boot_media_unproven",
+            "booted ESP identity is not proven".to_string(),
+        ));
+    };
+    if esp.is_usb_bootstrap {
+        return Err((
+            "HTTP/1.1 422 Unprocessable Entity",
+            "booted_usb_protected",
+            format!(
+                "refusing to write boot-config.json onto USB bootstrap disk {}",
+                esp.disk_path.display()
+            ),
+        ));
+    }
+    write_esp_boot_config(&esp.part_path, Path::new("/run/soft-bmc-esp-rw"), cfg).map_err(|e| {
+        (
+            "HTTP/1.1 500 Internal Server Error",
+            "internal_error",
+            format!("failed to persist /soft-bmc/boot-config.json to ESP: {e}"),
+        )
+    })
 }
 
 fn main() {
@@ -278,6 +434,17 @@ fn main() {
 
     let boot_cfg =
         BootRuntimeConfig::from_env(&profile, &esp_cfg, &params, Path::new("/etc/soft-bmc/pki"));
+    let (initial_boot_config, boot_config_persisted) =
+        synthesize_initial_boot_config(&esp_cfg, ipxe_url.as_deref(), wait_only, &boot_cfg);
+    if initial_boot_config.default_target.mode == BootTargetMode::Ipxe {
+        if let Some(ref u) = initial_boot_config.default_target.ipxe_url {
+            status.lock().unwrap().ipxe_url = Some(u.clone());
+        }
+    }
+    let boot_ctrl = Arc::new(BootController::new(
+        initial_boot_config,
+        boot_config_persisted,
+    ));
     let boot_in_flight = Arc::new(AtomicBool::new(false));
 
     print_console_banner(&status);
@@ -287,6 +454,7 @@ fn main() {
         boot_media.clone(),
         storage_policy.clone(),
         boot_cfg.clone(),
+        Arc::clone(&boot_ctrl),
         Arc::clone(&boot_in_flight),
         api_auth,
     );
@@ -303,49 +471,17 @@ fn main() {
 
     if crash_mode {
         println!("[SOFT-BMC] CRASH_RECOVERY_READY addr=0.0.0.0:8443");
-    } else if !wait_only {
+    } else if !is_usb_bootstrap {
         let mac = detect_primary_mac().unwrap_or_else(|| "52:54:00:12:34:56".to_string());
-        if let Some(url) = ipxe_url {
-            if let Some(_guard) = BootInFlightGuard::try_acquire(&boot_in_flight) {
-                let fallback_local = if boot_cfg.local_boot_fallback {
-                    resolve_local_spec(None, &boot_cfg).ok()
-                } else {
-                    None
-                };
-                run_boot_plan(
-                    ResolvedKexecPlan::Ipxe {
-                        url,
-                        fallback_local,
-                    },
-                    &mac,
-                    &status,
-                    &boot_media,
-                    &storage_policy,
-                    &boot_cfg,
-                );
-            }
-        } else if boot_cfg.local_boot_fallback {
-            match resolve_local_spec(None, &boot_cfg) {
-                Ok(local_spec) => {
-                    if let Some(_guard) = BootInFlightGuard::try_acquire(&boot_in_flight) {
-                        run_boot_plan(
-                            ResolvedKexecPlan::Local(local_spec),
-                            &mac,
-                            &status,
-                            &boot_media,
-                            &storage_policy,
-                            &boot_cfg,
-                        );
-                    }
-                }
-                Err(err) => {
-                    eprintln!("[SOFT-BMC] ERROR local boot fallback unavailable: {err}");
-                    let mut s = status.lock().unwrap();
-                    s.boot.mark_failed(&err);
-                    s.state = format!("error:{err}");
-                }
-            }
-        }
+        spawn_startup_boot_sequence(
+            mac,
+            Arc::clone(&status),
+            boot_media.clone(),
+            storage_policy.clone(),
+            boot_cfg.clone(),
+            Arc::clone(&boot_ctrl),
+            Arc::clone(&boot_in_flight),
+        );
     }
 
     println!("[SOFT-BMC] CONTROL_LOOP_ACTIVE (awaiting SSH/HTTP)");
@@ -900,6 +1036,415 @@ fn collect_crash_report() -> CrashReport {
         cmdline,
         dmesg_tail,
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_local_with_countdown(
+    local_spec: ResolvedLocalKexec,
+    timeout_secs: Option<u64>,
+    gen: u64,
+    mac: &str,
+    status: &Arc<Mutex<AgentStatus>>,
+    boot_media: &BootMediaStatus,
+    storage_policy: &StoragePolicy,
+    boot_cfg: &BootRuntimeConfig,
+    boot_ctrl: &Arc<BootController>,
+    boot_in_flight: &Arc<AtomicBool>,
+) {
+    let target_desc = format!("local:{}", local_spec.source.describe());
+    let Some(secs) = timeout_secs else {
+        println!("[SOFT-BMC] AUTO_BOOT_HOLD target={target_desc} reason=timeout-null");
+        let mut s = status.lock().unwrap();
+        s.state = "held".to_string();
+        s.boot.mark_held();
+        boot_ctrl.countdown.finish(gen);
+        return;
+    };
+
+    if secs > 0 {
+        {
+            let mut s = status.lock().unwrap();
+            s.state = format!("countdown:{target_desc}");
+            s.boot.mark_countdown("local", &target_desc, secs);
+        }
+        write_console(&format!(
+            "\n[SOFT-BMC] AUTO_BOOT_COUNTDOWN remaining={secs}s target={target_desc} (POST /v1/boot/hold to pause)\n"
+        ));
+        for rem in (1..=secs).rev() {
+            if boot_ctrl.countdown.is_cancelled(gen) {
+                println!("[SOFT-BMC] AUTO_BOOT_CANCELLED remaining={rem}s target={target_desc}");
+                return;
+            }
+            {
+                let mut s = status.lock().unwrap();
+                s.boot.update_countdown(rem);
+            }
+            if rem != secs && (rem % 5 == 0 || rem <= 5) {
+                write_console(&format!(
+                    "[SOFT-BMC] AUTO_BOOT_COUNTDOWN remaining={rem}s target={target_desc}\n"
+                ));
+            }
+            for _ in 0..10 {
+                if boot_ctrl.countdown.is_cancelled(gen) {
+                    println!(
+                        "[SOFT-BMC] AUTO_BOOT_CANCELLED remaining={rem}s target={target_desc}"
+                    );
+                    return;
+                }
+                thread::sleep(Duration::from_millis(100));
+            }
+        }
+        if boot_ctrl.countdown.is_cancelled(gen) {
+            println!("[SOFT-BMC] AUTO_BOOT_CANCELLED remaining=0s target={target_desc}");
+            return;
+        }
+    }
+
+    boot_ctrl.countdown.finish(gen);
+    let Some(_guard) = BootInFlightGuard::try_acquire(boot_in_flight) else {
+        println!("[SOFT-BMC] AUTO_BOOT_SKIPPED reason=boot-already-in-flight");
+        return;
+    };
+    run_boot_plan(
+        ResolvedKexecPlan::Local(local_spec),
+        mac,
+        status,
+        boot_media,
+        storage_policy,
+        boot_cfg,
+    );
+}
+
+fn spawn_startup_boot_sequence(
+    mac: String,
+    status: Arc<Mutex<AgentStatus>>,
+    boot_media: BootMediaStatus,
+    storage_policy: StoragePolicy,
+    boot_cfg: BootRuntimeConfig,
+    boot_ctrl: Arc<BootController>,
+    boot_in_flight: Arc<AtomicBool>,
+) {
+    let (entry, timeout_secs, was_next_boot) = {
+        let mut cfg = boot_ctrl.config.lock().unwrap();
+        let timeout = cfg.auto_boot_timeout_secs;
+        if let Some(next) = cfg.next_boot.take() {
+            let updated = cfg.clone();
+            drop(cfg);
+            println!(
+                "[SOFT-BMC] NEXT_BOOT_CONSUMED target={}",
+                next.describe(&mac, std::env::consts::ARCH)
+            );
+            if let Err((_, _, e)) = persist_boot_config_live(&boot_media, &updated) {
+                eprintln!("[SOFT-BMC] WARN failed to clear nextBoot on ESP: {e}");
+            }
+            (next, timeout, true)
+        } else {
+            (cfg.default_target.clone(), timeout, false)
+        }
+    };
+
+    if entry.mode == BootTargetMode::None {
+        return;
+    }
+
+    let gen = boot_ctrl.countdown.begin();
+    let _ = thread::Builder::new()
+        .name("startup-boot".to_string())
+        .spawn(move || {
+            // Give the HTTP listener a tiny window to bind so /v1/boot/status is immediately reachable.
+            thread::sleep(Duration::from_millis(150));
+            if boot_ctrl.countdown.is_cancelled(gen) {
+                return;
+            }
+            println!(
+                "[SOFT-BMC] STARTUP_BOOT_BEGIN source={} target={} timeout={:?}",
+                if was_next_boot { "nextBoot" } else { "defaultTarget" },
+                entry.describe(&mac, std::env::consts::ARCH),
+                timeout_secs
+            );
+
+            match entry.mode {
+                BootTargetMode::None => {
+                    boot_ctrl.countdown.finish(gen);
+                }
+                BootTargetMode::Local => match resolve_local_from_boot_entry(&entry, &boot_cfg) {
+                    Ok(local_spec) => {
+                        run_local_with_countdown(
+                            local_spec,
+                            timeout_secs,
+                            gen,
+                            &mac,
+                            &status,
+                            &boot_media,
+                            &storage_policy,
+                            &boot_cfg,
+                            &boot_ctrl,
+                            &boot_in_flight,
+                        );
+                    }
+                    Err(err) => {
+                        boot_ctrl.countdown.finish(gen);
+                        eprintln!("[SOFT-BMC] ERROR local boot target unavailable: {err}");
+                        let mut s = status.lock().unwrap();
+                        s.boot.mark_failed(&err);
+                        s.state = format!("error:{err}");
+                    }
+                },
+                BootTargetMode::Ipxe => {
+                    let raw_url = entry.ipxe_url.clone().unwrap_or_default();
+                    let expanded = expand_boot_url(&raw_url, &mac, std::env::consts::ARCH);
+                    {
+                        let mut s = status.lock().unwrap();
+                        s.state = format!("probing-ipxe:{expanded}");
+                        s.boot.mark_probing(&expanded);
+                    }
+                    println!("[SOFT-BMC] SMEE_PROBE_START url={expanded} mac={mac}");
+                    let outcome = probe_ipxe_script(&raw_url, &mac);
+                    if boot_ctrl.countdown.is_cancelled(gen) {
+                        println!("[SOFT-BMC] SMEE_PROBE_CANCELLED_BY_HOLD");
+                        return;
+                    }
+
+                    let fallback_enabled = entry.fallback_to_local.unwrap_or(false);
+                    match outcome {
+                        IpxeProbeOutcome::Script { url, body } => {
+                            println!("[SOFT-BMC] SMEE_PROBE_OK status=200 url={url}");
+                            {
+                                let mut s = status.lock().unwrap();
+                                s.boot.set_probe_result("http-200");
+                            }
+                            match resolve_ipxe_chain_from_initial(
+                                &url,
+                                &body,
+                                &mac,
+                                boot_cfg.download_timeout,
+                            ) {
+                                Ok(Some(boot_spec)) => {
+                                    boot_ctrl.countdown.finish(gen);
+                                    let Some(_guard) =
+                                        BootInFlightGuard::try_acquire(&boot_in_flight)
+                                    else {
+                                        return;
+                                    };
+                                    {
+                                        let mut s = status.lock().unwrap();
+                                        s.state = format!("fetching-ipxe:{url}");
+                                        s.boot.mark_fetching(&url);
+                                    }
+                                    let mut on_progress = |phase: &str, bytes: u64| {
+                                        let mut s = status.lock().unwrap();
+                                        match phase {
+                                            "fetching" => {
+                                                if bytes > 0 {
+                                                    s.boot.add_bytes(bytes);
+                                                } else {
+                                                    s.boot.mark_fetching(&url);
+                                                }
+                                            }
+                                            "loading" => {
+                                                s.state = format!("kexec-loading:{url}");
+                                                s.boot.mark_loading(None);
+                                            }
+                                            "booting" => {
+                                                s.state = format!("kexec-booting:{url}");
+                                                s.boot.mark_booting();
+                                            }
+                                            _ => {}
+                                        }
+                                    };
+                                    if let Err(err) = execute_ipxe_kexec_with_spec(
+                                        &boot_spec,
+                                        &boot_cfg,
+                                        &mut on_progress,
+                                    ) {
+                                        eprintln!("[SOFT-BMC] ERROR ipxe/kexec failed: {err}");
+                                        drop(_guard);
+                                        if fallback_enabled {
+                                            if let Ok(local_spec) =
+                                                resolve_local_from_boot_entry(&entry, &boot_cfg)
+                                            {
+                                                let gen2 = boot_ctrl.countdown.begin();
+                                                run_local_with_countdown(
+                                                    local_spec,
+                                                    timeout_secs,
+                                                    gen2,
+                                                    &mac,
+                                                    &status,
+                                                    &boot_media,
+                                                    &storage_policy,
+                                                    &boot_cfg,
+                                                    &boot_ctrl,
+                                                    &boot_in_flight,
+                                                );
+                                                return;
+                                            }
+                                        }
+                                        let mut s = status.lock().unwrap();
+                                        s.state = format!("error:{err}");
+                                        s.boot.mark_failed(err);
+                                    }
+                                }
+                                Ok(None) => {
+                                    println!("[SOFT-BMC] SMEE_PROBE_EXIT url={url}");
+                                    {
+                                        let mut s = status.lock().unwrap();
+                                        s.boot.set_probe_result("ipxe-exit");
+                                    }
+                                    if fallback_enabled {
+                                        match resolve_local_from_boot_entry(&entry, &boot_cfg) {
+                                            Ok(local_spec) => {
+                                                println!(
+                                                    "[SOFT-BMC] IPXE_IMMEDIATE_LOCAL_FALLBACK reason=ipxe-exit source={}",
+                                                    local_spec.source.describe()
+                                                );
+                                                // Immediate 0s kexec into verified local target.
+                                                run_local_with_countdown(
+                                                    local_spec,
+                                                    Some(0),
+                                                    gen,
+                                                    &mac,
+                                                    &status,
+                                                    &boot_media,
+                                                    &storage_policy,
+                                                    &boot_cfg,
+                                                    &boot_ctrl,
+                                                    &boot_in_flight,
+                                                );
+                                            }
+                                            Err(err) => {
+                                                boot_ctrl.countdown.finish(gen);
+                                                let mut s = status.lock().unwrap();
+                                                s.state = format!("error:{err}");
+                                                s.boot.mark_failed(err);
+                                            }
+                                        }
+                                    } else {
+                                        boot_ctrl.countdown.finish(gen);
+                                        let mut s = status.lock().unwrap();
+                                        s.state = "ready".to_string();
+                                        s.boot.mark_held();
+                                    }
+                                }
+                                Err(err) => {
+                                    eprintln!("[SOFT-BMC] ERROR ipxe eval/chain failed: {err}");
+                                    if fallback_enabled {
+                                        if let Ok(local_spec) =
+                                            resolve_local_from_boot_entry(&entry, &boot_cfg)
+                                        {
+                                            run_local_with_countdown(
+                                                local_spec,
+                                                timeout_secs,
+                                                gen,
+                                                &mac,
+                                                &status,
+                                                &boot_media,
+                                                &storage_policy,
+                                                &boot_cfg,
+                                                &boot_ctrl,
+                                                &boot_in_flight,
+                                            );
+                                            return;
+                                        }
+                                    }
+                                    boot_ctrl.countdown.finish(gen);
+                                    let mut s = status.lock().unwrap();
+                                    s.state = format!("error:{err}");
+                                    s.boot.mark_failed(err);
+                                }
+                            }
+                        }
+                        IpxeProbeOutcome::NotAllowed { url, status: code } => {
+                            println!(
+                                "[SOFT-BMC] SMEE_PROBE_DENIED status={code} url={url} fallback_local={fallback_enabled}"
+                            );
+                            {
+                                let mut s = status.lock().unwrap();
+                                s.boot.set_probe_result(format!("http-{code}"));
+                            }
+                            if fallback_enabled {
+                                match resolve_local_from_boot_entry(&entry, &boot_cfg) {
+                                    Ok(local_spec) => {
+                                        println!(
+                                            "[SOFT-BMC] IPXE_IMMEDIATE_LOCAL_FALLBACK reason=http-{code} source={}",
+                                            local_spec.source.describe()
+                                        );
+                                        // Smee explicitly answered 403/404 -> 0s wait, immediate verified local kexec!
+                                        run_local_with_countdown(
+                                            local_spec,
+                                            Some(0),
+                                            gen,
+                                            &mac,
+                                            &status,
+                                            &boot_media,
+                                            &storage_policy,
+                                            &boot_cfg,
+                                            &boot_ctrl,
+                                            &boot_in_flight,
+                                        );
+                                    }
+                                    Err(err) => {
+                                        boot_ctrl.countdown.finish(gen);
+                                        eprintln!(
+                                            "[SOFT-BMC] ERROR local fallback unavailable: {err}"
+                                        );
+                                        let mut s = status.lock().unwrap();
+                                        s.state = format!("error:{err}");
+                                        s.boot.mark_failed(err);
+                                    }
+                                }
+                            } else {
+                                boot_ctrl.countdown.finish(gen);
+                                let mut s = status.lock().unwrap();
+                                s.state = "ready".to_string();
+                                s.boot.mark_held();
+                            }
+                        }
+                        IpxeProbeOutcome::Unreachable { url, reason } => {
+                            println!(
+                                "[SOFT-BMC] SMEE_PROBE_UNREACHABLE url={url} reason={reason} fallback_local={fallback_enabled}"
+                            );
+                            {
+                                let mut s = status.lock().unwrap();
+                                s.boot.set_probe_result("unreachable");
+                            }
+                            if fallback_enabled {
+                                match resolve_local_from_boot_entry(&entry, &boot_cfg) {
+                                    Ok(local_spec) => {
+                                        // Smee unreachable -> start non-blocking autoBootTimeoutSecs countdown (default 30s)!
+                                        run_local_with_countdown(
+                                            local_spec,
+                                            timeout_secs,
+                                            gen,
+                                            &mac,
+                                            &status,
+                                            &boot_media,
+                                            &storage_policy,
+                                            &boot_cfg,
+                                            &boot_ctrl,
+                                            &boot_in_flight,
+                                        );
+                                    }
+                                    Err(err) => {
+                                        boot_ctrl.countdown.finish(gen);
+                                        eprintln!(
+                                            "[SOFT-BMC] ERROR local fallback unavailable: {err}"
+                                        );
+                                        let mut s = status.lock().unwrap();
+                                        s.state = format!("error:{err}");
+                                        s.boot.mark_failed(err);
+                                    }
+                                }
+                            } else {
+                                boot_ctrl.countdown.finish(gen);
+                                let mut s = status.lock().unwrap();
+                                s.state = format!("error:smee-unreachable:{reason}");
+                                s.boot.mark_failed(format!("Smee unreachable: {reason}"));
+                            }
+                        }
+                    }
+                }
+            }
+        });
 }
 
 fn run_boot_plan(
@@ -1508,6 +2053,7 @@ fn start_status_server(
     boot_media: BootMediaStatus,
     storage_policy: StoragePolicy,
     boot_cfg: BootRuntimeConfig,
+    boot_ctrl: Arc<BootController>,
     boot_in_flight: Arc<AtomicBool>,
     api_auth: ApiAuthMode,
 ) {
@@ -1543,6 +2089,7 @@ fn start_status_server(
             storage_policy,
             storage_lock,
             boot_cfg,
+            boot_ctrl,
             boot_in_flight,
             api_auth,
         );
@@ -1584,6 +2131,7 @@ fn serve_api_listener(
     storage_policy: StoragePolicy,
     storage_lock: Arc<Mutex<()>>,
     boot_cfg: BootRuntimeConfig,
+    boot_ctrl: Arc<BootController>,
     boot_in_flight: Arc<AtomicBool>,
     api_auth: ApiAuthMode,
 ) {
@@ -1594,6 +2142,7 @@ fn serve_api_listener(
         storage_policy,
         storage_lock,
         boot_cfg,
+        boot_ctrl,
         boot_in_flight,
         api_auth,
         MAX_CONCURRENT_API_CONNS,
@@ -1608,6 +2157,7 @@ fn serve_api_listener_with_limit(
     storage_policy: StoragePolicy,
     storage_lock: Arc<Mutex<()>>,
     boot_cfg: BootRuntimeConfig,
+    boot_ctrl: Arc<BootController>,
     boot_in_flight: Arc<AtomicBool>,
     api_auth: ApiAuthMode,
     max_conns: usize,
@@ -1659,6 +2209,7 @@ fn serve_api_listener_with_limit(
         let pol_c = storage_policy.clone();
         let lock_c = Arc::clone(&storage_lock);
         let bcfg_c = boot_cfg.clone();
+        let bctrl_c = Arc::clone(&boot_ctrl);
         let bif_c = Arc::clone(&boot_in_flight);
         let auth_c = api_auth.clone();
         let spawn_res = thread::Builder::new()
@@ -1668,7 +2219,7 @@ fn serve_api_listener_with_limit(
                 let _ = stream.set_read_timeout(Some(Duration::from_secs(15)));
                 let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
                 handle_api_connection(
-                    stream, &status_c, &bm_c, &pol_c, &lock_c, &bcfg_c, &bif_c, &auth_c,
+                    stream, &status_c, &bm_c, &pol_c, &lock_c, &bcfg_c, &bctrl_c, &bif_c, &auth_c,
                 );
             });
         if spawn_res.is_err() {
@@ -1695,6 +2246,7 @@ fn handle_api_connection(
     storage_policy: &StoragePolicy,
     storage_lock: &Arc<Mutex<()>>,
     boot_cfg: &BootRuntimeConfig,
+    boot_ctrl: &Arc<BootController>,
     boot_in_flight: &Arc<AtomicBool>,
     api_auth: &ApiAuthMode,
 ) {
@@ -1719,6 +2271,7 @@ fn handle_api_connection(
                     storage_policy,
                     storage_lock,
                     boot_cfg,
+                    boot_ctrl,
                     boot_in_flight,
                     &auth,
                 ),
@@ -1746,6 +2299,7 @@ fn handle_api_connection(
                         storage_policy,
                         storage_lock,
                         boot_cfg,
+                        boot_ctrl,
                         boot_in_flight,
                         &auth,
                     )
@@ -1789,6 +2343,9 @@ fn build_capabilities_response(status: &AgentStatus) -> serde_json::Value {
             "storageApplyWriteIntent": true,
             "bootTargetLocalVerified": true,
             "bootTargetStage": true,
+            "bootConfigPersistent": true,
+            "smeeDirectPull": true,
+            "autoBootCountdown": true,
             "typedErrors": true,
         },
         "endpoints": [
@@ -1796,12 +2353,17 @@ fn build_capabilities_response(status: &AgentStatus) -> serde_json::Value {
             { "method": "GET", "path": "/v1/capabilities", "role": "readonly" },
             { "method": "GET", "path": "/v1/status", "role": "readonly" },
             { "method": "GET", "path": "/v1/boot/status", "role": "readonly" },
+            { "method": "GET", "path": "/v1/boot/config", "role": "readonly" },
+            { "method": "PUT", "path": "/v1/boot/config", "role": "admin" },
+            { "method": "GET", "path": "/v1/boot/targets", "role": "readonly" },
+            { "method": "POST", "path": "/v1/boot/hold", "role": "bmc-automation" },
             { "method": "GET", "path": "/v1/diagnostics/crash", "role": "readonly" },
             { "method": "GET", "path": "/v1/storage/inspect", "role": "readonly" },
             { "method": "POST", "path": "/v1/storage/plan", "role": "readonly" },
             { "method": "POST", "path": "/v1/storage/apply", "role": "readonly (preview) / admin (confirm=true)" },
             { "method": "POST", "path": "/v1/boot/target/stage", "role": "readonly (preview) / admin (confirm=true)" },
             { "method": "POST", "path": "/v1/boot/kexec", "role": "bmc-automation" },
+            { "method": "POST", "path": "/v1/power/reset", "role": "bmc-automation" },
         ],
         "errorCodes": API_ERROR_CODES,
     })
@@ -1855,9 +2417,12 @@ fn required_role_for_route(req: &HttpRequest) -> Result<ApiRole, (&'static str, 
         | ("GET", "/v1/capabilities")
         | ("GET", "/v1/status")
         | ("GET", "/v1/boot/status")
+        | ("GET", "/v1/boot/config")
+        | ("GET", "/v1/boot/targets")
         | ("GET", "/v1/diagnostics/crash")
         | ("GET", "/v1/storage/inspect")
         | ("POST", "/v1/storage/plan") => Ok(ApiRole::ReadOnly),
+        ("PUT", "/v1/boot/config") => Ok(ApiRole::Admin),
         ("POST", "/v1/storage/apply") | ("POST", "/v1/boot/target/stage") => {
             if request_wants_storage_commit(req) {
                 Ok(ApiRole::Admin)
@@ -1865,7 +2430,9 @@ fn required_role_for_route(req: &HttpRequest) -> Result<ApiRole, (&'static str, 
                 Ok(ApiRole::ReadOnly)
             }
         }
-        ("POST", "/v1/boot/kexec") => Ok(ApiRole::BmcAutomation),
+        ("POST", "/v1/boot/kexec") | ("POST", "/v1/boot/hold") | ("POST", "/v1/power/reset") => {
+            Ok(ApiRole::BmcAutomation)
+        }
         (
             _,
             "/"
@@ -1873,12 +2440,16 @@ fn required_role_for_route(req: &HttpRequest) -> Result<ApiRole, (&'static str, 
             | "/v1/capabilities"
             | "/v1/status"
             | "/v1/boot/status"
+            | "/v1/boot/config"
+            | "/v1/boot/targets"
+            | "/v1/boot/hold"
             | "/v1/diagnostics/crash"
             | "/v1/storage/inspect"
             | "/v1/storage/plan"
             | "/v1/storage/apply"
             | "/v1/boot/target/stage"
-            | "/v1/boot/kexec",
+            | "/v1/boot/kexec"
+            | "/v1/power/reset",
         ) => Err((
             "HTTP/1.1 405 Method Not Allowed",
             api_error(
@@ -1951,6 +2522,65 @@ fn authorize_request(
     }
 }
 
+fn handle_put_boot_config_with_writer<W>(
+    body: &str,
+    boot_media: &BootMediaStatus,
+    storage_lock: &Arc<Mutex<()>>,
+    boot_ctrl: &Arc<BootController>,
+    status: &Arc<Mutex<AgentStatus>>,
+    persist_fn: W,
+) -> (&'static str, String)
+where
+    W: FnOnce(&BootMediaStatus, &BootConfig) -> Result<(), (&'static str, &'static str, String)>,
+{
+    let new_cfg = match BootConfig::parse_json(body) {
+        Ok(c) => c,
+        Err(e) => return ("HTTP/1.1 400 Bad Request", api_error("invalid_request", e)),
+    };
+    let Ok(_guard) = storage_lock.try_lock() else {
+        return (
+            "HTTP/1.1 409 Conflict",
+            api_error(
+                "mutation_in_progress",
+                "another storage or ESP mutation is already in progress",
+            ),
+        );
+    };
+    if let Err((status_line, code, msg)) = persist_fn(boot_media, &new_cfg) {
+        return (status_line, api_error(code, msg));
+    }
+
+    let cancelled_countdown = boot_ctrl.countdown.cancel();
+    {
+        let mut cfg = boot_ctrl.config.lock().unwrap();
+        *cfg = new_cfg.clone();
+    }
+    boot_ctrl.persisted.store(true, Ordering::Release);
+    {
+        let mut s = status.lock().unwrap();
+        s.ipxe_url = if new_cfg.default_target.mode == BootTargetMode::Ipxe {
+            new_cfg.default_target.ipxe_url.clone()
+        } else {
+            None
+        };
+        if cancelled_countdown {
+            s.boot.mark_held();
+            s.state = "ready".to_string();
+        }
+    }
+
+    let resp = serde_json::json!({
+        "persisted": true,
+        "persistedTo": "/soft-bmc/boot-config.json",
+        "cancelledCountdown": cancelled_countdown,
+        "bootConfig": new_cfg,
+    });
+    (
+        "HTTP/1.1 200 OK",
+        serde_json::to_string_pretty(&resp).unwrap_or_else(|_| "{}".to_string()),
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 fn handle_http_request(
     req: &HttpRequest,
@@ -1959,6 +2589,7 @@ fn handle_http_request(
     storage_policy: &StoragePolicy,
     storage_lock: &Arc<Mutex<()>>,
     boot_cfg: &BootRuntimeConfig,
+    boot_ctrl: &Arc<BootController>,
     boot_in_flight: &Arc<AtomicBool>,
     auth: &RequestAuth,
 ) -> (&'static str, String) {
@@ -2080,6 +2711,71 @@ fn handle_http_request(
                 serde_json::to_string_pretty(&s.boot).unwrap_or_else(|_| "{}".to_string()),
             )
         }
+        ("GET", "/v1/boot/config") => {
+            let cfg = boot_ctrl.config.lock().unwrap().clone();
+            let resp = serde_json::json!({
+                "persisted": boot_ctrl.persisted.load(Ordering::Acquire),
+                "bootConfig": cfg,
+            });
+            (
+                "HTTP/1.1 200 OK",
+                serde_json::to_string_pretty(&resp).unwrap_or_else(|_| "{}".to_string()),
+            )
+        }
+        ("PUT", "/v1/boot/config") => handle_put_boot_config_with_writer(
+            &req.body,
+            boot_media,
+            storage_lock,
+            boot_ctrl,
+            status,
+            persist_boot_config_live,
+        ),
+        ("GET", "/v1/boot/targets") => {
+            let expected_sha = boot_ctrl
+                .config
+                .lock()
+                .unwrap()
+                .default_target
+                .expected_manifest_sha256
+                .clone();
+            match list_staged_local_targets(
+                boot_media,
+                storage_policy,
+                boot_cfg,
+                expected_sha.as_deref(),
+            ) {
+                Ok(targets) => {
+                    let resp = serde_json::json!({ "targets": targets });
+                    (
+                        "HTTP/1.1 200 OK",
+                        serde_json::to_string_pretty(&resp).unwrap_or_else(|_| "{}".to_string()),
+                    )
+                }
+                Err(e) => (
+                    "HTTP/1.1 500 Internal Server Error",
+                    api_error("internal_error", e),
+                ),
+            }
+        }
+        ("POST", "/v1/boot/hold") => {
+            let cancelled = boot_ctrl.countdown.cancel();
+            let boot_snapshot = {
+                let mut s = status.lock().unwrap();
+                s.state = "held".to_string();
+                s.boot.mark_held();
+                s.boot.clone()
+            };
+            println!("[SOFT-BMC] BOOT_HELD cancelled_countdown={cancelled}");
+            let resp = serde_json::json!({
+                "status": "held",
+                "cancelledCountdown": cancelled,
+                "boot": boot_snapshot,
+            });
+            (
+                "HTTP/1.1 200 OK",
+                serde_json::to_string_pretty(&resp).unwrap_or_else(|_| "{}".to_string()),
+            )
+        }
         ("POST", "/v1/boot/target/stage") => {
             let intent = match parse_storage_apply_intent(&req.query, &req.headers) {
                 Ok(i) => i,
@@ -2108,10 +2804,50 @@ fn handle_http_request(
                 intent.commit,
                 boot_cfg,
             ) {
-                Ok((val, status_line)) => (
-                    status_line,
-                    serde_json::to_string_pretty(&val).unwrap_or_else(|_| "{}".to_string()),
-                ),
+                Ok((mut val, status_line)) => {
+                    if intent.commit && stage_req.update_boot_config {
+                        if let Some(sha) = val.get("manifestSha256").and_then(|v| v.as_str()) {
+                            let updated_cfg = {
+                                let mut cfg = boot_ctrl.config.lock().unwrap();
+                                match cfg.default_target.mode {
+                                    BootTargetMode::Local => {
+                                        cfg.default_target.expected_manifest_sha256 =
+                                            Some(sha.to_string());
+                                        Some(cfg.clone())
+                                    }
+                                    BootTargetMode::Ipxe
+                                        if cfg.default_target.fallback_to_local == Some(true) =>
+                                    {
+                                        cfg.default_target.expected_manifest_sha256 =
+                                            Some(sha.to_string());
+                                        Some(cfg.clone())
+                                    }
+                                    _ => None,
+                                }
+                            };
+                            if let Some(cfg) = updated_cfg {
+                                match persist_boot_config_live(boot_media, &cfg) {
+                                    Ok(()) => {
+                                        boot_ctrl.persisted.store(true, Ordering::Release);
+                                        if let Some(obj) = val.as_object_mut() {
+                                            obj.insert(
+                                                "bootConfigUpdated".to_string(),
+                                                serde_json::Value::Bool(true),
+                                            );
+                                        }
+                                    }
+                                    Err((st, code, msg)) => {
+                                        return (st, api_error(code, msg));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    (
+                        status_line,
+                        serde_json::to_string_pretty(&val).unwrap_or_else(|_| "{}".to_string()),
+                    )
+                }
                 Err((status_line, err_code, msg)) => (status_line, api_error(err_code, msg)),
             }
         }
@@ -2121,6 +2857,7 @@ fn handle_http_request(
                 Ok(p) => p,
                 Err(e) => return ("HTTP/1.1 400 Bad Request", api_error("invalid_request", e)),
             };
+            let _ = boot_ctrl.countdown.cancel();
             let Some(guard) = BootInFlightGuard::try_acquire(boot_in_flight) else {
                 return (
                     "HTTP/1.1 409 Conflict",
@@ -2170,6 +2907,43 @@ fn handle_http_request(
                 run_boot_plan(plan, &mac, &status_clone, &bm_clone, &pol_clone, &cfg_clone);
             });
             ("HTTP/1.1 202 Accepted", resp_payload.to_string())
+        }
+        ("POST", "/v1/power/reset") => {
+            let action = match parse_power_reset_action(&req.body) {
+                Ok(a) => a,
+                Err(e) => return ("HTTP/1.1 400 Bad Request", api_error("invalid_request", e)),
+            };
+            let _ = boot_ctrl.countdown.cancel();
+            let Some(guard) = BootInFlightGuard::try_acquire(boot_in_flight) else {
+                return (
+                    "HTTP/1.1 409 Conflict",
+                    api_error(
+                        "boot_in_progress",
+                        "a boot or power transition is already in progress",
+                    ),
+                );
+            };
+            let state_label = if action == "poweroff" {
+                "poweroff-scheduled"
+            } else {
+                "reboot-scheduled"
+            };
+            {
+                let mut s = status.lock().unwrap();
+                s.state = state_label.to_string();
+                s.boot.mark_held();
+            }
+            thread::spawn(move || {
+                let _guard = guard;
+                thread::sleep(Duration::from_millis(250));
+                write_console(&format!("\n[SOFT-BMC] POWER_RESET action={action}\n"));
+                trigger_power_reset(action);
+            });
+            let resp = serde_json::json!({
+                "status": state_label,
+                "action": action,
+            });
+            ("HTTP/1.1 202 Accepted", resp.to_string())
         }
         _ => (
             "HTTP/1.1 404 Not Found",
@@ -3539,6 +4313,7 @@ spec:
         let policy = StoragePolicy::default();
         let lock = Arc::new(Mutex::new(()));
         let boot_cfg = BootRuntimeConfig::from_env("dev", &empty_cfg, &params, &nonexistent_dir);
+        let boot_ctrl = Arc::new(BootController::new(BootConfig::default(), false));
         let boot_in_flight = Arc::new(AtomicBool::new(false));
         let dev_ro_auth = RequestAuth::DevHttp {
             allow_insecure_writes: false,
@@ -3555,6 +4330,7 @@ spec:
                 &policy,
                 &lock,
                 &boot_cfg,
+                &boot_ctrl,
                 &boot_in_flight,
                 &dev_ro_auth,
             )
@@ -3573,6 +4349,7 @@ spec:
                 &policy,
                 &lock,
                 &boot_cfg,
+                &boot_ctrl,
                 &boot_in_flight,
                 &dev_ro_auth,
             )
@@ -3591,6 +4368,7 @@ spec:
                 &policy,
                 &lock,
                 &boot_cfg,
+                &boot_ctrl,
                 &boot_in_flight,
                 &dev_ro_auth,
             )
@@ -3609,6 +4387,7 @@ spec:
                 &policy,
                 &lock,
                 &boot_cfg,
+                &boot_ctrl,
                 &boot_in_flight,
                 &dev_ro_auth,
             )
@@ -3647,10 +4426,12 @@ spec:
         let srv_pol = policy.clone();
         let srv_lock = Arc::clone(&lock);
         let srv_bcfg = boot_cfg.clone();
+        let srv_bctrl = Arc::clone(&boot_ctrl);
         let srv_bif = Arc::clone(&boot_in_flight);
         thread::spawn(move || {
             serve_api_listener(
-                listener, srv_status, srv_bm, srv_pol, srv_lock, srv_bcfg, srv_bif, mtls_auth,
+                listener, srv_status, srv_bm, srv_pol, srv_lock, srv_bcfg, srv_bctrl, srv_bif,
+                mtls_auth,
             );
         });
 
@@ -3930,6 +4711,7 @@ spec:
         let empty_cfg = EspBootstrapConfig::default();
         let params = HashMap::new();
         let boot_cfg = BootRuntimeConfig::from_env("prod", &empty_cfg, &params, Path::new("/none"));
+        let boot_ctrl = Arc::new(BootController::new(BootConfig::default(), false));
         let boot_in_flight = Arc::new(AtomicBool::new(false));
         let admin_auth = RequestAuth::DevHttp {
             allow_insecure_writes: true,
@@ -3950,6 +4732,7 @@ spec:
             &policy,
             &lock,
             &boot_cfg,
+            &boot_ctrl,
             &boot_in_flight,
             &ro_auth,
         );
@@ -3970,6 +4753,7 @@ spec:
             &policy,
             &lock,
             &boot_cfg,
+            &boot_ctrl,
             &boot_in_flight,
             &ro_auth,
         );
@@ -4048,6 +4832,7 @@ spec:
                 &policy,
                 &lock,
                 &boot_cfg,
+                &boot_ctrl,
                 &boot_in_flight,
                 auth,
             );
@@ -4147,6 +4932,7 @@ spec:
         let empty_cfg = EspBootstrapConfig::default();
         let params = HashMap::new();
         let boot_cfg = BootRuntimeConfig::from_env("dev", &empty_cfg, &params, Path::new("/none"));
+        let boot_ctrl = Arc::new(BootController::new(BootConfig::default(), false));
         let boot_in_flight = Arc::new(AtomicBool::new(false));
         let api_auth = ApiAuthMode::DevHttp {
             allow_insecure_writes: false,
@@ -4162,6 +4948,7 @@ spec:
                 policy,
                 lock,
                 boot_cfg,
+                boot_ctrl,
                 boot_in_flight,
                 api_auth,
                 2,
@@ -4207,6 +4994,211 @@ spec:
 
         drop(stall1);
         drop(stall2);
+    }
+
+    #[test]
+    fn boot_config_hold_and_power_reset_endpoints_enforce_rbac_and_state() {
+        let empty_cfg = EspBootstrapConfig::default();
+        let params = HashMap::new();
+        let boot_cfg = BootRuntimeConfig::from_env("dev", &empty_cfg, &params, Path::new("/none"));
+        let boot_ctrl = Arc::new(BootController::new(BootConfig::default(), false));
+        let boot_in_flight = Arc::new(AtomicBool::new(false));
+        let lock = Arc::new(Mutex::new(()));
+        let policy = StoragePolicy::default();
+        let boot_media = BootMediaStatus::Unknown {
+            reason: "test".to_string(),
+        };
+        let status = Arc::new(Mutex::new(AgentStatus {
+            name: "soft-bmc-agent",
+            version: "0.1.0",
+            arch: "test",
+            profile: "dev".to_string(),
+            boot_mode: "normal".to_string(),
+            booted_disk: None,
+            booted_esp: None,
+            boot_media: boot_media.clone(),
+            api_mode: "dev-http-insecure".to_string(),
+            ssh_mode: "enabled".to_string(),
+            network: NetworkStatus::default(),
+            ipxe_url: None,
+            state: "ready".to_string(),
+            boot: BootStatus::default(),
+            crash_report: None,
+        }));
+
+        let ro_auth = RequestAuth::DevHttp {
+            allow_insecure_writes: false,
+        };
+        let admin_auth = RequestAuth::DevHttp {
+            allow_insecure_writes: true,
+        };
+        let bmc_mtls_auth = RequestAuth::Mtls(Ok(ClientIdentity {
+            cn: Some("automation".to_string()),
+            ous: vec!["bmc-automation".to_string()],
+            role: ApiRole::BmcAutomation,
+        }));
+
+        // GET /v1/boot/config succeeds for readonly
+        let (st, body) = handle_http_request(
+            &HttpRequest {
+                method: "GET".to_string(),
+                path: "/v1/boot/config".to_string(),
+                ..Default::default()
+            },
+            &status,
+            &boot_media,
+            &policy,
+            &lock,
+            &boot_cfg,
+            &boot_ctrl,
+            &boot_in_flight,
+            &ro_auth,
+        );
+        assert_eq!(st, "HTTP/1.1 200 OK");
+        let parsed: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(parsed["persisted"], false);
+        assert_eq!(parsed["bootConfig"]["autoBootTimeoutSecs"], 30);
+
+        // PUT /v1/boot/config requires admin (bmc-automation gets 403)
+        let (st, _) = handle_http_request(
+            &HttpRequest {
+                method: "PUT".to_string(),
+                path: "/v1/boot/config".to_string(),
+                body: r#"{"defaultTarget":{"mode":"local"}}"#.to_string(),
+                ..Default::default()
+            },
+            &status,
+            &boot_media,
+            &policy,
+            &lock,
+            &boot_cfg,
+            &boot_ctrl,
+            &boot_in_flight,
+            &bmc_mtls_auth,
+        );
+        assert_eq!(st, "HTTP/1.1 403 Forbidden");
+
+        // Start a simulated countdown and verify PUT /v1/boot/config persists and cancels countdown
+        let g1 = boot_ctrl.countdown.begin();
+        status
+            .lock()
+            .unwrap()
+            .boot
+            .mark_countdown("local", "local:partLabel:SOFTBMC-BOOT", 30);
+        let (st, body) = handle_put_boot_config_with_writer(
+            r#"{
+              "defaultTarget": {
+                "mode": "ipxe",
+                "ipxeUrl": "http://192.0.2.10:7080/ipxe/script/${mac}/auto.ipxe",
+                "fallbackToLocal": true
+              },
+              "autoBootTimeoutSecs": 15
+            }"#,
+            &boot_media,
+            &lock,
+            &boot_ctrl,
+            &status,
+            |_, _| Ok(()),
+        );
+        assert_eq!(st, "HTTP/1.1 200 OK", "body={body}");
+        assert!(boot_ctrl.countdown.is_cancelled(g1));
+        assert!(boot_ctrl.persisted.load(Ordering::Acquire));
+        assert_eq!(
+            status.lock().unwrap().ipxe_url.as_deref(),
+            Some("http://192.0.2.10:7080/ipxe/script/${mac}/auto.ipxe")
+        );
+
+        // POST /v1/boot/hold cancels active countdown for bmc-automation
+        let g2 = boot_ctrl.countdown.begin();
+        status
+            .lock()
+            .unwrap()
+            .boot
+            .mark_countdown("local", "local:partLabel:SOFTBMC-BOOT", 25);
+        let (st, body) = handle_http_request(
+            &HttpRequest {
+                method: "POST".to_string(),
+                path: "/v1/boot/hold".to_string(),
+                ..Default::default()
+            },
+            &status,
+            &boot_media,
+            &policy,
+            &lock,
+            &boot_cfg,
+            &boot_ctrl,
+            &boot_in_flight,
+            &bmc_mtls_auth,
+        );
+        assert_eq!(st, "HTTP/1.1 200 OK");
+        assert!(boot_ctrl.countdown.is_cancelled(g2));
+        let hold_json: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(hold_json["status"], "held");
+        assert_eq!(hold_json["cancelledCountdown"], true);
+        assert_eq!(hold_json["boot"]["phase"], "held");
+
+        // POST /v1/power/reset rejects invalid action and returns 409 when boot in flight
+        assert_eq!(parse_power_reset_action("").unwrap(), "reboot");
+        assert_eq!(parse_power_reset_action("{}").unwrap(), "reboot");
+        assert_eq!(
+            parse_power_reset_action(r#"{"action":"poweroff"}"#).unwrap(),
+            "poweroff"
+        );
+        assert!(parse_power_reset_action(r#"{"action":"halt"}"#).is_err());
+
+        boot_in_flight.store(true, Ordering::Release);
+        let (st, body) = handle_http_request(
+            &HttpRequest {
+                method: "POST".to_string(),
+                path: "/v1/power/reset".to_string(),
+                ..Default::default()
+            },
+            &status,
+            &boot_media,
+            &policy,
+            &lock,
+            &boot_cfg,
+            &boot_ctrl,
+            &boot_in_flight,
+            &admin_auth,
+        );
+        assert_eq!(st, "HTTP/1.1 409 Conflict");
+        assert!(body.contains("boot_in_progress"));
+        boot_in_flight.store(false, Ordering::Release);
+    }
+
+    #[test]
+    fn persisted_boot_config_overrides_legacy_wait_only() {
+        let mut esp_cfg = EspBootstrapConfig {
+            wait: Some(true),
+            ..Default::default()
+        };
+        let params = HashMap::new();
+        let boot_cfg = BootRuntimeConfig::from_env("dev", &esp_cfg, &params, Path::new("/none"));
+
+        // Without boot-config.json, wait_only -> mode=none
+        let (legacy, persisted) =
+            synthesize_initial_boot_config(&esp_cfg, Some("http://x/a.ipxe"), true, &boot_cfg);
+        assert!(!persisted);
+        assert_eq!(legacy.default_target.mode, BootTargetMode::None);
+
+        // With boot-config.json on ESP, persisted config wins even if config.env has SOFTBMC_WAIT=1
+        esp_cfg.boot_config = Some(BootConfig {
+            default_target: BootTargetEntry {
+                mode: BootTargetMode::Ipxe,
+                ipxe_url: Some("http://smee:7080/ipxe/script/${mac}/auto.ipxe".to_string()),
+                fallback_to_local: Some(true),
+                source: None,
+                expected_manifest_sha256: None,
+            },
+            next_boot: None,
+            auto_boot_timeout_secs: Some(30),
+        });
+        let (effective, persisted) =
+            synthesize_initial_boot_config(&esp_cfg, Some("http://x/a.ipxe"), true, &boot_cfg);
+        assert!(persisted);
+        assert_eq!(effective.default_target.mode, BootTargetMode::Ipxe);
+        assert_eq!(effective.auto_boot_timeout_secs, Some(30));
     }
 
     #[test]

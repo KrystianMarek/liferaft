@@ -672,6 +672,180 @@ pub fn load_verified_local_boot_from_dir(
     })
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InspectedBootTarget {
+    pub source: BootTargetSource,
+    pub device_path: String,
+    pub fs_type: String,
+    pub name: String,
+    pub arch: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub uki: Option<BootArtifactRef>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kernel: Option<BootArtifactRef>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub initrds: Vec<BootArtifactRef>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cmdline: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub extra_cmdline: Option<String>,
+    pub manifest_sha256: String,
+    pub signature_present: bool,
+    pub verification_status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verification_detail: Option<String>,
+}
+
+/// Inspect a mounted directory for `soft-bmc-boot/manifest.json` without reading
+/// large kernel/initrd payloads into memory. Checks manifest schema, referenced
+/// file presence (no symlinks), and trust anchor status.
+#[allow(clippy::too_many_arguments)]
+pub fn inspect_boot_target_from_dir(
+    mount_root: &Path,
+    source: BootTargetSource,
+    device_path: String,
+    fs_type: String,
+    expected_arch: &str,
+    expected_manifest_sha256: Option<&str>,
+    signature_verifier: Option<ManifestSignatureVerifier<'_>>,
+    allow_unsigned_dev: bool,
+) -> Option<InspectedBootTarget> {
+    let manifest_bytes =
+        read_confined_file(mount_root, BOOT_TARGET_MANIFEST_REL, MAX_MANIFEST_BYTES).ok()?;
+    let manifest_sha256 = sha256_hex(&manifest_bytes);
+    let sig_bytes = read_confined_file(mount_root, BOOT_TARGET_SIG_REL, 4096).ok();
+    let signature_present = sig_bytes.is_some();
+
+    let manifest: BootTargetManifest = match serde_json::from_slice(&manifest_bytes) {
+        Ok(m) => m,
+        Err(e) => {
+            return Some(InspectedBootTarget {
+                source,
+                device_path,
+                fs_type,
+                name: "<invalid>".to_string(),
+                arch: String::new(),
+                uki: None,
+                kernel: None,
+                initrds: Vec::new(),
+                cmdline: None,
+                extra_cmdline: None,
+                manifest_sha256,
+                signature_present,
+                verification_status: "invalid".to_string(),
+                verification_detail: Some(format!("invalid manifest JSON: {e}")),
+            });
+        }
+    };
+
+    let (verification_status, verification_detail) = if let Err(e) =
+        manifest.validate(expected_arch)
+    {
+        ("invalid".to_string(), Some(e.to_string()))
+    } else {
+        let boot_dir = mount_root.join(BOOT_TARGET_DIR);
+        let mut missing_err: Option<String> = None;
+        let check_exists = |rel: &str| -> Result<(), String> {
+            let comps = validate_rel_artifact_path(rel, "path").map_err(|e| e.to_string())?;
+            let mut cur = boot_dir.clone();
+            for (idx, c) in comps.iter().enumerate() {
+                cur.push(c);
+                let meta = fs::symlink_metadata(&cur)
+                    .map_err(|e| format!("artifact '{rel}' not accessible: {e}"))?;
+                if meta.file_type().is_symlink() {
+                    return Err(format!("artifact '{rel}' is a symlink"));
+                }
+                let is_last = idx + 1 == comps.len();
+                if is_last && !meta.is_file() {
+                    return Err(format!("artifact '{rel}' is not a regular file"));
+                }
+                if !is_last && !meta.is_dir() {
+                    return Err(format!("artifact '{rel}' parent is not a directory"));
+                }
+            }
+            Ok(())
+        };
+
+        if let Some(ref uki_ref) = manifest.uki {
+            if let Err(e) = check_exists(&uki_ref.path) {
+                missing_err = Some(e);
+            }
+        }
+        if let Some(ref k_ref) = manifest.kernel {
+            if let Err(e) = check_exists(&k_ref.path) {
+                missing_err = Some(e);
+            }
+        }
+        for initrd_ref in &manifest.initrds {
+            if missing_err.is_none() {
+                if let Err(e) = check_exists(&initrd_ref.path) {
+                    missing_err = Some(e);
+                }
+            }
+        }
+
+        if let Some(err) = missing_err {
+            ("invalid".to_string(), Some(err))
+        } else if let Some(pinned) = expected_manifest_sha256 {
+            if manifest_sha256.eq_ignore_ascii_case(pinned.trim()) {
+                ("verified-pinned-sha256".to_string(), None)
+            } else {
+                (
+                    "untrusted".to_string(),
+                    Some(format!(
+                        "manifest SHA-256 {manifest_sha256} does not match pinned {pinned}"
+                    )),
+                )
+            }
+        } else if let Some(verify_fn) = signature_verifier {
+            match sig_bytes {
+                Some(ref sig) => match verify_fn(&manifest_bytes, sig) {
+                    Ok(()) => ("verified-signature".to_string(), None),
+                    Err(e) => (
+                        "untrusted".to_string(),
+                        Some(format!("signature verification failed: {e}")),
+                    ),
+                },
+                None => (
+                    "untrusted".to_string(),
+                    Some("missing soft-bmc-boot/manifest.sig".to_string()),
+                ),
+            }
+        } else if allow_unsigned_dev {
+            (
+                "unsigned-dev-allowed".to_string(),
+                Some("unsigned local boot allowed in dev profile".to_string()),
+            )
+        } else {
+            (
+                    "untrusted".to_string(),
+                    Some(
+                        "no trust anchor configured (no boot-signing.pub and no pinned manifest SHA-256)"
+                            .to_string(),
+                    ),
+                )
+        }
+    };
+
+    Some(InspectedBootTarget {
+        source,
+        device_path,
+        fs_type,
+        name: manifest.name,
+        arch: manifest.arch,
+        uki: manifest.uki,
+        kernel: manifest.kernel,
+        initrds: manifest.initrds,
+        cmdline: manifest.cmdline,
+        extra_cmdline: manifest.extra_cmdline,
+        manifest_sha256,
+        signature_present,
+        verification_status,
+        verification_detail,
+    })
+}
+
 fn ensure_confined_dir(root: &Path, components: &[String]) -> Result<PathBuf, BootTargetError> {
     let mut cur = root.to_path_buf();
     for comp in components {

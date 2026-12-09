@@ -1,3 +1,4 @@
+pub mod boot_config;
 pub mod boot_target;
 pub mod bootstrap;
 pub mod cpio;

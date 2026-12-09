@@ -12,6 +12,31 @@ _Last updated: 2026-12-09_
 
 ## Done Recently
 
+- Completed `soft-bmc-bootloader` (see
+  [doc/plans/2026-12-09-bootloader-smee-pull-and-countdown.md](plans/2026-12-09-bootloader-smee-pull-and-countdown.md)):
+  - Added atomic persistent ESP boot config (`/soft-bmc/boot-config.json`,
+    `soft-bmc-core::boot_config`) storing `defaultTarget`, optional one-shot
+    `nextBoot`, and `autoBootTimeoutSecs` (default `30`, `0` = immediate,
+    `null` = hold indefinitely, max `3600`), plus `${mac}` and `${arch}`
+    URL template expansion.
+  - Added fast bounded Smee probe (`4s` connect, `5s` read, max 2 attempts,
+    instant 0-retry on HTTP `403`/`404` and `#!ipxe exit`) separate from
+    the `600s` kernel/initrd downloader, implementing the Phase 1.1 decision
+    matrix: HTTP `200` -> immediate `0s` iPXE `kexec`; HTTP `403`/`404`
+    or `#!ipxe exit` -> immediate `0s` verified local `SOFTBMC-BOOT`
+    `kexec`; Smee unreachable or standalone local -> non-blocking countdown
+    (interruptible via `POST /v1/boot/hold`) with live `GET /v1/boot/status`
+    and `/dev/tty0` updates; crash recovery -> always hold.
+  - Added REST endpoints & RBAC: `GET /v1/boot/config` (`readonly`),
+    `PUT /v1/boot/config` (`admin`), `GET /v1/boot/targets` (`readonly`),
+    `POST /v1/boot/hold` (`bmc-automation`), `POST /v1/power/reset`
+    (`bmc-automation`), optional `updateBootConfig: true` on
+    `POST /v1/boot/target/stage`, and updated `/v1/capabilities` and
+    `api/v1/openapi.yaml`.
+  - Verified with `cargo fmt`, `cargo clippy -D warnings`, 76/76 workspace
+    unit tests, live QEMU UEFI E2E (`scripts/test-qemu-bootloader.sh`) on
+    both `aarch64` and `x86_64`, and rebuilt `x86_64` bare-metal dev UKI.
+
 - Completed `soft-bmc-usb-autoflash` (see
   [doc/plans/2026-12-09-usb-auto-installer-and-distinct-consoles.md](plans/2026-12-09-usb-auto-installer-and-distinct-consoles.md)):
   - Made USB boot a destructive self-installer by design: immediately detects

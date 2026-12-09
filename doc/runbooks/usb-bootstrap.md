@@ -174,6 +174,42 @@ umount` on Linux).
 4. Confirm Partition 1 ESP is attested (`espAttestation.rawSha256`) and
    protected from subsequent LVM / OS installations.
 
+## In-Place Partition 1 ESP UKI Upgrade (Preserve Workload Partitions)
+
+Once a host is already running `soft-bmc` from its internal Partition 1 ESP and
+holds provisioned workload partitions (`SOFTBMC-BOOT`, `META`, `STATE`,
+`EPHEMERAL`, or LVM PVs), **do not** boot the destructive USB installer to
+upgrade the UKI. Instead, replace only the UKI file on Partition 1 ESP in place:
+
+1. Build or obtain the target UKI (for example
+   `build/x86_64/soft-bmc-baremetal-dev.efi`) and record its SHA-256 checksum.
+2. From a `dev` SSH session on the host (or a rescue shell), mount Partition 1
+   ESP read-write (example assumes `/dev/nvme0n1p1`):
+
+   ```bash
+   mkdir -p /mnt/esp
+   mount -t vfat -o rw /dev/nvme0n1p1 /mnt/esp
+   ```
+
+3. Back up the existing UKI **outside** `EFI/Linux/` (so `systemd-boot`'s
+   `default soft-bmc-*.efi` glob does not match the backup), copy the new UKI
+   to a temporary name, verify its SHA-256, and atomically move it into place:
+
+   ```bash
+   cp -f /mnt/esp/EFI/Linux/soft-bmc-baremetal-dev.efi /mnt/esp/soft-bmc/soft-bmc-baremetal-dev.efi.bak
+   # Transfer new UKI to /mnt/esp/EFI/Linux/soft-bmc-baremetal-dev.efi.new (e.g. via scp/curl)
+   sha256sum /mnt/esp/EFI/Linux/soft-bmc-baremetal-dev.efi.new
+   mv -f /mnt/esp/EFI/Linux/soft-bmc-baremetal-dev.efi.new /mnt/esp/EFI/Linux/soft-bmc-baremetal-dev.efi
+   sync
+   umount /mnt/esp
+   ```
+
+4. Reboot cleanly via `POST /v1/power/reset` (`{"action":"reboot"}`) or
+   `reboot -f`. Existing `/soft-bmc/config.env`, `/soft-bmc/boot-config.json`,
+   `/soft-bmc/authorized_keys`, `/soft-bmc/wifi.env`, `/soft-bmc/pki/*`, and
+   all non-ESP partitions (`SOFTBMC-BOOT`, `META`, `STATE`, `EPHEMERAL`)
+   remain untouched.
+
 ## Rollback
 
 With `SOFT_BMC_USB_INSTALL_GUARD=1`, powering off or unplugging the USB stick

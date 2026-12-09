@@ -13,6 +13,15 @@ Timeline: `grep "^## \[" doc/log.md | head`.
 
 ---
 
+## [2026-12-09] progress | Completed Phase 1.1 bootloader (Smee-direct `allowPXE` pull, persistent boot-config & 30s countdown)
+
+- Completed `soft-bmc-bootloader` ([doc/plans/2026-12-09-bootloader-smee-pull-and-countdown.md](plans/2026-12-09-bootloader-smee-pull-and-countdown.md)):
+  - Added `soft-bmc-core::boot_config` (atomic `/soft-bmc/boot-config.json` ESP persistence, strict validation, `${mac}`/`${arch}` URL template expansion) and passive staged target inspection (`inspect_boot_target_from_dir`).
+  - Added fast bounded Smee probe (`4s` connect, `5s` read, max 2 attempts, instant 0-retry on HTTP `403`/`404` and `#!ipxe exit`), non-blocking countdown state machine with live `GET /v1/boot/status` + `/dev/tty0` updates, one-shot `nextBoot` consumption, and crash-mode hold guard.
+  - Added REST endpoints `GET/PUT /v1/boot/config`, `GET /v1/boot/targets`, `POST /v1/boot/hold`, `POST /v1/power/reset`, and `updateBootConfig: true` on `POST /v1/boot/target/stage`, updating `/v1/capabilities` and `api/v1/openapi.yaml`.
+  - Verified with `cargo fmt`, `cargo clippy -D warnings`, 76/76 workspace unit tests, live QEMU UEFI E2E (`scripts/test-qemu-bootloader.sh`) on both `aarch64` and `x86_64`, and rebuilt `build/x86_64/soft-bmc-baremetal-dev.efi`.
+  - Updated [doc/plans/README.md](plans/README.md), [doc/index.md](index.md), [doc/architecture/control-plane.md](architecture/control-plane.md), [doc/runbooks/usb-bootstrap.md](runbooks/usb-bootstrap.md), and [doc/status.md](status.md).
+
 ## [2026-12-09] progress | Completed destructive USB auto-installer, distinct consoles & bare-metal Wi-Fi verification
 
 - Completed `soft-bmc-usb-autoflash` ([doc/plans/2026-12-09-usb-auto-installer-and-distinct-consoles.md](plans/2026-12-09-usb-auto-installer-and-distinct-consoles.md)):

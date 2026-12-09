@@ -177,6 +177,7 @@ pub struct EspBootstrapConfig {
     pub usb_install_countdown_secs: Option<u64>,
     pub usb_install_disk: Option<String>,
     pub usb_install_esp_mib: Option<u64>,
+    pub boot_config: Option<crate::boot_config::BootConfig>,
     pub tls: EspTlsMaterials,
 }
 
@@ -797,6 +798,10 @@ pub fn read_esp_bootstrap_config(
                     .filter(|s| !s.trim().is_empty())
             });
 
+    if let Ok(Some(bc)) = crate::boot_config::read_boot_config_from_esp_root(mount_point) {
+        cfg.boot_config = Some(bc);
+    }
+
     let _ = unmount_path(mount_point);
     Ok(cfg)
 }
@@ -860,6 +865,56 @@ pub fn mount_vfat_ro(dev: &Path, target: &Path) -> Result<(), String> {
 #[cfg(not(target_os = "linux"))]
 pub fn mount_vfat_ro(_dev: &Path, _target: &Path) -> Result<(), String> {
     Err("mounting ESP is only supported on Linux".to_string())
+}
+
+#[cfg(target_os = "linux")]
+pub fn mount_vfat_rw(dev: &Path, target: &Path) -> Result<(), String> {
+    use std::ffi::CString;
+
+    std::fs::create_dir_all(target)
+        .map_err(|e| format!("failed to create mount dir {}: {e}", target.display()))?;
+    let c_dev = CString::new(dev.to_string_lossy().as_bytes()).map_err(|e| e.to_string())?;
+    let c_target = CString::new(target.to_string_lossy().as_bytes()).map_err(|e| e.to_string())?;
+    let c_fs = CString::new("vfat").unwrap();
+    let rc = unsafe {
+        libc::mount(
+            c_dev.as_ptr(),
+            c_target.as_ptr(),
+            c_fs.as_ptr(),
+            0,
+            std::ptr::null(),
+        )
+    };
+    if rc != 0 {
+        let err = std::io::Error::last_os_error();
+        return Err(format!(
+            "mount({}, {}, vfat, rw) failed: {err}",
+            dev.display(),
+            target.display()
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn mount_vfat_rw(_dev: &Path, _target: &Path) -> Result<(), String> {
+    Err("mounting ESP is only supported on Linux".to_string())
+}
+
+/// Atomically persist `/soft-bmc/boot-config.json` onto the given ESP partition
+/// (mounts vfat read-write briefly, writes temp + fsync + rename, unmounts immediately).
+pub fn write_esp_boot_config(
+    esp_part: &Path,
+    mount_point: &Path,
+    cfg: &crate::boot_config::BootConfig,
+) -> Result<(), String> {
+    cfg.validate()?;
+    mount_vfat_rw(esp_part, mount_point)?;
+    let res = crate::boot_config::write_boot_config_to_esp_root(mount_point, cfg);
+    let umount_res = unmount_path(mount_point);
+    res?;
+    umount_res.map_err(|e| format!("failed to unmount ESP after writing boot-config.json: {e}"))?;
+    Ok(())
 }
 
 #[cfg(target_os = "linux")]

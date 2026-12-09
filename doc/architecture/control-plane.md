@@ -169,16 +169,19 @@ Rust-validated cross-language fixtures live under `api/v1/`
 | `GET /v1/storage/inspect` | `readonly`+ | Strictly passive GPT/LVM/FS inventory with Partition 1 ESP raw SHA-256 attestation and `stateDigest` |
 | `POST /v1/storage/plan` | `readonly`+ | Side-effect-free `StorageTemplate` dry-run reconciliation plan |
 | `POST /v1/storage/apply` | `readonly` (preview) / `admin` (`confirm=true`) | Preview by default; digest-bound (`state_digest`/`plan_digest`) commit with `409` drift/lock protection |
-| `POST /v1/boot/target/stage` | `readonly` (preview) / `admin` (`confirm=true`) | Preview or commit ESP-immutable verified local boot target (`SOFTBMC-BOOT` partition or LV) |
-| `POST /v1/boot/kexec` | `bmc-automation`+ | Strict iPXE or verified local `kexec_file_load` (`deny_unknown_fields`, `409 boot_in_progress` guard) |
+| `GET /v1/boot/config` | `readonly`+ | Inspect persisted `/soft-bmc/boot-config.json` (`defaultTarget`, one-shot `nextBoot`, `autoBootTimeoutSecs`) |
+| `PUT /v1/boot/config` | `admin` | Validate and atomically persist `/soft-bmc/boot-config.json` onto proven non-USB ESP |
+| `GET /v1/boot/targets` | `readonly`+ | Passively inspect staged local `BootTarget` manifest(s) and verification status without touching ESP |
+| `POST /v1/boot/hold` | `bmc-automation`+ | Cancel/pause an active auto-boot countdown and hold in BMC control mode |
+| `POST /v1/boot/target/stage` | `readonly` (preview) / `admin` (`confirm=true`) | Preview or commit ESP-immutable verified local boot target (`SOFTBMC-BOOT` partition or LV; optional `updateBootConfig: true` refreshes `expectedManifestSha256`) |
+| `POST /v1/boot/kexec` | `bmc-automation`+ | Cancel active countdown and run strict iPXE or verified local `kexec_file_load` (`deny_unknown_fields`, `409 boot_in_progress` guard) |
+| `POST /v1/power/reset` | `bmc-automation`+ | Flush filesystems (`sync()`) and cleanly reboot or power off the host |
 
 ### Planned Endpoints (Future Milestones)
 
 | Method & Path | Role | Purpose | Planned `soft-bmc-ctl` Command |
 |---|---|---|---|
 | `GET /v1/diagnostics/dmesg` | `readonly`+ | Kernel ring buffer (`?follow=true` stream) | `soft-bmc-ctl dmesg [-f]` |
-| `PUT /v1/boot/override` | `bmc-automation`+ | Set one-shot or persistent boot target (`Pxe`, `Hdd`, `UefiHttp`, `SoftBMC`) | `soft-bmc-ctl boot override <target>` |
-| `POST /v1/power/reset` | `bmc-automation`+ | Graceful reboot, `kexec` reload of `soft-bmc`, or ACPI power-off | `soft-bmc-ctl power <reboot\|off>` |
 | `POST /v1/uki/update` | `admin` | Stage new UKI into inactive ESP slot (`A`/`B`) with `systemd-boot` `+3` boot count | `soft-bmc-ctl uki upgrade <file.efi>` |
 | `/redfish/v1/*` (optional) | `bmc-automation`+ | Optional Redfish subset (`Systems/1`, `Reset`, `BootSourceOverride`) | Driven by Rufio / BMC Bridge |
 

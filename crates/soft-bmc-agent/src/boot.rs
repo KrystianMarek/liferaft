@@ -1,24 +1,26 @@
 use base64::Engine;
 use ring::signature::{UnparsedPublicKey, ED25519};
 use serde::{Deserialize, Serialize};
+use soft_bmc_core::boot_config::{expand_boot_url, BootTargetEntry};
 use soft_bmc_core::boot_target::{
-    load_verified_local_boot_from_dir, mount_boot_source, resolve_local_boot_source, sha256_hex,
-    unmount_boot_source, validate_sha256_hex, write_staged_local_boot_to_dir, BootArtifactRef,
-    BootTargetError, BootTargetManifest, BootTargetSource, LocalBootTrustAnchor,
-    ResolvedLocalBootSource, BOOT_TARGET_API_VERSION, BOOT_TARGET_KIND,
-    DEFAULT_LOCAL_BOOT_PART_LABEL, DEFAULT_MAX_BOOT_ARTIFACT_BYTES,
+    inspect_boot_target_from_dir, load_verified_local_boot_from_dir, mount_boot_source,
+    resolve_local_boot_source, sha256_hex, unmount_boot_source, validate_sha256_hex,
+    write_staged_local_boot_to_dir, BootArtifactRef, BootTargetError, BootTargetManifest,
+    BootTargetSource, InspectedBootTarget, LocalBootTrustAnchor, ResolvedLocalBootSource,
+    BOOT_TARGET_API_VERSION, BOOT_TARGET_KIND, DEFAULT_LOCAL_BOOT_PART_LABEL,
+    DEFAULT_MAX_BOOT_ARTIFACT_BYTES,
 };
 use soft_bmc_core::cpio::{build_newc_archive, CpioFile};
-use soft_bmc_core::esp::{BootMediaStatus, EspBootstrapConfig};
+use soft_bmc_core::esp::{BootMediaStatus, DiskTransport, EspBootstrapConfig};
 use soft_bmc_core::ipxe::{evaluate, BootSpec, EvalContext, IpxeAction};
 use soft_bmc_core::kexec::kexec_file_load_and_boot;
 use soft_bmc_core::storage::{
-    activate_scoped_vg, deactivate_scoped_vg, inspect_storage, StoragePolicy,
+    activate_scoped_vg, deactivate_scoped_vg, inspect_storage, StoragePolicy, GPT_ESP_TYPE_GUID_STR,
 };
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -26,6 +28,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 pub const DEFAULT_DOWNLOAD_TIMEOUT_SECS: u64 = 600;
 pub const HTTP_CONNECT_TIMEOUT_SECS: u64 = 15;
 pub const HTTP_READ_STALL_TIMEOUT_SECS: u64 = 60;
+pub const SMEE_PROBE_CONNECT_TIMEOUT_SECS: u64 = 4;
+pub const SMEE_PROBE_READ_TIMEOUT_SECS: u64 = 5;
+pub const SMEE_PROBE_MAX_ATTEMPTS: usize = 2;
 
 fn now_unix() -> u64 {
     SystemTime::now()
@@ -43,6 +48,12 @@ pub struct BootStatus {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub scheduled_target: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub countdown_remaining_secs: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub probe_result: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub manifest_sha256: Option<String>,
     pub bytes_downloaded: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -59,6 +70,9 @@ impl Default for BootStatus {
             phase: "idle".to_string(),
             mode: None,
             target: None,
+            scheduled_target: None,
+            countdown_remaining_secs: None,
+            probe_result: None,
             manifest_sha256: None,
             bytes_downloaded: 0,
             started_at_unix: None,
@@ -69,11 +83,48 @@ impl Default for BootStatus {
 }
 
 impl BootStatus {
+    pub fn mark_probing(&mut self, url: &str) {
+        let ts = now_unix();
+        self.phase = "probing".to_string();
+        self.mode = Some("ipxe".to_string());
+        self.target = Some(url.to_string());
+        self.scheduled_target = None;
+        self.countdown_remaining_secs = None;
+        self.probe_result = None;
+        self.started_at_unix = Some(ts);
+        self.updated_at_unix = Some(ts);
+        self.error = None;
+    }
+
+    pub fn set_probe_result(&mut self, result: impl Into<String>) {
+        self.probe_result = Some(result.into());
+        self.updated_at_unix = Some(now_unix());
+    }
+
+    pub fn mark_countdown(&mut self, mode: &str, scheduled_target: &str, remaining_secs: u64) {
+        let ts = now_unix();
+        self.phase = "countdown".to_string();
+        self.mode = Some(mode.to_string());
+        self.target = Some(scheduled_target.to_string());
+        self.scheduled_target = Some(scheduled_target.to_string());
+        self.countdown_remaining_secs = Some(remaining_secs);
+        self.started_at_unix = Some(ts);
+        self.updated_at_unix = Some(ts);
+        self.error = None;
+    }
+
+    pub fn update_countdown(&mut self, remaining_secs: u64) {
+        self.countdown_remaining_secs = Some(remaining_secs);
+        self.updated_at_unix = Some(now_unix());
+    }
+
     pub fn mark_scheduled(&mut self, mode: &str, target: &str) {
         let ts = now_unix();
         self.phase = "scheduled".to_string();
         self.mode = Some(mode.to_string());
         self.target = Some(target.to_string());
+        self.scheduled_target = None;
+        self.countdown_remaining_secs = None;
         self.manifest_sha256 = None;
         self.bytes_downloaded = 0;
         self.started_at_unix = Some(ts);
@@ -84,6 +135,7 @@ impl BootStatus {
     pub fn mark_fetching(&mut self, target: &str) {
         self.phase = "fetching".to_string();
         self.target = Some(target.to_string());
+        self.countdown_remaining_secs = None;
         self.updated_at_unix = Some(now_unix());
     }
 
@@ -95,11 +147,13 @@ impl BootStatus {
     pub fn mark_verifying(&mut self, target: &str) {
         self.phase = "verifying".to_string();
         self.target = Some(target.to_string());
+        self.countdown_remaining_secs = None;
         self.updated_at_unix = Some(now_unix());
     }
 
     pub fn mark_loading(&mut self, manifest_sha: Option<String>) {
         self.phase = "loading".to_string();
+        self.countdown_remaining_secs = None;
         if let Some(sha) = manifest_sha {
             self.manifest_sha256 = Some(sha);
         }
@@ -108,19 +162,69 @@ impl BootStatus {
 
     pub fn mark_booting(&mut self) {
         self.phase = "booting".to_string();
+        self.countdown_remaining_secs = None;
         self.updated_at_unix = Some(now_unix());
     }
 
     pub fn mark_held(&mut self) {
         self.phase = "held".to_string();
+        self.countdown_remaining_secs = None;
+        self.scheduled_target = None;
         self.error = None;
         self.updated_at_unix = Some(now_unix());
     }
 
     pub fn mark_failed(&mut self, err: impl Into<String>) {
         self.phase = "failed".to_string();
+        self.countdown_remaining_secs = None;
+        self.scheduled_target = None;
         self.error = Some(err.into());
         self.updated_at_unix = Some(now_unix());
+    }
+}
+
+/// Shared non-blocking countdown / auto-boot cancellation controller.
+#[derive(Debug, Default)]
+pub struct CountdownControl {
+    active: AtomicBool,
+    cancelled: AtomicBool,
+    generation: AtomicU64,
+}
+
+impl CountdownControl {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Start a new auto-boot/countdown epoch and return its generation token.
+    pub fn begin(&self) -> u64 {
+        self.cancelled.store(false, Ordering::Release);
+        self.active.store(true, Ordering::Release);
+        self.generation.fetch_add(1, Ordering::AcqRel) + 1
+    }
+
+    /// Mark the countdown epoch finished (without flipping `cancelled`).
+    pub fn finish(&self, gen: u64) {
+        if self.generation.load(Ordering::Acquire) == gen {
+            self.active.store(false, Ordering::Release);
+        }
+    }
+
+    /// Cancel any active countdown or startup auto-boot transition.
+    /// Returns `true` if a countdown/auto-boot was actively running.
+    pub fn cancel(&self) -> bool {
+        self.cancelled.store(true, Ordering::Release);
+        self.generation.fetch_add(1, Ordering::AcqRel);
+        self.active.swap(false, Ordering::AcqRel)
+    }
+
+    pub fn is_cancelled(&self, gen: u64) -> bool {
+        self.cancelled.load(Ordering::Acquire) || self.generation.load(Ordering::Acquire) != gen
+    }
+
+    #[cfg(test)]
+    pub fn is_active(&self) -> bool {
+        self.active.load(Ordering::Acquire)
     }
 }
 
@@ -618,8 +722,83 @@ pub enum IpxeRunOutcome {
     Booted,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IpxeProbeOutcome {
+    Script { url: String, body: String },
+    NotAllowed { url: String, status: u16 },
+    Unreachable { url: String, reason: String },
+}
+
+/// Fast, bounded probe for initial iPXE script fetch (e.g., Tinkerbell Smee
+/// `allowPXE` endpoint). Uses a short connect/read timeout (4s/5s, max 2
+/// attempts) and returns instantaneously with 0 retries on HTTP 403/404.
+pub fn probe_ipxe_script(url_template: &str, mac: &str) -> IpxeProbeOutcome {
+    let url = expand_boot_url(url_template, mac, std::env::consts::ARCH);
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(SMEE_PROBE_CONNECT_TIMEOUT_SECS))
+        .timeout_read(Duration::from_secs(SMEE_PROBE_READ_TIMEOUT_SECS))
+        .timeout_write(Duration::from_secs(SMEE_PROBE_READ_TIMEOUT_SECS))
+        .build();
+
+    let mut last_reason = String::new();
+    for attempt in 1..=SMEE_PROBE_MAX_ATTEMPTS {
+        match agent.get(&url).call() {
+            Ok(resp) => {
+                let mut reader = resp.into_reader().take(1024 * 1024);
+                let mut bytes = Vec::new();
+                match reader.read_to_end(&mut bytes) {
+                    Ok(_) => match String::from_utf8(bytes) {
+                        Ok(body) => return IpxeProbeOutcome::Script { url, body },
+                        Err(e) => {
+                            return IpxeProbeOutcome::Unreachable {
+                                url,
+                                reason: format!("invalid UTF-8 from {e}"),
+                            };
+                        }
+                    },
+                    Err(e) => {
+                        last_reason = format!(
+                            "read error (attempt {attempt}/{SMEE_PROBE_MAX_ATTEMPTS}): {e}"
+                        );
+                    }
+                }
+            }
+            Err(ureq::Error::Status(code @ (403 | 404), _)) => {
+                return IpxeProbeOutcome::NotAllowed { url, status: code };
+            }
+            Err(ureq::Error::Status(code, _)) if (400..500).contains(&code) => {
+                return IpxeProbeOutcome::Unreachable {
+                    url,
+                    reason: format!("HTTP {code}"),
+                };
+            }
+            Err(e) => {
+                last_reason = format!("attempt {attempt}/{SMEE_PROBE_MAX_ATTEMPTS} failed: {e}");
+            }
+        }
+        if attempt < SMEE_PROBE_MAX_ATTEMPTS {
+            thread::sleep(Duration::from_millis(500));
+        }
+    }
+    IpxeProbeOutcome::Unreachable {
+        url,
+        reason: last_reason,
+    }
+}
+
 pub fn resolve_ipxe_chain(
     initial_url: &str,
+    mac: &str,
+    overall_timeout: Duration,
+) -> Result<Option<BootSpec>, String> {
+    let expanded = expand_boot_url(initial_url, mac, std::env::consts::ARCH);
+    let script = http_get_text_streaming(&expanded, overall_timeout)?;
+    resolve_ipxe_chain_from_initial(&expanded, &script, mac, overall_timeout)
+}
+
+pub fn resolve_ipxe_chain_from_initial(
+    initial_url: &str,
+    initial_script: &str,
     mac: &str,
     overall_timeout: Duration,
 ) -> Result<Option<BootSpec>, String> {
@@ -628,6 +807,7 @@ pub fn resolve_ipxe_chain(
         .with_var("arch", std::env::consts::ARCH);
 
     let mut current_url = initial_url.to_string();
+    let mut current_script = Some(initial_script.to_string());
     let mut hops = 0usize;
 
     loop {
@@ -635,12 +815,18 @@ pub fn resolve_ipxe_chain(
         if hops > 8 {
             return Err("exceeded maximum iPXE chain hops (8)".to_string());
         }
-        println!("[SOFT-BMC] IPXE_FETCH url={current_url} mac={mac}");
-        let script = http_get_text_streaming(&current_url, overall_timeout)?;
+        let script = match current_script.take() {
+            Some(s) => s,
+            None => {
+                println!("[SOFT-BMC] IPXE_FETCH url={current_url} mac={mac}");
+                http_get_text_streaming(&current_url, overall_timeout)?
+            }
+        };
         match evaluate(&script, &ctx).map_err(|e| format!("iPXE eval error: {e}"))? {
             IpxeAction::Chain { url, .. } => {
-                println!("[SOFT-BMC] IPXE_CHAIN next={url}");
-                current_url = url;
+                let next_url = expand_boot_url(&url, mac, std::env::consts::ARCH);
+                println!("[SOFT-BMC] IPXE_CHAIN next={next_url}");
+                current_url = next_url;
             }
             IpxeAction::Boot(spec) => {
                 for line in &spec.echo_log {
@@ -656,6 +842,24 @@ pub fn resolve_ipxe_chain(
             }
         }
     }
+}
+
+pub fn resolve_local_from_boot_entry(
+    entry: &BootTargetEntry,
+    cfg: &BootRuntimeConfig,
+) -> Result<ResolvedLocalKexec, String> {
+    let default_src = cfg
+        .default_local_source
+        .clone()
+        .unwrap_or_else(|| BootTargetSource {
+            part_label: Some(DEFAULT_LOCAL_BOOT_PART_LABEL.to_string()),
+            ..Default::default()
+        });
+    let req_local = LocalBootRequest {
+        source: Some(entry.effective_local_source(&default_src)),
+        expected_manifest_sha256: entry.expected_manifest_sha256.clone(),
+    };
+    resolve_local_spec(Some(&req_local), cfg)
 }
 
 pub fn prepare_kexec_initrds_and_cmdline(
@@ -716,16 +920,11 @@ pub fn prepare_kexec_initrds_and_cmdline(
     (initrds, final_cmdline)
 }
 
-pub fn execute_ipxe_kexec(
-    initial_url: &str,
-    mac: &str,
+pub fn execute_ipxe_kexec_with_spec(
+    boot_spec: &BootSpec,
     cfg: &BootRuntimeConfig,
     on_progress: &mut dyn FnMut(&str, u64),
 ) -> Result<IpxeRunOutcome, String> {
-    on_progress("fetching", 0);
-    let Some(boot_spec) = resolve_ipxe_chain(initial_url, mac, cfg.download_timeout)? else {
-        return Ok(IpxeRunOutcome::Held);
-    };
     println!("[SOFT-BMC] IPXE_RESOLVED {boot_spec}");
 
     println!("[SOFT-BMC] DOWNLOAD_KERNEL url={}", boot_spec.kernel_url);
@@ -762,6 +961,19 @@ pub fn execute_ipxe_kexec(
     kexec_file_load_and_boot(kernel_bytes, &final_initrds, &final_cmdline)
         .map_err(|e| format!("kexec failed: {e}"))?;
     Ok(IpxeRunOutcome::Booted)
+}
+
+pub fn execute_ipxe_kexec(
+    initial_url: &str,
+    mac: &str,
+    cfg: &BootRuntimeConfig,
+    on_progress: &mut dyn FnMut(&str, u64),
+) -> Result<IpxeRunOutcome, String> {
+    on_progress("fetching", 0);
+    let Some(boot_spec) = resolve_ipxe_chain(initial_url, mac, cfg.download_timeout)? else {
+        return Ok(IpxeRunOutcome::Held);
+    };
+    execute_ipxe_kexec_with_spec(&boot_spec, cfg, on_progress)
 }
 
 pub fn execute_local_kexec(
@@ -879,6 +1091,8 @@ pub struct StageBootTargetRequest {
     pub expected_uki_sha256: Option<String>,
     #[serde(default)]
     pub signature_base64: Option<String>,
+    #[serde(default)]
+    pub update_boot_config: bool,
 }
 
 impl StageBootTargetRequest {
@@ -1204,6 +1418,147 @@ fn download_and_stage_artifacts(
     })
 }
 
+/// Passively scan non-ESP, non-USB internal partitions and active LVs for staged
+/// `soft-bmc-boot/manifest.json` boot targets (mounting read-only briefly and
+/// unmounting immediately).
+pub fn list_staged_local_targets(
+    boot_media: &BootMediaStatus,
+    storage_policy: &StoragePolicy,
+    cfg: &BootRuntimeConfig,
+    expected_manifest_sha256: Option<&str>,
+) -> Result<Vec<InspectedBootTarget>, String> {
+    let state = inspect_storage()?;
+    let mut results = Vec::new();
+    let mount_dir = Path::new("/run/soft-bmc-inspect-target");
+
+    let verify_cb = |msg: &[u8], sig: &[u8]| -> Result<(), String> {
+        let pk = cfg
+            .boot_signing_pubkey
+            .as_deref()
+            .ok_or_else(|| "boot signing public key not configured".to_string())?;
+        verify_ed25519_signature(pk, msg, sig)
+    };
+    let verifier: Option<soft_bmc_core::boot_target::ManifestSignatureVerifier<'_>> =
+        if cfg.boot_signing_pubkey.is_some() {
+            Some(&verify_cb)
+        } else {
+            None
+        };
+    let allow_unsigned = cfg.allow_unsigned_dev && cfg.profile != "prod";
+    let pinned = expected_manifest_sha256.or(cfg.default_local_manifest_sha256.as_deref());
+
+    let booted_usb_disk = boot_media
+        .proven_esp()
+        .filter(|e| e.is_usb_bootstrap)
+        .map(|e| e.disk_path.to_string_lossy().into_owned());
+
+    // 1. Scan non-ESP GPT partitions on internal non-USB disks.
+    for disk in &state.disks {
+        if disk.transport == DiskTransport::Usb {
+            continue;
+        }
+        if booted_usb_disk.as_deref() == Some(disk.path.as_str()) {
+            continue;
+        }
+        if storage_policy
+            .protected_disks
+            .iter()
+            .any(|p| p == &disk.path)
+        {
+            continue;
+        }
+        for part in &disk.partitions {
+            if part.number == 1 || part.type_guid.eq_ignore_ascii_case(GPT_ESP_TYPE_GUID_STR) {
+                continue;
+            }
+            let fs_ok = matches!(
+                part.detected_fs
+                    .as_deref()
+                    .map(str::to_ascii_lowercase)
+                    .as_deref(),
+                Some("ext4" | "ext3" | "ext2" | "xfs" | "vfat" | "fat32" | "fat16")
+            ) || part
+                .name
+                .eq_ignore_ascii_case(DEFAULT_LOCAL_BOOT_PART_LABEL);
+            if !fs_ok {
+                continue;
+            }
+            let dev_path = Path::new(&part.path);
+            if let Ok(fs_type) = mount_boot_source(dev_path, mount_dir, true) {
+                let source = if !part.name.is_empty() {
+                    BootTargetSource {
+                        part_label: Some(part.name.clone()),
+                        ..Default::default()
+                    }
+                } else if !part.part_uuid.is_empty() {
+                    BootTargetSource {
+                        part_uuid: Some(part.part_uuid.clone()),
+                        ..Default::default()
+                    }
+                } else {
+                    BootTargetSource {
+                        device: Some(part.path.clone()),
+                        ..Default::default()
+                    }
+                };
+                if let Some(item) = inspect_boot_target_from_dir(
+                    mount_dir,
+                    source,
+                    part.path.clone(),
+                    fs_type.to_string(),
+                    std::env::consts::ARCH,
+                    pinned,
+                    verifier,
+                    allow_unsigned,
+                ) {
+                    results.push(item);
+                }
+                let _ = unmount_boot_source(mount_dir);
+            }
+        }
+    }
+
+    // 2. Scan active non-protected LVs.
+    for lv in &state.lvs {
+        if !lv.active {
+            continue;
+        }
+        if storage_policy
+            .protected_vgs
+            .iter()
+            .any(|v| v == &lv.vg_name)
+        {
+            continue;
+        }
+        let dev_str = if !lv.path.is_empty() {
+            lv.path.clone()
+        } else {
+            format!("/dev/{}/{}", lv.vg_name, lv.lv_name)
+        };
+        if let Ok(fs_type) = mount_boot_source(Path::new(&dev_str), mount_dir, true) {
+            let source = BootTargetSource {
+                lv: Some(format!("{}/{}", lv.vg_name, lv.lv_name)),
+                ..Default::default()
+            };
+            if let Some(item) = inspect_boot_target_from_dir(
+                mount_dir,
+                source,
+                dev_str,
+                fs_type.to_string(),
+                std::env::consts::ARCH,
+                pinned,
+                verifier,
+                allow_unsigned,
+            ) {
+                results.push(item);
+            }
+            let _ = unmount_boot_source(mount_dir);
+        }
+    }
+
+    Ok(results)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1321,5 +1676,100 @@ mod tests {
         assert!(err.contains("exceeds limit"));
 
         let _ = server.join();
+    }
+
+    #[test]
+    fn smee_probe_distinguishes_200_403_404_and_unreachable_with_mac_expansion() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = thread::spawn(move || {
+            for _ in 0..4 {
+                if let Ok((mut stream, _)) = listener.accept() {
+                    let mut buf = [0u8; 1024];
+                    let n = stream.read(&mut buf).unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let first_line = req.lines().next().unwrap_or("");
+                    let path = first_line.split_whitespace().nth(1).unwrap_or("/");
+                    let (status, body) = if path == "/ipxe/script/aa:bb:cc:dd:ee:ff/auto.ipxe" {
+                        ("HTTP/1.1 200 OK", "#!ipxe\nkernel http://x/vmlinuz\nboot\n")
+                    } else if path.starts_with("/denied") {
+                        ("HTTP/1.1 403 Forbidden", "allowPXE=false")
+                    } else if path.starts_with("/missing") {
+                        ("HTTP/1.1 404 Not Found", "unknown mac")
+                    } else {
+                        ("HTTP/1.1 503 Service Unavailable", "smee down")
+                    };
+                    let resp = format!(
+                        "{status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                }
+            }
+        });
+
+        // 1. HTTP 200 with ${mac} expansion
+        let ok = probe_ipxe_script(
+            &format!("http://127.0.0.1:{port}/ipxe/script/${{mac}}/auto.ipxe"),
+            "AA:BB:CC:DD:EE:FF",
+        );
+        match ok {
+            IpxeProbeOutcome::Script { url, body } => {
+                assert!(url.ends_with("/ipxe/script/aa:bb:cc:dd:ee:ff/auto.ipxe"));
+                assert!(body.starts_with("#!ipxe"));
+            }
+            other => panic!("expected Script, got {other:?}"),
+        }
+
+        // 2. HTTP 403 -> instant NotAllowed (0 retries)
+        let denied = probe_ipxe_script(
+            &format!("http://127.0.0.1:{port}/denied/${{mac}}"),
+            "aa:bb:cc:dd:ee:ff",
+        );
+        assert!(matches!(
+            denied,
+            IpxeProbeOutcome::NotAllowed { status: 403, .. }
+        ));
+
+        // 3. HTTP 404 -> instant NotAllowed (0 retries)
+        let missing = probe_ipxe_script(
+            &format!("http://127.0.0.1:{port}/missing/${{mac}}"),
+            "aa:bb:cc:dd:ee:ff",
+        );
+        assert!(matches!(
+            missing,
+            IpxeProbeOutcome::NotAllowed { status: 404, .. }
+        ));
+
+        // 4. Connection refused -> Unreachable
+        let unused_port = {
+            let l = TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap().port()
+        };
+        let down = probe_ipxe_script(
+            &format!("http://127.0.0.1:{unused_port}/ipxe/script/${{mac}}/auto.ipxe"),
+            "aa:bb:cc:dd:ee:ff",
+        );
+        assert!(matches!(down, IpxeProbeOutcome::Unreachable { .. }));
+
+        drop(server);
+    }
+
+    #[test]
+    fn countdown_control_tracks_generations_and_cancellation() {
+        let ctrl = CountdownControl::new();
+        assert!(!ctrl.is_active());
+        let g1 = ctrl.begin();
+        assert!(ctrl.is_active());
+        assert!(!ctrl.is_cancelled(g1));
+        assert!(ctrl.cancel());
+        assert!(!ctrl.is_active());
+        assert!(ctrl.is_cancelled(g1));
+        assert!(!ctrl.cancel());
+        let g2 = ctrl.begin();
+        assert!(g2 > g1);
+        assert!(!ctrl.is_cancelled(g2));
+        ctrl.finish(g2);
+        assert!(!ctrl.is_active());
     }
 }

@@ -1,7 +1,7 @@
 ARCH ?= aarch64
 PROFILE ?= dev
 
-.PHONY: help lint test-unit build-uki build-disk build-usb flash-usb qemu-boot test-qemu-generic test-qemu-talos test-qemu-crash-generic test-qemu-crash-talos test-qemu-lvm test-qemu-usb test-qemu-usb-install test-qemu-prod-mtls test-qemu-boot-target clean
+.PHONY: help lint test-unit build-uki build-disk build-usb flash-usb qemu-boot test-qemu-generic test-qemu-talos test-qemu-crash-generic test-qemu-crash-talos test-qemu-lvm test-qemu-usb test-qemu-usb-install test-qemu-prod-mtls test-qemu-boot-target test-qemu-bootloader clean
 
 help:
 	@echo "soft-bmc development & QEMU virtual target pipeline"
@@ -18,6 +18,7 @@ help:
 	@echo "  make test-qemu-lvm ARCH=...        E2E QEMU test: LVM partitioning, OS positioning, resize & Talos hybrid"
 	@echo "  make test-qemu-usb ARCH=x86_64     E2E QEMU test: USB bootstrap image + NVMe + e1000e + key-only SSH"
 	@echo "  make test-qemu-prod-mtls ARCH=...  E2E QEMU test: prod fail-closed (no PKI) + HTTPS mTLS + OU RBAC"
+	@echo "  make test-qemu-bootloader ARCH=... E2E QEMU test: Smee allowPXE pull, persistent boot-config, countdown & hold"
 
 lint:
 	cargo fmt --all -- --check
@@ -72,6 +73,9 @@ test-qemu-prod-mtls:
 
 test-qemu-boot-target:
 	./scripts/test-qemu-boot-target.sh $(ARCH)
+
+test-qemu-bootloader:
+	./scripts/test-qemu-bootloader.sh $(ARCH)
 
 clean:
 	rm -rf build/
