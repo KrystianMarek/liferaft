@@ -130,6 +130,8 @@ pub struct BootTargetManifest {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub initrds: Vec<BootArtifactRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dtb: Option<BootArtifactRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cmdline: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extra_cmdline: Option<String>,
@@ -198,6 +200,9 @@ impl BootTargetManifest {
                     "manifest must specify either 'uki' or 'kernel'".to_string(),
                 ));
             }
+        }
+        if let Some(ref dtb) = self.dtb {
+            validate_artifact_ref(dtb, "dtb")?;
         }
         Ok(())
     }
@@ -472,6 +477,7 @@ pub struct VerifiedLocalBootPayload {
     pub manifest_sha256: String,
     pub kernel: Vec<u8>,
     pub initrds: Vec<Vec<u8>>,
+    pub dtb: Option<Vec<u8>>,
     pub cmdline: String,
 }
 
@@ -597,6 +603,19 @@ pub fn load_verified_local_boot_from_dir(
     manifest.validate(expected_arch)?;
 
     let boot_dir = mount_root.join(BOOT_TARGET_DIR);
+    let dtb = if let Some(ref dtb_ref) = manifest.dtb {
+        let bytes = read_confined_file(&boot_dir, &dtb_ref.path, max_artifact_bytes)?;
+        let actual = sha256_hex(&bytes);
+        if actual != dtb_ref.sha256.to_ascii_lowercase() {
+            return Err(BootTargetError::VerificationFailed(format!(
+                "dtb '{}' SHA-256 mismatch: expected {}, got {actual}",
+                dtb_ref.path, dtb_ref.sha256
+            )));
+        }
+        Some(bytes)
+    } else {
+        None
+    };
     if let Some(ref uki_ref) = manifest.uki {
         let uki_bytes = read_confined_file(&boot_dir, &uki_ref.path, max_artifact_bytes)?;
         let actual = sha256_hex(&uki_bytes);
@@ -623,6 +642,7 @@ pub fn load_verified_local_boot_from_dir(
             manifest_sha256,
             kernel: assets.linux,
             initrds: vec![assets.initrd],
+            dtb,
             cmdline,
         });
     }
@@ -668,6 +688,7 @@ pub fn load_verified_local_boot_from_dir(
         manifest_sha256,
         kernel,
         initrds,
+        dtb,
         cmdline,
     })
 }
@@ -686,6 +707,8 @@ pub struct InspectedBootTarget {
     pub kernel: Option<BootArtifactRef>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub initrds: Vec<BootArtifactRef>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dtb: Option<BootArtifactRef>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cmdline: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -729,6 +752,7 @@ pub fn inspect_boot_target_from_dir(
                 uki: None,
                 kernel: None,
                 initrds: Vec::new(),
+                dtb: None,
                 cmdline: None,
                 extra_cmdline: None,
                 manifest_sha256,
@@ -780,6 +804,13 @@ pub fn inspect_boot_target_from_dir(
         for initrd_ref in &manifest.initrds {
             if missing_err.is_none() {
                 if let Err(e) = check_exists(&initrd_ref.path) {
+                    missing_err = Some(e);
+                }
+            }
+        }
+        if missing_err.is_none() {
+            if let Some(ref dtb_ref) = manifest.dtb {
+                if let Err(e) = check_exists(&dtb_ref.path) {
                     missing_err = Some(e);
                 }
             }
@@ -837,6 +868,7 @@ pub fn inspect_boot_target_from_dir(
         uki: manifest.uki,
         kernel: manifest.kernel,
         initrds: manifest.initrds,
+        dtb: manifest.dtb,
         cmdline: manifest.cmdline,
         extra_cmdline: manifest.extra_cmdline,
         manifest_sha256,
@@ -1259,6 +1291,7 @@ mod tests {
 
         let kernel = b"FAKE_LINUX_KERNEL_BYTES";
         let initrd = b"FAKE_INITRD_CPIO_BYTES";
+        let dtb = b"FAKE_FDT_DTB_BYTES";
         let manifest = BootTargetManifest {
             api_version: BOOT_TARGET_API_VERSION.to_string(),
             kind: BOOT_TARGET_KIND.to_string(),
@@ -1273,6 +1306,10 @@ mod tests {
                 path: "initramfs.xz".to_string(),
                 sha256: sha256_hex(initrd),
             }],
+            dtb: Some(BootArtifactRef {
+                path: "board.dtb".to_string(),
+                sha256: sha256_hex(dtb),
+            }),
             cmdline: Some("talos.platform=metal console=ttyS0".to_string()),
             extra_cmdline: Some("no5lvl".to_string()),
         };
@@ -1281,7 +1318,11 @@ mod tests {
             &dir,
             "x86_64",
             &manifest,
-            &[("vmlinuz", kernel), ("initramfs.xz", initrd)],
+            &[
+                ("vmlinuz", kernel),
+                ("initramfs.xz", initrd),
+                ("board.dtb", dtb),
+            ],
             Some(b"SIG_BYTES"),
         )
         .unwrap();
@@ -1296,6 +1337,7 @@ mod tests {
         .unwrap();
         assert_eq!(loaded.kernel, kernel);
         assert_eq!(loaded.initrds, vec![initrd.to_vec()]);
+        assert_eq!(loaded.dtb.as_deref(), Some(dtb.as_slice()));
         assert_eq!(loaded.cmdline, "talos.platform=metal console=ttyS0 no5lvl");
 
         // Signature verifier callback works

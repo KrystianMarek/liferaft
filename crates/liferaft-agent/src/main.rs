@@ -1489,6 +1489,7 @@ fn run_boot_plan(
     match plan {
         ResolvedKexecPlan::Ipxe {
             url,
+            dtb_url,
             fallback_local,
         } => {
             {
@@ -1517,7 +1518,7 @@ fn run_boot_plan(
                     _ => {}
                 }
             };
-            match execute_ipxe_kexec(&url, mac, boot_cfg, &mut on_progress) {
+            match execute_ipxe_kexec(&url, dtb_url.as_deref(), mac, boot_cfg, &mut on_progress) {
                 Ok(IpxeRunOutcome::Booted) => {}
                 Ok(IpxeRunOutcome::Held) => {
                     if let Some(local_spec) = fallback_local {
@@ -2901,6 +2902,7 @@ fn handle_http_request(
             let (mode_str, target_str, resp_payload) = match &plan {
                 ResolvedKexecPlan::Ipxe {
                     url,
+                    dtb_url: _,
                     fallback_local,
                 } => (
                     "ipxe",

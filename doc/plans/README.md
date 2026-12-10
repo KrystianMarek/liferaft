@@ -23,6 +23,7 @@ This directory contains implementation plans, feature roadmaps, and design docum
 | [2026-12-09-usb-auto-installer-and-distinct-consoles.md](2026-12-09-usb-auto-installer-and-distinct-consoles.md) | Destructive USB auto-installer with build-time Enter/auto guard, auto-reboot, distinct USB vs internal-ESP console screens & removal of `/v1/bootstrap/install` (`liferaft-usb-autoflash`) | Complete | 2026-12-09 |
 | [2026-12-09-bootloader-smee-pull-and-countdown.md](2026-12-09-bootloader-smee-pull-and-countdown.md) | Phase 1.1 bootloader: Smee-direct `allowPXE` pull, persistent `/liferaft/boot-config.json`, 30s offline countdown, `/v1/boot/hold`, `/v1/boot/targets` & `/v1/power/reset` (`liferaft-bootloader`) | Complete | 2026-12-09 |
 | [2026-12-10-rpi5-uefi-bringup.md](2026-12-10-rpi5-uefi-bringup.md) | Raspberry Pi 5 EFI-only U-Boot UEFI + custom `rpi-6.12.y` 4K/`VA_BITS=48` UKI + GPIO 6/8/10 serial SD image & hardware validation (`liferaft-arch-arm64`) | Complete | 2026-12-10 |
+| [2026-12-10-per-target-dtb-kexec.md](2026-12-10-per-target-dtb-kexec.md) | Per-target Device Tree (`dtb`) `kexec_load` support with live FDT board-property merge & RPi 5 CaptainOS kernel parity (`liferaft-per-target-dtb`) | Planning | 2026-12-10 |
 
 Status vocabulary: `Planning` → `Approved` → `Active` → `Complete` / `Superseded` / `Parked` / `Disabled`.
 

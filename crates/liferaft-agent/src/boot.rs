@@ -11,7 +11,7 @@ use liferaft_core::boot_target::{
 use liferaft_core::cpio::{build_newc_archive, CpioFile};
 use liferaft_core::esp::{BootMediaStatus, DiskTransport, EspBootstrapConfig};
 use liferaft_core::ipxe::{evaluate, BootSpec, EvalContext, IpxeAction};
-use liferaft_core::kexec::kexec_file_load_and_boot;
+use liferaft_core::kexec::{kexec_file_load_and_boot, kexec_load_with_dtb_and_boot};
 use liferaft_core::storage::{
     activate_scoped_vg, deactivate_scoped_vg, inspect_storage, StoragePolicy, GPT_ESP_TYPE_GUID_STR,
 };
@@ -444,6 +444,8 @@ pub struct KexecRequest {
     #[serde(default)]
     pub use_default_ipxe_url: Option<bool>,
     #[serde(default)]
+    pub dtb_url: Option<String>,
+    #[serde(default)]
     pub local: Option<LocalBootRequest>,
     #[serde(default)]
     pub fallback_to_local: Option<bool>,
@@ -459,6 +461,7 @@ pub struct ResolvedLocalKexec {
 pub enum ResolvedKexecPlan {
     Ipxe {
         url: String,
+        dtb_url: Option<String>,
         fallback_local: Option<ResolvedLocalKexec>,
     },
     Local(ResolvedLocalKexec),
@@ -540,8 +543,14 @@ pub fn resolve_kexec_request(
                 None
             };
 
+            let dtb_url = match req.dtb_url {
+                Some(ref u) => Some(validate_http_url(u, "dtbUrl")?),
+                None => None,
+            };
+
             Ok(ResolvedKexecPlan::Ipxe {
                 url,
+                dtb_url,
                 fallback_local,
             })
         }
@@ -925,6 +934,15 @@ pub fn execute_ipxe_kexec_with_spec(
     cfg: &BootRuntimeConfig,
     on_progress: &mut dyn FnMut(&str, u64),
 ) -> Result<IpxeRunOutcome, String> {
+    execute_ipxe_kexec_with_spec_and_dtb(boot_spec, None, cfg, on_progress)
+}
+
+pub fn execute_ipxe_kexec_with_spec_and_dtb(
+    boot_spec: &BootSpec,
+    dtb_url: Option<&str>,
+    cfg: &BootRuntimeConfig,
+    on_progress: &mut dyn FnMut(&str, u64),
+) -> Result<IpxeRunOutcome, String> {
     println!("[LIFERAFT] IPXE_RESOLVED {boot_spec}");
 
     println!("[LIFERAFT] DOWNLOAD_KERNEL url={}", boot_spec.kernel_url);
@@ -947,24 +965,43 @@ pub fn execute_ipxe_kexec_with_spec(
         initrds.push(blob);
     }
 
+    let dtb_bytes = if let Some(url) = dtb_url {
+        println!("[LIFERAFT] DOWNLOAD_DTB url={url}");
+        let blob =
+            http_get_bytes_streaming(url, cfg.download_timeout, cfg.max_artifact_bytes, |n| {
+                on_progress("fetching", n)
+            })?;
+        println!("[LIFERAFT] DOWNLOADED_DTB bytes={}", blob.len());
+        Some(blob)
+    } else {
+        None
+    };
+
     on_progress("loading", 0);
     let (final_initrds, final_cmdline) =
         prepare_kexec_initrds_and_cmdline(initrds, &boot_spec.cmdline);
     println!(
-        "[LIFERAFT] KEXEC_LOAD mode=ipxe kernel_bytes={} initrd_count={} cmdline={}",
+        "[LIFERAFT] KEXEC_LOAD mode=ipxe kernel_bytes={} initrd_count={} dtb_bytes={} cmdline={}",
         kernel_bytes.len(),
         final_initrds.len(),
+        dtb_bytes.as_ref().map_or(0, Vec::len),
         final_cmdline
     );
 
     on_progress("booting", 0);
-    kexec_file_load_and_boot(kernel_bytes, &final_initrds, &final_cmdline)
-        .map_err(|e| format!("kexec failed: {e}"))?;
+    if let Some(ref dtb) = dtb_bytes {
+        kexec_load_with_dtb_and_boot(kernel_bytes, &final_initrds, dtb, &final_cmdline)
+            .map_err(|e| format!("kexec with dtb failed: {e}"))?;
+    } else {
+        kexec_file_load_and_boot(kernel_bytes, &final_initrds, &final_cmdline)
+            .map_err(|e| format!("kexec failed: {e}"))?;
+    }
     Ok(IpxeRunOutcome::Booted)
 }
 
 pub fn execute_ipxe_kexec(
     initial_url: &str,
+    dtb_url: Option<&str>,
     mac: &str,
     cfg: &BootRuntimeConfig,
     on_progress: &mut dyn FnMut(&str, u64),
@@ -973,7 +1010,7 @@ pub fn execute_ipxe_kexec(
     let Some(boot_spec) = resolve_ipxe_chain(initial_url, mac, cfg.download_timeout)? else {
         return Ok(IpxeRunOutcome::Held);
     };
-    execute_ipxe_kexec_with_spec(&boot_spec, cfg, on_progress)
+    execute_ipxe_kexec_with_spec_and_dtb(&boot_spec, dtb_url, cfg, on_progress)
 }
 
 pub fn execute_local_kexec(
@@ -1045,27 +1082,34 @@ pub fn execute_local_kexec(
 
     let payload = load_result?;
     println!(
-        "[LIFERAFT] LOCAL_BOOT_VERIFIED name={} manifest_sha256={} kernel_bytes={} initrd_count={}",
+        "[LIFERAFT] LOCAL_BOOT_VERIFIED name={} manifest_sha256={} kernel_bytes={} initrd_count={} dtb_bytes={}",
         payload.manifest.name,
         payload.manifest_sha256,
         payload.kernel.len(),
-        payload.initrds.len()
+        payload.initrds.len(),
+        payload.dtb.as_ref().map_or(0, Vec::len)
     );
 
     on_phase("loading", Some(payload.manifest_sha256.clone()));
     let (final_initrds, final_cmdline) =
         prepare_kexec_initrds_and_cmdline(payload.initrds, &payload.cmdline);
     println!(
-        "[LIFERAFT] KEXEC_LOAD mode=local name={} kernel_bytes={} initrd_count={} cmdline={}",
+        "[LIFERAFT] KEXEC_LOAD mode=local name={} kernel_bytes={} initrd_count={} dtb_bytes={} cmdline={}",
         payload.manifest.name,
         payload.kernel.len(),
         final_initrds.len(),
+        payload.dtb.as_ref().map_or(0, Vec::len),
         final_cmdline
     );
 
     on_phase("booting", Some(payload.manifest_sha256));
-    kexec_file_load_and_boot(payload.kernel, &final_initrds, &final_cmdline)
-        .map_err(|e| format!("local kexec failed: {e}"))
+    if let Some(ref dtb) = payload.dtb {
+        kexec_load_with_dtb_and_boot(payload.kernel, &final_initrds, dtb, &final_cmdline)
+            .map_err(|e| format!("local kexec with dtb failed: {e}"))
+    } else {
+        kexec_file_load_and_boot(payload.kernel, &final_initrds, &final_cmdline)
+            .map_err(|e| format!("local kexec failed: {e}"))
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1082,6 +1126,8 @@ pub struct StageBootTargetRequest {
     #[serde(default)]
     pub initrd_urls: Vec<String>,
     #[serde(default)]
+    pub dtb_url: Option<String>,
+    #[serde(default)]
     pub cmdline: Option<String>,
     #[serde(default)]
     pub extra_cmdline: Option<String>,
@@ -1089,6 +1135,8 @@ pub struct StageBootTargetRequest {
     pub expected_kernel_sha256: Option<String>,
     #[serde(default)]
     pub expected_uki_sha256: Option<String>,
+    #[serde(default)]
+    pub expected_dtb_sha256: Option<String>,
     #[serde(default)]
     pub signature_base64: Option<String>,
     #[serde(default)]
@@ -1132,8 +1180,14 @@ impl StageBootTargetRequest {
         if let Some(ref sha) = self.expected_kernel_sha256 {
             validate_sha256_hex(sha, "expectedKernelSha256").map_err(|e| e.to_string())?;
         }
+        if let Some(ref u) = self.dtb_url {
+            validate_http_url(u, "dtbUrl")?;
+        }
         if let Some(ref sha) = self.expected_uki_sha256 {
             validate_sha256_hex(sha, "expectedUkiSha256").map_err(|e| e.to_string())?;
+        }
+        if let Some(ref sha) = self.expected_dtb_sha256 {
+            validate_sha256_hex(sha, "expectedDtbSha256").map_err(|e| e.to_string())?;
         }
         Ok(())
     }
@@ -1260,6 +1314,32 @@ fn download_and_stage_artifacts(
 ) -> Result<StageResult, (&'static str, String)> {
     let mut owned_artifacts: Vec<(String, Vec<u8>)> = Vec::new();
 
+    let dtb_ref = if let Some(ref dtb_url) = req.dtb_url {
+        let dtb_bytes = http_get_bytes_streaming(
+            dtb_url,
+            cfg.download_timeout,
+            cfg.max_artifact_bytes,
+            |_| {},
+        )
+        .map_err(|e| ("HTTP/1.1 502 Bad Gateway", e))?;
+        let dtb_sha = sha256_hex(&dtb_bytes);
+        if let Some(ref exp) = req.expected_dtb_sha256 {
+            if !dtb_sha.eq_ignore_ascii_case(exp) {
+                return Err((
+                    "HTTP/1.1 422 Unprocessable Entity",
+                    format!("downloaded DTB SHA-256 mismatch: expected {exp}, got {dtb_sha}"),
+                ));
+            }
+        }
+        owned_artifacts.push(("board.dtb".to_string(), dtb_bytes));
+        Some(BootArtifactRef {
+            path: "board.dtb".to_string(),
+            sha256: dtb_sha,
+        })
+    } else {
+        None
+    };
+
     let manifest = if let Some(ref uki_url) = req.uki_url {
         let uki_bytes = http_get_bytes_streaming(
             uki_url,
@@ -1289,6 +1369,7 @@ fn download_and_stage_artifacts(
             }),
             kernel: None,
             initrds: Vec::new(),
+            dtb: dtb_ref,
             cmdline: None,
             extra_cmdline: req.extra_cmdline.clone(),
         }
@@ -1354,6 +1435,7 @@ fn download_and_stage_artifacts(
                 sha256: kernel_sha,
             }),
             initrds: initrd_refs,
+            dtb: dtb_ref,
             cmdline,
             extra_cmdline: req.extra_cmdline.clone(),
         }
@@ -1612,6 +1694,7 @@ mod tests {
             resolved,
             ResolvedKexecPlan::Ipxe {
                 url: "http://10.0.2.2:8080/auto.ipxe".to_string(),
+                dtb_url: None,
                 fallback_local: None,
             }
         );

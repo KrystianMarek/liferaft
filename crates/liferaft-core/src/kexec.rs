@@ -19,6 +19,10 @@ pub enum KexecError {
     Io(#[from] std::io::Error),
     #[error("kexec_file_load failed: {0}")]
     Syscall(String),
+    #[error("FDT merge failed: {0}")]
+    Fdt(String),
+    #[error("kexec tool failed: {0}")]
+    Tool(String),
     #[error("kexec_file_load is only supported on Linux")]
     UnsupportedOs,
 }
@@ -195,6 +199,124 @@ pub fn kexec_file_load_and_boot(
     Ok(())
 }
 
+/// Load a Linux kernel + optional combined initrd + explicit DTB + cmdline via
+/// `/sbin/kexec -l` (classic `SYS_kexec_load`, which accepts `--dtb=` on
+/// `aarch64`), then execute `reboot(KEXEC)`.
+///
+/// When `/sys/firmware/fdt` is readable, runtime board properties (memory map,
+/// reserved-memory including TF-A, UEFI handoff tables, factory Ethernet MAC,
+/// and firmware-enabled PCIe/UART ports) are merged from the live FDT into the
+/// target DTB before loading.
+#[cfg(target_os = "linux")]
+pub fn kexec_load_with_dtb_and_boot(
+    kernel_bytes: Vec<u8>,
+    initrd_blobs: &[Vec<u8>],
+    dtb_bytes: &[u8],
+    cmdline: &str,
+) -> Result<(), KexecError> {
+    use std::io::Write;
+    use std::path::Path;
+    use std::process::Command;
+
+    preflight_x86_la57_check()?;
+
+    let kernel = normalize_kernel_image(kernel_bytes)?;
+    let final_dtb = match std::fs::read("/sys/firmware/fdt") {
+        Ok(live_fdt) => {
+            let merged = crate::fdt::merge_live_board_fdt(dtb_bytes, &live_fdt)
+                .map_err(|e| KexecError::Fdt(e.to_string()))?;
+            println!(
+                "[LIFERAFT] FDT_MERGED target_dtb_bytes={} live_fdt_bytes={} merged_dtb_bytes={}",
+                dtb_bytes.len(),
+                live_fdt.len(),
+                merged.len()
+            );
+            merged
+        }
+        Err(err) => {
+            println!(
+                "[LIFERAFT] FDT_MERGE_SKIPPED reason={} using raw target_dtb_bytes={}",
+                err,
+                dtb_bytes.len()
+            );
+            dtb_bytes.to_vec()
+        }
+    };
+
+    let kexec_bin = if Path::new("/sbin/kexec").exists() {
+        "/sbin/kexec"
+    } else if Path::new("/usr/sbin/kexec").exists() {
+        "/usr/sbin/kexec"
+    } else {
+        "kexec"
+    };
+
+    let stage_dir = Path::new("/run/liferaft-kexec");
+    let _ = std::fs::remove_dir_all(stage_dir);
+    std::fs::create_dir_all(stage_dir)?;
+
+    let kernel_path = stage_dir.join("kernel");
+    let initrd_path = stage_dir.join("initrd");
+    let dtb_path = stage_dir.join("board.dtb");
+
+    let load_res = (|| -> Result<(), KexecError> {
+        std::fs::write(&kernel_path, &kernel)?;
+        std::fs::write(&dtb_path, &final_dtb)?;
+
+        let mut cmd = Command::new(kexec_bin);
+        cmd.arg("-l")
+            .arg(&kernel_path)
+            .arg(format!("--dtb={}", dtb_path.display()));
+
+        if !initrd_blobs.is_empty() {
+            let combined = combine_initrds(initrd_blobs);
+            std::fs::write(&initrd_path, &combined)?;
+            cmd.arg(format!("--initrd={}", initrd_path.display()));
+        }
+        if !cmdline.is_empty() {
+            cmd.arg(format!("--command-line={cmdline}"));
+        }
+
+        let output = cmd
+            .output()
+            .map_err(|e| KexecError::Tool(format!("failed to execute {kexec_bin} -l: {e}")))?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            return Err(KexecError::Tool(format!(
+                "{kexec_bin} -l exited with {}: stdout='{}' stderr='{}'",
+                output.status,
+                stdout.trim(),
+                stderr.trim()
+            )));
+        }
+        Ok(())
+    })();
+
+    let _ = std::fs::remove_dir_all(stage_dir);
+    load_res?;
+
+    println!(
+        "[LIFERAFT] KEXEC_LOAD_DTB_OK normalized_kernel_bytes={} merged_dtb_bytes={} invoking reboot(KEXEC)...",
+        kernel.len(),
+        final_dtb.len()
+    );
+    let _ = std::io::stdout().flush();
+    let _ = std::io::stderr().flush();
+    unsafe {
+        libc::sync();
+        let r = libc::reboot(libc::LINUX_REBOOT_CMD_KEXEC);
+        if r != 0 {
+            let err = std::io::Error::last_os_error();
+            return Err(KexecError::Syscall(format!(
+                "reboot(LINUX_REBOOT_CMD_KEXEC) failed: {err}"
+            )));
+        }
+    }
+
+    Ok(())
+}
+
 /// Arm a crash kernel into the reserved `crashkernel=` region using
 /// `memfd_create` + `SYS_kexec_file_load(..., KEXEC_FILE_ON_CRASH)`.
 ///
@@ -303,6 +425,16 @@ fn create_memfd(name: &str, data: &[u8]) -> Result<libc::c_int, KexecError> {
 pub fn kexec_file_load_and_boot(
     _kernel_bytes: Vec<u8>,
     _initrd_blobs: &[Vec<u8>],
+    _cmdline: &str,
+) -> Result<(), KexecError> {
+    Err(KexecError::UnsupportedOs)
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn kexec_load_with_dtb_and_boot(
+    _kernel_bytes: Vec<u8>,
+    _initrd_blobs: &[Vec<u8>],
+    _dtb_bytes: &[u8],
     _cmdline: &str,
 ) -> Result<(), KexecError> {
     Err(KexecError::UnsupportedOs)

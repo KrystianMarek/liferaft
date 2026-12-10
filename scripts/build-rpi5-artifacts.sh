@@ -188,7 +188,10 @@ docker run --rm \
     ./scripts/config --enable CONFIG_EFI_VARS_PSTORE
     ./scripts/config --enable CONFIG_DMI
 
-    # kexec_file_load + crashkernel /proc/vmcore
+    # kexec_load (CONFIG_KEXEC requires PM_SLEEP_SMP -> CONFIG_SUSPEND on arm64)
+    # + kexec_file_load + crashkernel /proc/vmcore
+    ./scripts/config --enable CONFIG_SUSPEND
+    ./scripts/config --enable CONFIG_PM_SLEEP
     ./scripts/config --enable CONFIG_KEXEC
     ./scripts/config --enable CONFIG_KEXEC_CORE
     ./scripts/config --enable CONFIG_KEXEC_FILE
@@ -235,6 +238,29 @@ docker run --rm \
     ./scripts/config --enable CONFIG_USB_HID
     ./scripts/config --enable CONFIG_HID_GENERIC
 
+    # Built-in CaptainOS / containerd filesystem & networking features so this
+    # kernel can also boot CaptainOS initramfs-trixie-full-aarch64 without module skew.
+    ./scripts/config --enable CONFIG_SQUASHFS
+    ./scripts/config --enable CONFIG_OVERLAY_FS
+    ./scripts/config --enable CONFIG_FUSE_FS
+    ./scripts/config --enable CONFIG_VETH
+    ./scripts/config --enable CONFIG_BRIDGE
+    ./scripts/config --enable CONFIG_BRIDGE_NETFILTER
+    ./scripts/config --enable CONFIG_NF_TABLES
+    ./scripts/config --enable CONFIG_NF_NAT
+    ./scripts/config --enable CONFIG_IP_NF_IPTABLES
+    ./scripts/config --enable CONFIG_NETFILTER_XTABLES
+    ./scripts/config --enable CONFIG_NETFILTER_XT_NAT
+    ./scripts/config --enable CONFIG_NETFILTER_XT_MATCH_ADDRTYPE
+    ./scripts/config --enable CONFIG_NETFILTER_XT_MATCH_CONNTRACK
+    ./scripts/config --enable CONFIG_NETFILTER_XT_TARGET_MASQUERADE
+    ./scripts/config --enable CONFIG_MEMCG
+    ./scripts/config --enable CONFIG_CGROUP_PIDS
+    ./scripts/config --enable CONFIG_CGROUP_CPUACCT
+    ./scripts/config --enable CONFIG_CGROUP_DEVICE
+    ./scripts/config --enable CONFIG_CGROUP_FREEZER
+    ./scripts/config --enable CONFIG_BLK_CGROUP
+
     # RPi 5 is wired Ethernet-only (RP1 macb); disable Broadcom Wi-Fi and expose EEPROM blconfig nvmem.
     ./scripts/config --disable CONFIG_BRCMFMAC
     ./scripts/config --enable CONFIG_NVMEM_RMEM
@@ -253,7 +279,10 @@ docker run --rm \
       "CONFIG_ARM64_VA_BITS=48" \
       "CONFIG_EFI_STUB=y" \
       "CONFIG_EFI_ZBOOT=y" \
+      "CONFIG_KEXEC=y" \
       "CONFIG_KEXEC_FILE=y" \
+      "CONFIG_SQUASHFS=y" \
+      "CONFIG_OVERLAY_FS=y" \
       "CONFIG_CRASH_DUMP=y" \
       "CONFIG_PROC_VMCORE=y" \
       "CONFIG_BLK_DEV_DM=y" \

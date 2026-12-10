@@ -3,6 +3,7 @@ pub mod boot_target;
 pub mod bootstrap;
 pub mod cpio;
 pub mod esp;
+pub mod fdt;
 pub mod gpt;
 pub mod ipxe;
 pub mod kexec;
