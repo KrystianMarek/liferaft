@@ -3990,23 +3990,14 @@ fn init_early_linux() {
             std::env::set_var("PATH", "/sbin:/usr/sbin:/bin:/usr/bin");
         }
 
-        let dirs = [
-            "/proc",
-            "/sys",
-            "/sys/fs/pstore",
-            "/dev",
-            "/dev/pts",
-            "/run",
-            "/run/lvm",
-            "/run/lock/lvm",
-            "/mnt",
-            "/tmp",
-            "/etc",
-        ];
+        let dirs = ["/proc", "/sys", "/dev", "/run", "/mnt", "/tmp", "/etc"];
         for d in dirs {
             let _ = std::fs::create_dir_all(d);
         }
 
+        // Create each mountpoint immediately before mounting so nested mountpoints
+        // (e.g. /dev/pts inside devtmpfs, /sys/fs/pstore inside sysfs) are not
+        // hidden by mounting their parent virtual filesystem.
         let mounts = [
             ("proc", "/proc", "proc"),
             ("sysfs", "/sys", "sysfs"),
@@ -4017,6 +4008,7 @@ fn init_early_linux() {
             ("pstore", "/sys/fs/pstore", "pstore"),
         ];
         for (src, dst, fstype) in mounts {
+            let _ = std::fs::create_dir_all(dst);
             let c_src = CString::new(src).unwrap();
             let c_dst = CString::new(dst).unwrap();
             let c_fs = CString::new(fstype).unwrap();
@@ -4029,6 +4021,9 @@ fn init_early_linux() {
                     std::ptr::null(),
                 );
             }
+        }
+        for d in ["/run/lvm", "/run/lock/lvm"] {
+            let _ = std::fs::create_dir_all(d);
         }
 
         if Path::new("/sbin/init-modules.sh").exists() {
