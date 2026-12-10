@@ -8,7 +8,12 @@ set -euo pipefail
 
 ARCH="${1:-aarch64}"
 PROFILE="${LIFERAFT_PROFILE:-dev}"
-TARGET="${LIFERAFT_TARGET:-qemu}"
+BOARD="${LIFERAFT_BOARD:-generic}"
+if [ "${BOARD}" = "rpi5" ]; then
+  TARGET="${LIFERAFT_TARGET:-baremetal}"
+else
+  TARGET="${LIFERAFT_TARGET:-qemu}"
+fi
 if [ "${TARGET}" = "baremetal" ]; then
   IPXE_URL="${LIFERAFT_IPXE_URL-}"
   WAIT_ONLY="${LIFERAFT_WAIT:-1}"
@@ -42,19 +47,37 @@ case "${TARGET}" in
     ;;
 esac
 
+case "${BOARD}" in
+  generic|rpi5) ;;
+  *)
+    echo "Unsupported LIFERAFT_BOARD: ${BOARD} (expected generic or rpi5)" >&2
+    exit 1
+    ;;
+esac
+
+if [ "${BOARD}" = "rpi5" ] && [ "${ARCH}" != "aarch64" ]; then
+  echo "ERROR: LIFERAFT_BOARD=rpi5 requires ARCH=aarch64" >&2
+  exit 1
+fi
+
 case "${ARCH}" in
   aarch64)
     DOCKER_PLATFORM="linux/arm64"
     RUST_TARGET="aarch64-unknown-linux-musl"
     EFI_STUB="/usr/lib/systemd/boot/efi/linuxaa64.efi.stub"
-    if [ "${TARGET}" = "baremetal" ]; then
+    if [ "${BOARD}" = "rpi5" ]; then
+      CONSOLE_ARG="console=tty0 console=ttyAMA0,115200"
+      EXTRA_KARGS="earlycon=pl011,mmio32,0x1f00030000"
+      DEFAULT_CUSTOM_KERNEL=".cache/rpi5/vmlinuz.efi"
+    elif [ "${TARGET}" = "baremetal" ]; then
       CONSOLE_ARG="console=tty0 console=ttyAMA0,115200"
       EXTRA_KARGS="modprobe.blacklist=nouveau,nvidia,amdgpu"
+      DEFAULT_CUSTOM_KERNEL=".cache/talos/${TALOS_VERSION}/vmlinuz-arm64"
     else
       CONSOLE_ARG="console=ttyAMA0,115200"
       EXTRA_KARGS=""
+      DEFAULT_CUSTOM_KERNEL=".cache/talos/${TALOS_VERSION}/vmlinuz-arm64"
     fi
-    DEFAULT_CUSTOM_KERNEL=".cache/talos/${TALOS_VERSION}/vmlinuz-arm64"
     ;;
   x86_64)
     DOCKER_PLATFORM="linux/amd64"
@@ -82,6 +105,19 @@ BUILDER_IMAGE="liferaft-builder:${ARCH}"
 OUT_DIR="build/${ARCH}"
 
 mkdir -p "${REPO_ROOT}/${OUT_DIR}"
+RPI5_MOD_ARGS=()
+RPI5_KVER=""
+if [ "${BOARD}" = "rpi5" ]; then
+  if [ ! -f "${REPO_ROOT}/.cache/rpi5/vmlinuz.efi" ] || [ ! -f "${REPO_ROOT}/.cache/rpi5/kver" ]; then
+    echo "ERROR: Missing RPi 5 artifacts in .cache/rpi5/. Run ./scripts/build-rpi5-artifacts.sh first." >&2
+    exit 1
+  fi
+  RPI5_KVER="$(cat "${REPO_ROOT}/.cache/rpi5/kver")"
+  if [ -d "${REPO_ROOT}/.cache/rpi5/modules" ]; then
+    RPI5_MOD_ARGS=(-v "${REPO_ROOT}/.cache/rpi5/modules:/tmp/rpi5-modroot:ro")
+  fi
+fi
+
 if [ -z "${LIFERAFT_KERNEL}" ] && [ -n "${DEFAULT_CUSTOM_KERNEL}" ] && [ -f "${REPO_ROOT}/${DEFAULT_CUSTOM_KERNEL}" ]; then
   LIFERAFT_KERNEL="${DEFAULT_CUSTOM_KERNEL}"
 fi
@@ -112,15 +148,18 @@ if [ -n "${LIFERAFT_PKI_DIR}" ]; then
   PKI_EMBEDDED="1"
 fi
 
-echo "==> Building liferaft UKI (${ARCH}, target=${TARGET}, profile=${PROFILE}, embedded_pki=${PKI_EMBEDDED}) inside ${BUILDER_IMAGE}..."
+echo "==> Building liferaft UKI (${ARCH}, board=${BOARD}, target=${TARGET}, profile=${PROFILE}, embedded_pki=${PKI_EMBEDDED}) inside ${BUILDER_IMAGE}..."
 docker run --rm \
   --platform "${DOCKER_PLATFORM}" \
   -v "${REPO_ROOT}:/workspace" \
   -v "liferaft-cargo-cache-${ARCH}:/usr/local/cargo/registry" \
   -v "liferaft-target-cache-${ARCH}:/tmp/cargo-target" \
   ${PKI_MOUNT_ARGS[@]+"${PKI_MOUNT_ARGS[@]}"} \
+  ${RPI5_MOD_ARGS[@]+"${RPI5_MOD_ARGS[@]}"} \
   -w /workspace \
   -e "ARCH=${ARCH}" \
+  -e "BOARD=${BOARD}" \
+  -e "RPI5_KVER=${RPI5_KVER}" \
   -e "PROFILE=${PROFILE}" \
   -e "TARGET=${TARGET}" \
   -e "RUST_TARGET=${RUST_TARGET}" \
@@ -151,7 +190,13 @@ docker run --rm \
     DEB_KERNEL="${CLOUD_KERNEL:-${FULL_KERNEL}}"
     DEB_KVER="$(basename "${DEB_KERNEL}" | sed "s/^vmlinuz-//")"
 
-    if [ -n "${LIFERAFT_KERNEL:-}" ] && [ -f "${LIFERAFT_KERNEL}" ]; then
+    MOD_ROOT="/"
+    if [ "${BOARD}" = "rpi5" ] && [ -n "${LIFERAFT_KERNEL:-}" ] && [ -f "${LIFERAFT_KERNEL}" ]; then
+      KERNEL="${LIFERAFT_KERNEL}"
+      KVER="${RPI5_KVER}"
+      MOD_ROOT="/tmp/rpi5-modroot"
+      echo "Using custom RPi 5 UKI kernel: ${KERNEL} (kver=${KVER})"
+    elif [ -n "${LIFERAFT_KERNEL:-}" ] && [ -f "${LIFERAFT_KERNEL}" ]; then
       KERNEL="${LIFERAFT_KERNEL}"
       KVER=""
       echo "Using custom UKI kernel: ${KERNEL} (generic target kernel: ${DEB_KERNEL})"
@@ -282,9 +327,9 @@ LVMCONF
     ln -sf /usr/bin/kmod "${ROOTFS}/sbin/modprobe"
     copy_libs /usr/bin/kmod
 
-    if [ -n "${KVER}" ] && [ -d "/lib/modules/${KVER}" ]; then
+    MOD_SRC="${MOD_ROOT%/}/lib/modules/${KVER}"
+    if [ -n "${KVER}" ] && [ -d "${MOD_SRC}" ]; then
       mkdir -p "${ROOTFS}/lib/modules/${KVER}"
-      MOD_SRC="/lib/modules/${KVER}"
       MOD_DST="${ROOTFS}/lib/modules/${KVER}"
       for f in modules.order modules.builtin modules.builtin.modinfo; do
         [ -f "${MOD_SRC}/${f}" ] && cp -f "${MOD_SRC}/${f}" "${MOD_DST}/${f}"
@@ -295,14 +340,15 @@ LVMCONF
         # Wi-Fi crypto transforms (ccm/cmac/gcm/ghash/seqiv/michael_mic) are requested dynamically
         # by mac80211 at key installation time, so modprobe --show-depends mac80211 does not pull them.
         WIFI_CRYPTO_MODS="ccm cmac gcm ghash_generic ghash_clmulni_intel seqiv echainiv michael_mic aesni_intel sha256_ssse3 aes_ce_blk aes_ce_cipher ghash_ce sha2_ce af_alg algif_hash algif_skcipher algif_aead"
-        BM_MODS="nvme nvme_core ahci libahci sd_mod sr_mod usb_storage uas xhci_pci xhci_hcd ehci_pci ehci_hcd ohci_pci uhci_hcd usbhid hid_generic hid_multitouch e1000e e1000 igb igc ixgbe r8169 r8152 cdc_ether cdc_ncm ax88179_178a asix aqc111 smsc95xx alx tg3 bnx2 simpledrm efifb fbcon atkbd i8042 psmouse crc32c_intel ${WIFI_CRYPTO_MODS} rfkill cfg80211 mac80211 iwlwifi iwlmvm iwldvm ath9k ath10k_pci ath11k_pci rtw88_pci rtw88_8822ce brcmfmac mt7921e"
+        RPI5_MODS="macb pcie_brcmstb sdhci_brcmstb mmc_block brcmfmac brcmfmac-cyw brcmfmac-wcc brcmfmac-bca brcmutil"
+        BM_MODS="nvme nvme_core ahci libahci sd_mod sr_mod usb_storage uas xhci_pci xhci_hcd ehci_pci ehci_hcd ohci_pci uhci_hcd usbhid hid_generic hid_multitouch e1000e e1000 igb igc ixgbe r8169 r8152 cdc_ether cdc_ncm ax88179_178a asix aqc111 smsc95xx alx tg3 bnx2 simpledrm efifb fbcon atkbd i8042 psmouse crc32c_intel ${WIFI_CRYPTO_MODS} ${RPI5_MODS} rfkill cfg80211 mac80211 iwlwifi iwlmvm iwldvm ath9k ath10k_pci ath11k_pci rtw88_pci rtw88_8822ce mt7921e"
         ALL_MODS="${BASE_MODS} ${BM_MODS}"
       else
         ALL_MODS="${BASE_MODS}"
       fi
 
       for mod in ${ALL_MODS}; do
-        for dep in $(modprobe -S "${KVER}" --show-depends "${mod}" 2>/dev/null | awk "/^insmod / {print \$2}"); do
+        for dep in $(modprobe -d "${MOD_ROOT}" -S "${KVER}" --show-depends "${mod}" 2>/dev/null | awk "/^insmod / {print \$2}"); do
           rel="${dep#*/lib/modules/${KVER}/}"
           mkdir -p "${MOD_DST}/$(dirname "${rel}")"
           cp -f "${dep}" "${MOD_DST}/${rel}"
@@ -340,11 +386,13 @@ LVMCONF
     if [ "${TARGET}" = "baremetal" ]; then
       cat > "${ROOTFS}/sbin/init-modules.sh" <<'"'"'MODSH'"'"'
 #!/bin/busybox sh
-for m in xhci_pci ehci_pci usb_storage uas sd_mod nvme ahci virtio_pci virtio_mmio virtio_blk virtio_scsi virtio_rng efivarfs vfat nls_cp437 nls_ascii nls_utf8 dm_mod crc32c_generic ext4 xfs simpledrm efifb fbcon i8042 atkbd usbhid hid_generic e1000e e1000 igb igc ixgbe r8169 r8152 cdc_ether cdc_ncm ax88179_178a asix tg3 virtio_net ccm cmac gcm ghash_generic seqiv michael_mic aesni_intel rfkill cfg80211 mac80211 iwlwifi iwlmvm; do
+for m in xhci_pci ehci_pci usb_storage uas sd_mod nvme ahci mmc_block sdhci_brcmstb pcie_brcmstb macb virtio_pci virtio_mmio virtio_blk virtio_scsi virtio_rng efivarfs vfat nls_cp437 nls_ascii nls_utf8 dm_mod crc32c_generic ext4 xfs simpledrm efifb fbcon i8042 atkbd usbhid hid_generic e1000e e1000 igb igc ixgbe r8169 r8152 cdc_ether cdc_ncm ax88179_178a asix tg3 virtio_net ccm cmac gcm ghash_generic seqiv michael_mic aesni_intel aes_ce_blk ghash_ce sha2_ce rfkill cfg80211 mac80211 iwlwifi iwlmvm brcmfmac brcmfmac-cyw brcmfmac-wcc brcmfmac-bca; do
   /sbin/modprobe -b "$m" 2>/dev/null || true
 done
-for alias in $(/bin/busybox cat /sys/bus/pci/devices/*/modalias 2>/dev/null); do
-  /sbin/modprobe -b "$alias" 2>/dev/null || true
+for bus in pci platform sdio; do
+  for alias in $(/bin/busybox cat /sys/bus/"$bus"/devices/*/modalias 2>/dev/null); do
+    /sbin/modprobe -b "$alias" 2>/dev/null || true
+  done
 done
 /bin/busybox sleep 1
 for alias in $(/bin/busybox cat /sys/bus/usb/devices/*/modalias 2>/dev/null); do
@@ -363,7 +411,11 @@ MODSH
 
     (cd "${ROOTFS}" && find . | cpio -o -H newc --quiet | zstd -19 -T0 > "${WORK}/initramfs.cpio.zst")
 
-    CMDLINE="${CONSOLE_ARG} ${EXTRA_KARGS} quiet loglevel=4 liferaft.profile=${PROFILE} liferaft.wait=${WAIT_ONLY}"
+    if [ "${BOARD}" = "rpi5" ]; then
+      CMDLINE="${CONSOLE_ARG} ${EXTRA_KARGS} loglevel=7 liferaft.profile=${PROFILE} liferaft.wait=${WAIT_ONLY}"
+    else
+      CMDLINE="${CONSOLE_ARG} ${EXTRA_KARGS} quiet loglevel=4 liferaft.profile=${PROFILE} liferaft.wait=${WAIT_ONLY}"
+    fi
     if [ -n "${IPXE_URL}" ]; then
       CMDLINE="${CMDLINE} liferaft.ipxe_url=${IPXE_URL}"
     fi
@@ -371,7 +423,9 @@ MODSH
       CMDLINE="${CMDLINE} liferaft.allow_insecure_dev_api=1"
     fi
 
-    if [ "${TARGET}" = "baremetal" ]; then
+    if [ "${BOARD}" = "rpi5" ]; then
+      UKI_OUT="${OUT_DIR}/liferaft-rpi5-${PROFILE}.efi"
+    elif [ "${TARGET}" = "baremetal" ]; then
       UKI_OUT="${OUT_DIR}/liferaft-baremetal-${PROFILE}.efi"
     else
       UKI_OUT="${OUT_DIR}/liferaft-${PROFILE}.efi"

@@ -178,24 +178,11 @@ Original pre-spike notes retained for context:
 
 ### 5. EFI-Only Uniformity on `arm64` Platforms (Initial Test Target: Raspberry Pi 5)
 
-- Standard `arm64` UEFI servers/workstations boot UKIs natively, whereas
-  popular `arm64` SBCs such as Raspberry Pi 5 (`BCM2712`, our current initial
-  `arm64` test and optimization target) boot natively via EEPROM +
-  `config.txt` rather than UEFI.
-- To preserve strict EFI-only uniformity on Raspberry Pi 5, the board requires
-  UEFI firmware on its boot media/EEPROM. Upstream `worproject/rpi5-uefi` was
-  archived in February 2025 (tested only on early BCM2712 C1 boards, with known
-  issues on D0 silicon and newer EEPROM firmware), so active evaluation targets
-  maintained EDK2 forks (such as `farjanatech/rpi5-uefi` with BCM2712 D0 and
-  CM5 support) alongside U-Boot UEFI. Note that upstream U-Boot through
-  `v2026.07` enables PCIe enumeration in `rpi_arm64_defconfig` but lacks
-  `CONFIG_NVME_PCI` and Pi 5 inbound PCIe DMA translation for native NVMe boot
-  without patches (microSD-staged UEFI + NVMe root/LVM or patched U-Boot is
-  required).
-- `liferaft-arch-arm64` must validate which firmware path preserves NVMe, PCIe,
-  Ethernet, Device Tree / ACPI, multicore `kexec`, and `kexec -p` crash
-  kernels cleanly across C1/D0 boards under generic Linux and Talos — or document
-  any board-specific caveats.
+> **Status: Research complete (Leaning U-Boot UEFI), hardware validation next** — see [ARM64 UEFI Bring-Up Feasibility (RPi 5 & DGX Spark)](arm64-rpi5-uefi-feasibility.md) and [RPi 5 Bring-Up Plan](../plans/2026-12-10-rpi5-uefi-bringup.md).
+>
+> - **Firmware leaning:** Upstream **U-Boot `v2026.10`** (`rpi_arm64_defconfig` + `CONFIG_NVME_PCI=y` / `CONFIG_BOOTMETH_EFILOADER=y`) already includes BCM2712 PCIe inbound DMA translation in `drivers/pci/pcie_brcmstb.c`, supports both C1 and D0 silicon, aligns with Talos (`siderolabs/sbc-raspberrypi v0.3.0`), and launches `EFI/BOOT/BOOTAA64.EFI` (`systemd-boot`) -> Type #2 UKI cleanly. EDK2 `rpi5-uefi` forks (`worproject` archived, `farjanatech` 404, `eotics-com` active) lack EEPROM NVRAM, have partial ACPI quirks, and hard-code firmware serial output to the 3-pin JST-SH debug header (`UART10`).
+> - **Kernel leaning:** Stock Debian Trixie 6.12 lacks RPi 5 BCM2712/RP1 support, and mainline Linux through `7.3` lacks RP1 `UART0` DT nodes (GPIO 8/10 `ttyAMA0`). First hardware bring-up uses custom `raspberrypi/linux` (`rpi-6.12.y`, `4K` pages + `VA_BITS=48` + `EFI_STUB` + `KEXEC_FILE` + `CRASH_DUMP`) with `config.txt` configured for GPIO 6/8/10 `ttyAMA0`; physical `kexec` and `kexec -p` validation on silicon is next.
+> - **NVIDIA DGX Spark (GB10):** Native UEFI + ACPI + SMBIOS (Secure Boot on by default); a 4 KB `VA_BITS=48` `liferaft` UKI with `mlx5_core` + `nvme` can boot natively and `kexec` into either 4 KB or 64 KB Ubuntu DGX OS kernels.
 
 ### 6. Self-Managing CAPI + Tinkerbell (`CAPT`) + Talos
 

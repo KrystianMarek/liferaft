@@ -6,19 +6,18 @@ the live work queue, run `bd ready` and `bd status`.
 
 _Last updated: 2026-12-10_
 
-Nothing is claimed in `bd` (`in_progress` is empty). Phase 0 spikes that can
-run in QEMU are done. What remains of `liferaft-arch` is research and design,
-not implementation.
+Phase 0 QEMU spikes are done. `liferaft-arch-arm64` is now claimed for
+Raspberry Pi 5 hardware bring-up and `arm64` UEFI feasibility research.
 
 ## In Progress
 
-- _none claimed._
+- `liferaft-arch-arm64` (P2, under `liferaft-arch`) — Raspberry Pi 5 EFI-only UEFI + `arm64` UKI / `kexec` / `crashkernel` feasibility & hardware bring-up (M1 + M2 complete: U-Boot `v2026.10` + `raspberrypi/linux` `6.12.121` 4K/`VA_BITS=48` UKI + serial-enabled microSD image built; ready for physical RPi 5 Gates 1–3).
 
 ## Open work (`bd ready` / blocked)
 
 Phase 0 leftovers (parent epic `liferaft-arch`, still open, 4/6 children closed):
 
-1. `liferaft-arch-arm64` (P2) — Raspberry Pi 5 / generic `arm64` UEFI UKI + `kexec`/crashkernel feasibility. Not started.
+1. `liferaft-arch-arm64` (P2) — Raspberry Pi 5 / generic `arm64` UEFI UKI + `kexec`/crashkernel feasibility. **In progress** (primary-source research & RPi 5 serial bring-up).
 2. `liferaft-arch-capi` (P2, assignee Krystian Marek) — CAPI + Tinkerbell (`CAPT`) + Talos self-management and Rufio BMC surface. Not started. `started_at` is set from an earlier claim; `bd ready` still lists it, and there is no design page yet.
 
 Ready, not part of Phase 0:
@@ -28,7 +27,7 @@ Ready, not part of Phase 0:
 - `liferaft-uki-upgrade` (P2) — signature/SHA-256 verified UKI upgrade from a running target OS.
 - `liferaft-crash-upload` (P2 epic) — two-tier crash upload to `liferaft-crash-analyzer` inside a 512M `crashkernel` budget. Ready children: `liferaft-crash-upload-uki`, `liferaft-crash-upload-context`. `liferaft-crash-upload-agent` is blocked on those two; `liferaft-crash-upload-qemu-test` is blocked on the agent.
 
-`bd status` on 2026-12-10: 31 issues, 14 open, 0 in progress, 4 blocked, 17 closed, 10 ready.
+`bd status` on 2026-12-10: 31 issues, 13 open, 1 in progress (`liferaft-arch-arm64`), 4 blocked, 17 closed, 9 ready.
 
 ## Done Recently
 

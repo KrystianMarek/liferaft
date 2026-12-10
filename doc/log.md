@@ -13,6 +13,15 @@ Timeline: `grep "^## \[" doc/log.md | head`.
 
 ---
 
+## [2026-12-10] ingest | Primary-source `arm64` / Raspberry Pi 5 UEFI research & bring-up plan (`liferaft-arch-arm64`)
+
+- Claimed `liferaft-arch-arm64` in `bd` and published primary-source research in [doc/considerations/arm64-rpi5-uefi-feasibility.md](considerations/arm64-rpi5-uefi-feasibility.md):
+  - Recommended upstream **U-Boot `v2026.10` UEFI** (`rpi_arm64_defconfig` + NVMe/EFI fragment) over EDK2 `rpi5-uefi` forks (`worproject` archived, `farjanatech` 404, `eotics-com` active but hard-coded to JST-SH `UART10` and missing EEPROM NVRAM). Confirmed `drivers/pci/pcie_brcmstb.c` in upstream U-Boot already supports BCM2712 inbound PCIe DMA translation.
+  - Identified that stock Debian Trixie 6.12 lacks RPi 5 BCM2712/RP1 support and upstream mainline Linux (through `7.3`) omits RP1 `UART0` DT nodes for GPIO pins 8/10 (`ttyAMA0`), recommending custom `raspberrypi/linux` (`rpi-6.12.y`, `4K` + `VA_BITS=48` + `EFI_STUB` + `KEXEC_FILE` + `CRASH_DUMP`) for initial GPIO 6/8/10 bring-up.
+  - Documented NVIDIA DGX Spark (GB10) native UEFI/ACPI, Secure Boot, and 4K/64K `kexec` compatibility.
+- Drafted implementation plan [doc/plans/2026-12-10-rpi5-uefi-bringup.md](plans/2026-12-10-rpi5-uefi-bringup.md) awaiting user approval before writing build scripts.
+- Updated [doc/considerations/boot-crash-and-capi-risks.md](considerations/boot-crash-and-capi-risks.md), [doc/considerations/README.md](considerations/README.md), [doc/plans/README.md](plans/README.md), [doc/index.md](index.md), and [doc/status.md](status.md).
+
 ## [2026-12-10] lint | Wiki sync with `bd`
 
 Overall: 🟢 Green

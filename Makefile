@@ -1,7 +1,7 @@
 ARCH ?= aarch64
 PROFILE ?= dev
 
-.PHONY: help lint test-unit build-uki build-disk build-usb build-usb-img flash-usb qemu-boot test-qemu-generic test-qemu-talos test-qemu-crash-generic test-qemu-crash-talos test-qemu-lvm test-qemu-usb test-qemu-usb-install test-qemu-prod-mtls test-qemu-boot-target test-qemu-bootloader clean
+.PHONY: help lint test-unit build-uki build-disk build-usb build-usb-img build-rpi5-artifacts build-rpi5-sd flash-usb qemu-boot test-qemu-generic test-qemu-talos test-qemu-crash-generic test-qemu-crash-talos test-qemu-lvm test-qemu-usb test-qemu-usb-install test-qemu-prod-mtls test-qemu-boot-target test-qemu-bootloader clean
 
 help:
 	@echo "liferaft development & QEMU virtual target pipeline"
@@ -10,6 +10,8 @@ help:
 	@echo "  make build-disk ARCH=aarch64|x86_64 Build EFI-only GRUB-less GPT ESP disk"
 	@echo "  make build-usb ARCH=x86_64|aarch64 Build hermetic bare-metal UKI + USB image (CI/QEMU)"
 	@echo "  make build-usb-img ARCH=x86_64     Build operator USB .img with defaults (.secret/wifi, SSH key)"
+	@echo "  make build-rpi5-artifacts          Build & cache RPi 5 U-Boot UEFI + 4K/VA_BITS=48 kernel"
+	@echo "  make build-rpi5-sd PROFILE=dev     Build flashable RPi 5 microSD .img (GPIO 6/8/10 serial)"
 	@echo "  make flash-usb ARCH=x86_64|aarch64 Auto-detect USB drive, flash, verify SHA-256 & eject"
 	@echo "  make qemu-boot ARCH=aarch64|x86_64 Boot QEMU UEFI virtual target interactively"
 	@echo "  make test-qemu-generic ARCH=...    E2E QEMU test: UKI -> iPXE -> kexec generic Linux"
@@ -40,6 +42,12 @@ build-usb:
 
 build-usb-img:
 	./scripts/build-usb.sh --arch $(ARCH) --profile $(PROFILE)
+
+build-rpi5-artifacts:
+	./scripts/build-rpi5-artifacts.sh
+
+build-rpi5-sd:
+	./scripts/build-rpi5-sd-image.sh --profile $(PROFILE)
 
 flash-usb:
 	./scripts/flash-usb.sh --arch $(ARCH) --profile $(PROFILE)
