@@ -2,7 +2,7 @@
 
 A **Rust**-implemented, Unified Kernel Image (UKI) based software BMC for
 **consumer-grade UEFI hardware that has no built-in BMC and no BIOS/UEFI iPXE**.
-Formerly `soft-bmc` (renamed 2026-12-10). It targets **`amd64` (`x86_64`)** and
+It targets **`amd64` (`x86_64`)** and
 **`arm64` (`aarch64`)** on an **EFI-only, GRUB-less** path. Raspberry Pi 5 is
 the planned first `arm64` SBC, not a board that has been brought up yet.
 
