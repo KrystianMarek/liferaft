@@ -1,4 +1,4 @@
-# Source: Architectural Direction for `soft-bmc`
+# Source: Architectural Direction for `liferaft`
 
 - **Date:** 2026-12-06
 - **Origin:** Follow-up architectural direction (sanitized for public publication)
@@ -8,15 +8,15 @@
 
 1. **OS-agnostic iPXE fronting:** Front iPXE and `kexec` into **any compatible
    Linux** served by an iPXE server (with Talos Linux targeted as a first-class
-   example Kubernetes node OS, not a hardcoded assumption in `soft-bmc`).
+   example Kubernetes node OS, not a hardcoded assumption in `liferaft`).
 2. **Modern boot solution — EFI + iPXE only (GRUB-less):** Target UEFI
    exclusively; eliminate legacy BIOS and GRUB from the boot chain.
-3. **Storage & LVM management in UKI:** `soft-bmc` handles drive partitioning
+3. **Storage & LVM management in UKI:** `liferaft` handles drive partitioning
    into LVM, positioning the main OS, and resizing partitions/LVs as needed via
    a **generic LVM partitioning template**.
 4. **Access profiles (Talos pattern):** Default to SSH in **dev mode** and an
    authenticated API in **production mode**.
-5. **Implementation language:** **Rust** for `soft-bmc`.
+5. **Implementation language:** **Rust** for `liferaft`.
 6. **Workflow:** Keep documentation and issue tracking (`bd`) in sync as work
    proceeds.
 

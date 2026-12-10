@@ -6,7 +6,7 @@
 
 ## Key Clarification
 
-- Production `soft-bmc` builds do **not** need a web UI/web app.
+- Production `liferaft` builds do **not** need a web UI/web app.
 - Production access defaults to an authenticated **REST API** on the UKI paired
   with a **dedicated CLI client** (following the Talos pattern), while dev mode
   defaults to SSH access for bring-up and debugging.

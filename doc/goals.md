@@ -81,8 +81,7 @@ Epic: `liferaft-arch`
   auto-flash), Wi-Fi bootstrap, storage safety, HTTPS mTLS, versioned REST
   contract, and the Phase 1.1 bootloader (Smee `allowPXE` pull, persistent
   boot config, 30s countdown).
-- **2026-12-10:** Renamed the project from `soft-bmc` to `liferaft`
-  (`1d7bef7`). Same day, closed `liferaft-crash-net-esp` (crash-mode ESP config
+- **2026-12-10:** Closed `liferaft-crash-net-esp` (crash-mode ESP config
   and late USB NIC discovery, verified on a ThinkPad T490s).
 
 ## Related

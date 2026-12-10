@@ -1,4 +1,4 @@
-# Source: Initial Vision for `soft-bmc`
+# Source: Initial Vision for `liferaft`
 
 - **Date:** 2026-12-06
 - **Origin:** Project founding brief (sanitized for public publication)

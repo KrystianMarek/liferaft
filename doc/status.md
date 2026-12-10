@@ -226,14 +226,6 @@ external wait.
 
 ## Also landed, easy to miss
 
-- **2026-12-10 rename** (`1d7bef7`): `soft-bmc` → `liferaft` across crates, env
-  vars, kernel cmdline, ESP paths, UKI names, `liferaft.io/v1alpha1` schemas,
-  and the `bd` prefix. Immutable sources under `doc/sources/` still say
-  `soft-bmc` on purpose. Two closed ticket titles
-  (`liferaft-usb-install`, `liferaft-usb-bootstrap`) and several closed
-  descriptions still use the old name; they are historical. Two **open**
-  tickets (`liferaft-controller-client`, `liferaft-controller-research`) were
-  updated in this lint pass to say `LIFERAFT-BOOT` instead of `SOFTBMC-BOOT`.
 - Operator USB wrapper `scripts/build-usb.sh` (`make build-usb-img`) and
   [doc/runbooks/build-usb-image.md](runbooks/build-usb-image.md).
 

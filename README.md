@@ -107,7 +107,7 @@ make test-qemu-usb ARCH=x86_64
 | `scripts/`, `tools/builder/` | UKI, ESP, and USB image builds, plus the QEMU harness |
 | `doc/` | Design wiki (start at [doc/index.md](doc/index.md)) |
 
-Runtime names after the rename: `LIFERAFT_*` env vars, `liferaft.*` kernel
+Runtime names: `LIFERAFT_*` env vars, `liferaft.*` kernel
 cmdline, `/etc/liferaft`, ESP `/liferaft/`, `EFI/Linux/liferaft-*.efi`, and
 partition labels `LIFERAFT-BOOT`, `LIFERAFT-USB`, `LIFERAFTESP`.
 
