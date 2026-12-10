@@ -13,6 +13,14 @@ Timeline: `grep "^## \[" doc/log.md | head`.
 
 ---
 
+## [2026-12-10] progress | Fixed crash-mode network discovery & read-only ESP config reload (`soft-bmc-crash-net-esp`)
+
+- Completed `soft-bmc-crash-net-esp` (`crates/soft-bmc-agent/src/main.rs`):
+  - Loaded read-only ESP bootstrap config (`/soft-bmc/config.env`, `wifi.env`, `authorized_keys`, `pki/*`) in `softbmc.mode=crash` while keeping `boot_media=CrashRecovery` so all storage/ESP write endpoints remain hard-blocked.
+  - Re-scanned wired interfaces on every carrier-wait tick (`discover_wired_ifaces_with_carrier`) to catch late-arriving USB-C NICs (RTL8153) after `reset_devices`, disabled QEMU SLIRP `10.0.2.15/24` fallback in crash mode when no wired carrier exists, and enabled `5s` background network retry.
+  - Verified with `make lint`, `make test-unit` (`78/78` passing), `make test-qemu-crash-generic ARCH=x86_64 CRASHKERNEL=192M` (`PASS` in `26s` with `ESP_CONFIG_LOADED` + `mode=crash booted_disk=unknown`), and live bare-metal ThinkPad T490s Gate 3 panic drill with `crashkernel=384M` (`12s` API/SSH recovery, `16.6 GB` valid ELF `/proc/vmcore`, `45s` hold, clean `POST /v1/power/reset` recovery).
+  - Updated [doc/development/2026-12-07-crashkernel-spike.md](development/2026-12-07-crashkernel-spike.md) and [doc/status.md](status.md) with bare-metal `TARGET=baremetal` `crashkernel=384M` sizing guidance (`74.54 MiB` unpacked `.initrd` exceeds `192M` ~`70 MiB` 50% tmpfs rootfs cap).
+
 ## [2026-12-09] progress | Added dedicated USB image build script (`scripts/build-usb.sh`) and runbook
 
 - Added operator-friendly wrapper [`scripts/build-usb.sh`](../scripts/build-usb.sh) (plus `make build-usb-img`) with sensible defaults for `ARCH=x86_64`, `PROFILE=dev`, `SOFT_BMC_USB_INSTALL_GUARD=1`, `SOFT_BMC_ALLOW_INSECURE_DEV_API=1` (dev), and automatic detection of `.secret/wifi`, SSH public keys, and `.secret/pki` (prod), plus `--dry-run` and `--rebuild-uki`.

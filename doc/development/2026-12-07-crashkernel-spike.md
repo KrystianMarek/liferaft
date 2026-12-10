@@ -130,8 +130,9 @@ present in `GET /v1/diagnostics/crash`, and (7) live `dropbear` SSH banner on
 
 ### Recommended `crashkernel=` Defaults
 
-- **`x86_64`:** `crashkernel=128M` is empirically proven with full dev UKI (`192M` or `256M` optional headroom if capturing large in-memory diagnostic buffers).
-- **`aarch64`:** `crashkernel=256M` when using stock Talos `arm64` kernel (`77.1 MiB` uncompressed; `192M` is the empirical floor). Building a stripped custom `soft-bmc` `arm64` kernel (`~20-25 MiB` uncompressed) in Phase 1 will bring `aarch64` down to `128M` as well.
+- **`x86_64` (`TARGET=qemu` cloud UKI, `~23 MiB`):** `crashkernel=128M` is empirically proven (`192M` or `256M` optional headroom).
+- **`x86_64` (`TARGET=baremetal` full UKI with Wi-Fi firmware + bare-metal NIC/storage drivers, `~37.8 MiB`, `.initrd` unpacks to `74.54 MiB`):** Use **`crashkernel=384M`** (empirically verified live on ThinkPad T490s across Ubuntu 24.04.5 LTS and Talos `v1.14.7`, `16.6 GB` valid ELF `/proc/vmcore`, `12s` recovery). `crashkernel=192M` fails with `Initramfs unpacking failed: write error` because Linux caps rootfs `tmpfs` at 50% of usable RAM (~`70 MiB` out of `192 MiB`), truncating `/lib/modules`, `/lib/firmware`, and `dropbear`.
+- **`aarch64`:** `crashkernel=256M` (`384M` recommended for `TARGET=baremetal` UKIs with Wi-Fi firmware) when using stock Talos `arm64` kernel (`77.1 MiB` uncompressed; `192M` is the empirical floor for `TARGET=qemu`).
 
 ## Related
 

@@ -19,8 +19,9 @@ use soft_bmc_core::bootstrap::{
     BootstrapInstallError, BootstrapInstallRequest, CollectedBootstrapAssets, DEFAULT_ESP_SIZE_MIB,
 };
 use soft_bmc_core::esp::{
-    detect_boot_media_status_with_retry, esp_for_readonly_config, read_esp_bootstrap_config,
-    render_wpa_supplicant_conf, write_esp_boot_config, BootMediaStatus, EspBootstrapConfig,
+    detect_boot_media_status_with_retry, detect_booted_esp_with_retry, esp_for_readonly_config,
+    read_esp_bootstrap_config, render_wpa_supplicant_conf, write_esp_boot_config, BootMediaStatus,
+    BootedEsp, EspBootstrapConfig,
 };
 use soft_bmc_core::storage::{
     apply_plan_detailed, inspect_storage, plan_storage_with_policy, ApplyOutcome, ApplyReport,
@@ -265,7 +266,12 @@ fn main() {
         detect_boot_media_status_with_retry(40, 250)
     };
 
-    let config_esp = esp_for_readonly_config(&boot_media).cloned();
+    // In crash mode, keep boot_media=CrashRecovery so every storage/ESP write
+    // remains hard-blocked, while still locating the ESP read-only to load
+    // network/Wi-Fi, authorized_keys, PKI, and config.env.
+    let config_esp = resolve_readonly_config_esp(crash_mode, &boot_media, || {
+        detect_booted_esp_with_retry(20, 250)
+    });
     let esp_cfg: EspBootstrapConfig = config_esp
         .as_ref()
         .and_then(|esp| {
@@ -378,6 +384,7 @@ fn main() {
         gw_cfg.as_deref(),
         dns_cfg.as_deref(),
         is_usb_bootstrap,
+        crash_mode,
         prepared_wifi.as_ref(),
     );
 
@@ -459,13 +466,15 @@ fn main() {
         api_auth,
     );
 
-    if is_usb_bootstrap && net_status.ipv4.is_none() {
+    if (is_usb_bootstrap || crash_mode) && net_status.ipv4.is_none() {
+        let retry_secs = if crash_mode { 5 } else { 15 };
         spawn_background_network_retry(
             Arc::clone(&status),
             ip_cfg.clone(),
             gw_cfg.clone(),
             dns_cfg.clone(),
             prepared_wifi.clone(),
+            retry_secs,
         );
     }
 
@@ -3597,51 +3606,121 @@ fn connect_wifi(
     Err((Some(iface), "associated-no-dhcp".to_string()))
 }
 
+fn resolve_readonly_config_esp<F>(
+    crash_mode: bool,
+    boot_media: &BootMediaStatus,
+    crash_esp_probe: F,
+) -> Option<BootedEsp>
+where
+    F: FnOnce() -> Option<BootedEsp>,
+{
+    if crash_mode {
+        crash_esp_probe()
+    } else {
+        esp_for_readonly_config(boot_media).cloned()
+    }
+}
+
+/// Discover wired NICs, bring newly appearing interfaces up, and keep
+/// re-scanning on every carrier-wait tick so late-arriving USB Ethernet
+/// adapters (e.g. RTL8153 after crash-kernel `reset_devices`) are not
+/// masked by an already-present unplugged onboard PCI NIC.
+fn discover_wired_ifaces_with_carrier<FL, FU, FC, FS>(
+    probe_steps: usize,
+    carrier_steps: usize,
+    mut list_ifaces: FL,
+    mut bring_up: FU,
+    mut has_carrier: FC,
+    mut sleep_ms: FS,
+) -> Vec<String>
+where
+    FL: FnMut() -> Vec<String>,
+    FU: FnMut(&str),
+    FC: FnMut(&str) -> bool,
+    FS: FnMut(u64),
+{
+    let mut wired = Vec::new();
+    for _ in 0..probe_steps {
+        wired = list_ifaces();
+        if !wired.is_empty() {
+            break;
+        }
+        sleep_ms(200);
+    }
+
+    let mut brought_up = std::collections::BTreeSet::new();
+    for iface in &wired {
+        if brought_up.insert(iface.clone()) {
+            bring_up(iface);
+        }
+    }
+
+    for step in 0..carrier_steps {
+        let latest = list_ifaces();
+        for iface in &latest {
+            if brought_up.insert(iface.clone()) {
+                bring_up(iface);
+            }
+        }
+        if !latest.is_empty() {
+            wired = latest;
+        }
+        if wired.iter().any(|i| has_carrier(i)) {
+            break;
+        }
+        if step + 1 < carrier_steps {
+            sleep_ms(250);
+        }
+    }
+
+    wired
+}
+
 fn configure_network(
     static_ip: Option<&str>,
     gateway: Option<&str>,
     dns: Option<&str>,
     is_usb_bootstrap: bool,
+    crash_mode: bool,
     wifi: Option<&PreparedWifi>,
 ) -> NetworkStatus {
     let _ = Command::new("/bin/busybox")
         .args(["ip", "link", "set", "lo", "up"])
         .status();
 
-    let mut wired = Vec::new();
-    let probe_steps = if wifi.is_some() { 10 } else { 25 };
-    for _ in 0..probe_steps {
-        wired = list_wired_ifaces();
-        if !wired.is_empty() {
-            break;
-        }
-        thread::sleep(Duration::from_millis(200));
-    }
-
-    for iface in &wired {
-        let _ = Command::new("/bin/busybox")
-            .args(["ip", "link", "set", iface, "up"])
-            .status();
-    }
-
-    // Allow link negotiation / carrier detection across all wired NICs
-    let wait_steps = if !wired.is_empty() {
-        if wifi.is_some() {
-            12
-        } else if is_usb_bootstrap {
-            20
-        } else {
-            10
-        }
+    let probe_steps = if crash_mode {
+        25
+    } else if wifi.is_some() {
+        10
     } else {
-        0
+        25
     };
-    for _ in 0..wait_steps {
-        if wired.iter().any(|i| iface_has_carrier(i)) {
-            break;
+    let carrier_steps = if crash_mode {
+        if wifi.is_some() {
+            24
+        } else {
+            32
         }
-        thread::sleep(Duration::from_millis(250));
-    }
+    } else if is_usb_bootstrap {
+        20
+    } else if wifi.is_some() {
+        16
+    } else {
+        12
+    };
+
+    let mut wired = discover_wired_ifaces_with_carrier(
+        probe_steps,
+        carrier_steps,
+        list_wired_ifaces,
+        |iface| {
+            let _ = Command::new("/bin/busybox")
+                .args(["ip", "link", "set", iface, "up"])
+                .status();
+        },
+        iface_has_carrier,
+        |ms| thread::sleep(Duration::from_millis(ms)),
+    );
 
     wired.sort_by_key(|i| (!iface_has_carrier(i), i.clone()));
     let wired_has_carrier = wired.iter().any(|i| iface_has_carrier(i));
@@ -3712,7 +3791,7 @@ fn configure_network(
     };
 
     let mac = read_iface_mac(&primary);
-    if is_usb_bootstrap {
+    if is_usb_bootstrap || (crash_mode && !wired_has_carrier) {
         let pending_mode = if wifi.is_some() {
             "wifi-pending"
         } else {
@@ -3754,9 +3833,10 @@ fn spawn_background_network_retry(
     gateway: Option<String>,
     dns: Option<String>,
     wifi: Option<PreparedWifi>,
+    retry_interval_secs: u64,
 ) {
     thread::spawn(move || loop {
-        thread::sleep(Duration::from_secs(15));
+        thread::sleep(Duration::from_secs(retry_interval_secs.max(1)));
         let mut wired = list_wired_ifaces();
         for iface in &wired {
             let _ = Command::new("/bin/busybox")
@@ -5199,6 +5279,66 @@ spec:
         assert!(persisted);
         assert_eq!(effective.default_target.mode, BootTargetMode::Ipxe);
         assert_eq!(effective.auto_boot_timeout_secs, Some(30));
+    }
+
+    #[test]
+    fn discover_wired_ifaces_rescans_for_late_usb_nic_and_brings_it_up() {
+        let scan_calls = AtomicUsize::new(0);
+        let mut brought_up = Vec::new();
+        let mut sleeps = Vec::new();
+
+        let wired = discover_wired_ifaces_with_carrier(
+            10,
+            24,
+            || {
+                let n = scan_calls.fetch_add(1, Ordering::SeqCst) + 1;
+                // First 3 scans only see unplugged onboard PCI NIC; USB-C r8152
+                // arrives on scan 4 (during carrier-wait loop).
+                if n < 4 {
+                    vec!["enp0s31f6".to_string()]
+                } else {
+                    vec!["enp0s31f6".to_string(), "enxe4c32a8f8d2b".to_string()]
+                }
+            },
+            |iface| brought_up.push(iface.to_string()),
+            |iface| iface == "enxe4c32a8f8d2b" && scan_calls.load(Ordering::SeqCst) >= 5,
+            |ms| sleeps.push(ms),
+        );
+
+        assert_eq!(wired, vec!["enp0s31f6", "enxe4c32a8f8d2b"]);
+        assert_eq!(brought_up, vec!["enp0s31f6", "enxe4c32a8f8d2b"]);
+        // Stopped early as soon as late USB NIC reported carrier (did not burn all 24 ticks).
+        assert!(sleeps.len() < 10, "unexpected sleep count: {:?}", sleeps);
+    }
+
+    #[test]
+    fn crash_mode_loads_readonly_esp_config_while_keeping_write_guards_blocked() {
+        let crash_media = BootMediaStatus::CrashRecovery {
+            reason: "node booted into crash-recovery kernel".to_string(),
+        };
+        let nvme_esp = sample_esp("/dev/nvme0n1", DiskTransport::Nvme);
+
+        // Crash mode still discovers the ESP read-only for Wi-Fi/SSH/PKI/config.env...
+        let resolved = resolve_readonly_config_esp(true, &crash_media, || Some(nvme_esp.clone()));
+        assert_eq!(
+            resolved.as_ref().map(|e| e.part_path.as_path()),
+            Some(Path::new("/dev/nvme0n11"))
+        );
+
+        // ...while boot_media stays CrashRecovery so every storage mutation remains blocked.
+        assert!(check_boot_media_allows_target(&crash_media, Some("/dev/nvme0n1")).is_err());
+
+        // Normal mode uses boot_media directly without calling the crash probe.
+        let proven_media = BootMediaStatus::Proven {
+            esp: nvme_esp.clone(),
+        };
+        let mut crash_probe_called = false;
+        let normal_resolved = resolve_readonly_config_esp(false, &proven_media, || {
+            crash_probe_called = true;
+            None
+        });
+        assert!(!crash_probe_called);
+        assert!(normal_resolved.is_some());
     }
 
     #[test]

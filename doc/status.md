@@ -4,13 +4,19 @@ Current progress snapshot — the narrative complement to `bd status`. Refresh o
 any status change and during each [wiki-lint](runbooks/wiki-lint.md) pass. For
 the live work queue, run `bd ready` and `bd status`.
 
-_Last updated: 2026-12-09_
+_Last updated: 2026-12-10_
 
 ## In Progress
 
 - `soft-bmc-arch` (P1 epic) — Phase 0 architecture design & spikes active (4/6 child tasks complete).
 
 ## Done Recently
+
+- Completed `soft-bmc-crash-net-esp` (verified live on bare-metal ThinkPad T490s `x86_64`):
+  - In `softbmc.mode=crash`, kept `boot_media = BootMediaStatus::CrashRecovery` (hard-blocking all storage and ESP writes) while resolving the ESP read-only via `resolve_readonly_config_esp()` / `detect_booted_esp_with_retry(20, 250)` so Wi-Fi credentials, SSH `authorized_keys`, mTLS PKI, and `config.env` still load in crash recovery.
+  - Added `discover_wired_ifaces_with_carrier()` so `configure_network()` re-scans `list_wired_ifaces()` on every carrier-wait tick and brings up late-arriving USB Ethernet NICs (e.g. RTL8153 after `reset_devices`), enabled `5s` background network retry in crash mode, and stopped falling back to QEMU SLIRP `10.0.2.15/24` when no wired NIC has carrier.
+  - Added unit tests (`78/78` passing), verified `make test-qemu-crash-generic ARCH=x86_64 CRASHKERNEL=192M` (`ESP_CONFIG_LOADED` + `mode=crash booted_disk=unknown`), and proved full bare-metal Gate 3 panic recovery on ThinkPad T490s with `crashkernel=384M` (`12s` panic -> `GET :8443/v1/status` `boot_mode=crash`, `ssh_mode=key-only`, USB-C RTL8153 `192.168.10.28`, Intel AX200 initialized, `16.6 GB` valid ELF `/proc/vmcore`, `45s` hold without auto-boot, clean `POST /v1/power/reset` recovery).
+  - Documented the empirical bare-metal `crashkernel=384M` sizing requirement for `TARGET=baremetal` UKIs (`37.8 MiB`, `74.54 MiB` unpacked initrd vs Linux 50% tmpfs rootfs cap) in [doc/development/2026-12-07-crashkernel-spike.md](development/2026-12-07-crashkernel-spike.md).
 
 - Completed `soft-bmc-bootloader` (see
   [doc/plans/2026-12-09-bootloader-smee-pull-and-countdown.md](plans/2026-12-09-bootloader-smee-pull-and-countdown.md)):
