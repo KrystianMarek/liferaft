@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# End-to-end QEMU UEFI crash-kernel recovery test (soft-bmc-arch-crashkernel).
+# End-to-end QEMU UEFI crash-kernel recovery test (liferaft-arch-crashkernel).
 #
 # Proves:
-#   UEFI -> soft-bmc UKI -> mock Smee iPXE -> kexec -> Target OS (crashkernel=...)
-#   -> soft-bmc-crashloader extracts ESP UKI + dynamic cpio overlay -> KEXEC_FILE_ON_CRASH
-#   -> real kernel panic (sysrq c) -> crashkernel jump -> soft-bmc UKI (mode=crash)
+#   UEFI -> liferaft UKI -> mock Smee iPXE -> kexec -> Target OS (crashkernel=...)
+#   -> liferaft-crashloader extracts ESP UKI + dynamic cpio overlay -> KEXEC_FILE_ON_CRASH
+#   -> real kernel panic (sysrq c) -> crashkernel jump -> liferaft UKI (mode=crash)
 #   -> /proc/vmcore ELF valid + GET /v1/diagnostics/crash + dev SSH reachable
 #
 # Usage:
@@ -93,24 +93,24 @@ while true; do
   NOW_TS="$(date +%s)"
   ELAPSED=$((NOW_TS - START_TS))
 
-  if [ -f "${SERIAL_LOG}" ] && grep -Fq "[SOFT-BMC] CRASH_RECOVERY_READY" "${SERIAL_LOG}"; then
+  if [ -f "${SERIAL_LOG}" ] && grep -Fq "[LIFERAFT] CRASH_RECOVERY_READY" "${SERIAL_LOG}"; then
     REACHED_CRASH=1
     echo "==> Reached CRASH_RECOVERY_READY (${TARGET}/${ARCH}, crashkernel=${CRASHKERNEL}) in ${ELAPSED}s!"
     break
   fi
 
-  if [ -f "${SERIAL_LOG}" ] && grep -Fq "[SOFT-BMC-CRASHLOADER] ERROR" "${SERIAL_LOG}"; then
-    echo "==> FAIL: soft-bmc-crashloader reported error after ${ELAPSED}s" >&2
+  if [ -f "${SERIAL_LOG}" ] && grep -Fq "[LIFERAFT-CRASHLOADER] ERROR" "${SERIAL_LOG}"; then
+    echo "==> FAIL: liferaft-crashloader reported error after ${ELAPSED}s" >&2
     break
   fi
 
-  if [ -f "${SERIAL_LOG}" ] && grep -Fq "[SOFT-BMC] ERROR" "${SERIAL_LOG}"; then
-    echo "==> FAIL: soft-bmc reported error after ${ELAPSED}s" >&2
+  if [ -f "${SERIAL_LOG}" ] && grep -Fq "[LIFERAFT] ERROR" "${SERIAL_LOG}"; then
+    echo "==> FAIL: liferaft reported error after ${ELAPSED}s" >&2
     break
   fi
 
   if [ "${ELAPSED}" -ge "${TIMEOUT_SECS}" ]; then
-    echo "==> TIMEOUT after ${ELAPSED}s waiting for [SOFT-BMC] CRASH_RECOVERY_READY" >&2
+    echo "==> TIMEOUT after ${ELAPSED}s waiting for [LIFERAFT] CRASH_RECOVERY_READY" >&2
     break
   fi
 
@@ -147,7 +147,7 @@ assert diag.get("vmcore_present") is True, "expected vmcore_present=true"
 assert diag.get("vmcore_bytes", 0) > 0, "expected vmcore_bytes > 0"
 assert diag.get("vmcore_elf_valid") is True, "expected vmcore_elf_valid=true"
 ctx = diag.get("crash_context") or {}
-assert ctx.get("armed_by") == "soft-bmc-crashloader", f"unexpected crash_context: {ctx}"
+assert ctx.get("armed_by") == "liferaft-crashloader", f"unexpected crash_context: {ctx}"
 
 s = socket.create_connection(("127.0.0.1", ssh_port), timeout=5)
 banner = s.recv(128).decode("utf-8", errors="replace").strip().splitlines()[0]
@@ -157,7 +157,7 @@ assert banner.startswith("SSH-2.0-dropbear"), f"unexpected SSH banner: {banner}"
 PY
     if ! grep -Fq "sysrq: Trigger a crash" "${SERIAL_LOG}"; then
       echo "==> FAIL: crash recovery was NOT triggered by expected sysrq panic!" >&2
-    elif [ "${TARGET}" = "talos" ] && ! grep -Fq "[SOFT-BMC-CRASHLOADER] VERIFIED_ARMED_IN_USERSPACE" "${SERIAL_LOG}"; then
+    elif [ "${TARGET}" = "talos" ] && ! grep -Fq "[LIFERAFT-CRASHLOADER] VERIFIED_ARMED_IN_USERSPACE" "${SERIAL_LOG}"; then
       echo "==> FAIL: Talos userspace did not verify armed crash kernel before panic!" >&2
     else
       PASSED=1
@@ -169,7 +169,7 @@ PY
 fi
 
 echo "--- Key Serial Markers (${SERIAL_LOG}) ---"
-grep -E "\[SOFT-BMC\]|\[SOFT-BMC-CRASHLOADER\]|\[GENERIC-LINUX\]|crashkernel|Reserving|Kernel panic|sysrq|Linux version" "${SERIAL_LOG}" | head -n 50 || true
+grep -E "\[LIFERAFT\]|\[LIFERAFT-CRASHLOADER\]|\[GENERIC-LINUX\]|crashkernel|Reserving|Kernel panic|sysrq|Linux version" "${SERIAL_LOG}" | head -n 50 || true
 echo "--- Mock Smee Log (${SMEE_LOG}) ---"
 cat "${SMEE_LOG}" || true
 

@@ -4,7 +4,7 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::Path;
 
-pub const BOOT_CONFIG_REL: &str = "soft-bmc/boot-config.json";
+pub const BOOT_CONFIG_REL: &str = "liferaft/boot-config.json";
 pub const DEFAULT_AUTO_BOOT_TIMEOUT_SECS: u64 = 30;
 pub const MAX_AUTO_BOOT_TIMEOUT_SECS: u64 = 3600;
 pub const MAX_BOOT_CONFIG_BYTES: usize = 64 * 1024;
@@ -234,7 +234,7 @@ pub fn expand_boot_url(template: &str, mac: &str, arch: &str) -> String {
         .replace("${arch}", arch_norm)
 }
 
-/// Read `/soft-bmc/boot-config.json` from an already-mounted ESP root (or directory).
+/// Read `/liferaft/boot-config.json` from an already-mounted ESP root (or directory).
 pub fn read_boot_config_from_esp_root(esp_root: &Path) -> Result<Option<BootConfig>, String> {
     let path = esp_root.join(BOOT_CONFIG_REL);
     if !path.exists() {
@@ -245,15 +245,15 @@ pub fn read_boot_config_from_esp_root(esp_root: &Path) -> Result<Option<BootConf
     BootConfig::parse_json(&raw).map(Some)
 }
 
-/// Atomically write `/soft-bmc/boot-config.json` inside an already-mounted RW ESP root:
+/// Atomically write `/liferaft/boot-config.json` inside an already-mounted RW ESP root:
 /// write temp file -> `sync_all()` -> rename over destination.
 pub fn write_boot_config_to_esp_root(esp_root: &Path, cfg: &BootConfig) -> Result<(), String> {
     let json = cfg.to_json_pretty()?;
-    let softbmc_dir = esp_root.join("soft-bmc");
-    fs::create_dir_all(&softbmc_dir)
-        .map_err(|e| format!("failed to create {}: {e}", softbmc_dir.display()))?;
-    let dest = softbmc_dir.join("boot-config.json");
-    let tmp = softbmc_dir.join("boot-config.json.tmp");
+    let liferaft_dir = esp_root.join("liferaft");
+    fs::create_dir_all(&liferaft_dir)
+        .map_err(|e| format!("failed to create {}: {e}", liferaft_dir.display()))?;
+    let dest = liferaft_dir.join("boot-config.json");
+    let tmp = liferaft_dir.join("boot-config.json.tmp");
 
     {
         let mut f = OpenOptions::new()
@@ -279,7 +279,7 @@ pub fn write_boot_config_to_esp_root(esp_root: &Path, cfg: &BootConfig) -> Resul
 
     #[cfg(target_os = "linux")]
     {
-        if let Ok(dir_fd) = fs::File::open(&softbmc_dir) {
+        if let Ok(dir_fd) = fs::File::open(&liferaft_dir) {
             let _ = dir_fd.sync_all();
         }
         unsafe {
@@ -331,7 +331,7 @@ mod tests {
                 "mode": "ipxe",
                 "ipxeUrl": "http://10.0.0.10:7080/ipxe/script/${mac}/auto.ipxe",
                 "fallbackToLocal": true,
-                "source": { "partLabel": "SOFTBMC-BOOT" }
+                "source": { "partLabel": "LIFERAFT-BOOT" }
               },
               "nextBoot": {
                 "mode": "local"
@@ -366,7 +366,7 @@ mod tests {
     #[test]
     fn atomic_esp_boot_config_roundtrip() {
         let dir =
-            std::env::temp_dir().join(format!("soft-bmc-boot-config-test-{}", std::process::id()));
+            std::env::temp_dir().join(format!("liferaft-boot-config-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         assert_eq!(read_boot_config_from_esp_root(&dir).unwrap(), None);
@@ -377,7 +377,7 @@ mod tests {
                 ipxe_url: Some("http://smee.local:7080/ipxe/script/${mac}/auto.ipxe".to_string()),
                 fallback_to_local: Some(true),
                 source: Some(BootTargetSource {
-                    part_label: Some("SOFTBMC-BOOT".to_string()),
+                    part_label: Some("LIFERAFT-BOOT".to_string()),
                     ..Default::default()
                 }),
                 expected_manifest_sha256: None,
@@ -393,7 +393,7 @@ mod tests {
             .unwrap()
             .expect("boot-config.json should exist");
         assert_eq!(loaded, cfg);
-        assert!(!dir.join("soft-bmc/boot-config.json.tmp").exists());
+        assert!(!dir.join("liferaft/boot-config.json.tmp").exists());
         let _ = fs::remove_dir_all(&dir);
     }
 }

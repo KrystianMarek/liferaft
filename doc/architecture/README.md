@@ -10,8 +10,8 @@ Architecture documents for this project — components, data flow, trust model, 
 
 | Document | Description |
 |----------|-------------|
-| [system-overview.md](system-overview.md) | End-to-end `soft-bmc` architecture: fleet topology, node lifecycle state machine, provisioning/crash sequences, and ESP/LVM layout |
-| [control-plane.md](control-plane.md) | Rust UKI control plane (`soft-bmc-arch-control`): workspace crates, dev SSH vs prod REST API + `soft-bmc-ctl`, mTLS PKI, UKI build pipeline, and crash-kernel RAM budget |
+| [system-overview.md](system-overview.md) | End-to-end `liferaft` architecture: fleet topology, node lifecycle state machine, provisioning/crash sequences, and ESP/LVM layout |
+| [control-plane.md](control-plane.md) | Rust UKI control plane (`liferaft-arch-control`): workspace crates, dev SSH vs prod REST API + `liferaft-ctl`, mTLS PKI, UKI build pipeline, and crash-kernel RAM budget |
 
 ## Document Template
 

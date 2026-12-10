@@ -194,7 +194,7 @@ mod tests {
     #[test]
     fn extracts_uki_sections_using_virtual_size() {
         let pe = build_synthetic_uki(&[
-            (".osrel", b"ID=soft-bmc\n", 512),
+            (".osrel", b"ID=liferaft\n", 512),
             (".cmdline", b"console=ttyS0,115200 no5lvl\0", 512),
             (".linux", b"FAKE_LINUX_KERNEL", 512),
             (".initrd", b"FAKE_INITRD_CPIO", 512),

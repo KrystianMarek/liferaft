@@ -13,7 +13,7 @@ These are living documents — update them when configuration changes.
 | Runbook | Description |
 |---------|-------------|
 | [wiki-lint.md](wiki-lint.md) | Health-check the `doc/` LLM Wiki: freshness, contradictions, orphans, coverage, ticket↔wiki consistency |
-| [build-usb-image.md](build-usb-image.md) | Build `soft-bmc-usb-<profile>.img` with `scripts/build-usb.sh` defaults, flags, and verification |
+| [build-usb-image.md](build-usb-image.md) | Build `liferaft-usb-<profile>.img` with `scripts/build-usb.sh` defaults, flags, and verification |
 | [usb-bootstrap.md](usb-bootstrap.md) | Flash via `dd`, run the bare-metal USB auto-installer, verify internal ESP boot, and upgrade Partition 1 ESP in place |
 
 ## Runbook Template

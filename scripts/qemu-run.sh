@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Launch the QEMU UEFI virtual target (first test target for soft-bmc).
+# Launch the QEMU UEFI virtual target (first test target for liferaft).
 #
 # Usage:
 #   scripts/qemu-run.sh [--arch aarch64|x86_64] [--disk build/aarch64/disk.raw]
@@ -53,7 +53,7 @@ find_fw() {
   return 1
 }
 
-VARS_TMP="$(mktemp -t soft-bmc-efivars.XXXXXX.fd)"
+VARS_TMP="$(mktemp -t liferaft-efivars.XXXXXX.fd)"
 trap 'rm -f "${VARS_TMP}"' EXIT
 
 SERIAL_ARGS=(-serial stdio)

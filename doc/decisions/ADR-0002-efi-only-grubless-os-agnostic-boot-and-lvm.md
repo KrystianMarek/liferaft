@@ -10,11 +10,11 @@ Proposed
 
 ## Context
 
-The initial `soft-bmc` brief framed `kexec` primarily around Talos Linux and
+The initial `liferaft` brief framed `kexec` primarily around Talos Linux and
 left bootloader diversity (UEFI vs legacy BIOS vs Pi EEPROM) and disk layout
 orchestration open. As the design matured, three clarifying requirements emerged:
 
-1. **OS-agnostic iPXE fronting:** `soft-bmc` should front iPXE and `kexec` into
+1. **OS-agnostic iPXE fronting:** `liferaft` should front iPXE and `kexec` into
    **any compatible Linux** delivered by an iPXE server, rather than coupling
    its boot engine solely to Talos Linux.
 2. **EFI-only, GRUB-less boot paths:** Supporting legacy BIOS, MBR chainloading,
@@ -22,23 +22,23 @@ orchestration open. As the design matured, three clarifying requirements emerged
    failure modes across a heterogeneous fleet.
 3. **Declarative LVM disk management in the UKI:** Rather than relying on every
    target OS installer to partition disks inconsistently (or requiring a heavy
-   Docker-based HookOS workflow just to lay out partitions), `soft-bmc` itself
+   Docker-based HookOS workflow just to lay out partitions), `liferaft` itself
    needs to partition drives into LVM, position the main OS, and resize
    partitions/LVs when required using a **generic LVM partitioning template**.
 
 ## Decision
 
 1. **Standardize on EFI-only, GRUB-less boot paths.** All managed nodes boot
-   via UEFI directly into the `soft-bmc` UKI (or via `systemd-boot` / UEFI boot
+   via UEFI directly into the `liferaft` UKI (or via `systemd-boot` / UEFI boot
    entries) and transition into target Linux kernels via `kexec_file_load` or
    UEFI `BootNext` without GRUB or legacy BIOS paths.
-2. **Keep iPXE fronting and `kexec` OS-agnostic.** `soft-bmc` implements a
+2. **Keep iPXE fronting and `kexec` OS-agnostic.** `liferaft` implements a
    generic iPXE/HTTP client capable of booting any compatible Linux kernel +
    initramfs + cmdline served by Tinkerbell Smee or another iPXE server (with
    Talos Linux targeted as a first-class example Kubernetes node OS, not a
    hardcoded requirement).
 3. **Own drive partitioning, OS positioning, and resizing via a generic LVM
-   partitioning template.** `soft-bmc` accepts a declarative LVM layout
+   partitioning template.** `liferaft` accepts a declarative LVM layout
    template (GPT ESP + LVM PV/VG/LV definitions, sizing rules, resize policy,
    and OS target placement) and applies/verifies it before positioning or
    booting the target OS.
@@ -48,9 +48,9 @@ orchestration open. As the design matured, three clarifying requirements emerged
 ### Positive
 
 - Eliminates GRUB config generation, BIOS/CSM boot paths, and MBR edge cases.
-- Makes `soft-bmc` reusable for any Linux distribution (Talos, Debian, NixOS,
+- Makes `liferaft` reusable for any Linux distribution (Talos, Debian, NixOS,
   Fedora CoreOS, rescue kernels) served via standard iPXE.
-- Centralizes disk layout, ESP preservation (keeping `soft-bmc` UKI intact!),
+- Centralizes disk layout, ESP preservation (keeping `liferaft` UKI intact!),
   OS positioning, and partition/LV resizing inside one deterministic UKI step.
 
 ### Negative
@@ -60,7 +60,7 @@ orchestration open. As the design matured, three clarifying requirements emerged
   initial `arm64` SBC test target, using an active EDK2 `rpi5-uefi` fork such
   as `farjanatech/rpi5-uefi` or U-Boot UEFI) rather than vendor-specific boot
   configs; NVMe/PCIe/Device Tree, BCM2712 C1/D0 silicon, and OS compatibility
-  are evaluated in `soft-bmc-arch-arm64`.
+  are evaluated in `liferaft-arch-arm64`.
 - **Initramfs storage tooling:** Including LVM/device-mapper support (`dm-mod`,
   `lvm2`, `sgdisk`, and filesystem resize tools) increases UKI size and must
   be budgeted carefully against `crashkernel=` RAM limits.
@@ -78,18 +78,18 @@ orchestration open. As the design matured, three clarifying requirements emerged
 - **LA57 / 5-level paging:** `kexec`ing from an `amd64` host running 5-level
   paging into a 4-level-paging target kernel (such as Talos `<= v1.11` on Linux
   6.12 or custom 4-level kernels; Talos `v1.12+` on Linux 6.18 enables
-  `CONFIG_PGTABLE_LEVELS=5`) triple-faults, so `soft-bmc`'s `x86_64` UKI
+  `CONFIG_PGTABLE_LEVELS=5`) triple-faults, so `liferaft`'s `x86_64` UKI
   passes `no5lvl`.
 
 ## Alternatives Considered
 
-- **Talos-only booter:** Simpler initially, but prevents using `soft-bmc` for
+- **Talos-only booter:** Simpler initially, but prevents using `liferaft` for
   generic Linux workloads, rescue systems, or other Kubernetes/bare-metal OSes.
 - **GRUB / BIOS fallback support:** Broader legacy hardware support, but adds
   fragile bootloader state that contradicts the uniform UKI design.
 - **Delegate all disk partitioning to Tinkerbell workflow OS actions (HookOS /
   Captain):** Works for initial provisioning, but requires booting a separate
-  workflow image and does not give `soft-bmc` self-contained ESP preservation
+  workflow image and does not give `liferaft` self-contained ESP preservation
   or in-place resize capabilities.
 
 ## References
@@ -97,4 +97,4 @@ orchestration open. As the design matured, three clarifying requirements emerged
 - [Architectural Direction](../sources/2026-12-06-architecture-direction.md)
 - [Ecosystem Analysis](../development/2026-12-06-ecosystem-analysis.md)
 - [Considerations: Boot, Crash Kernel, and CAPI Risks](../considerations/boot-crash-and-capi-risks.md)
-- `bd` tasks: `soft-bmc-arch-kexec`, `soft-bmc-arch-lvm`, `soft-bmc-arch-arm64`
+- `bd` tasks: `liferaft-arch-kexec`, `liferaft-arch-lvm`, `liferaft-arch-arm64`

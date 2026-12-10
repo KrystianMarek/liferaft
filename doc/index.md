@@ -12,7 +12,7 @@ Status: ✅ live · 🚧 stub / planned
 |---|---|---|
 | [overview.md](overview.md) | High-level idea: UKI software-BMC loop, target fleet, CAPI/Tinkerbell/Talos vision | ✅ |
 | [goals.md](goals.md) | Long-horizon (north star) and Phase 0 architecture spike goals | ✅ |
-| [status.md](status.md) | Current progress snapshot, cross-linked to `bd` (`soft-bmc-arch`) | ✅ |
+| [status.md](status.md) | Current progress snapshot, cross-linked to `bd` (`liferaft-arch`) | ✅ |
 | [log.md](log.md) | Append-only chronological log of ingests / decisions / progress / lint | ✅ |
 | [index.md](index.md) | This catalog | ✅ |
 
@@ -25,24 +25,24 @@ Status: ✅ live · 🚧 stub / planned
 | [sources/2026-12-06-rest-api-cli-clarification.md](sources/2026-12-06-rest-api-cli-clarification.md) | Clarification: no web app — production REST API + dedicated CLI client only | ✅ |
 | [decisions/ADR-0001-rust-implementation-and-access-profiles.md](decisions/ADR-0001-rust-implementation-and-access-profiles.md) | Proposed ADR: Rust implementation and dev-SSH vs prod no-SSH REST API + CLI client access profiles | ✅ |
 | [decisions/ADR-0002-efi-only-grubless-os-agnostic-boot-and-lvm.md](decisions/ADR-0002-efi-only-grubless-os-agnostic-boot-and-lvm.md) | Proposed ADR: EFI-only GRUB-less boot paths, OS-agnostic Linux iPXE fronting, and generic LVM storage template | ✅ |
-| [architecture/system-overview.md](architecture/system-overview.md) | End-to-end `soft-bmc` system architecture with Mermaid topology, state machine, sequence, and disk layout diagrams | ✅ |
-| [architecture/control-plane.md](architecture/control-plane.md) | Rust UKI control plane design (`soft-bmc-arch-control`): crates, dev/prod profiles, REST API + `soft-bmc-ctl`, mTLS, and RAM budget | ✅ |
-| [plans/2026-12-06-qemu-kexec-spike.md](plans/2026-12-06-qemu-kexec-spike.md) | Implementation plan for QEMU UEFI virtual target (first test target) & EFI-only iPXE/`kexec` spike (`soft-bmc-arch-kexec`) | ✅ |
-| [plans/2026-12-07-crashkernel-spike.md](plans/2026-12-07-crashkernel-spike.md) | Implementation plan for UKI crash-kernel recovery (`crashkernel=` + `KEXEC_FILE_ON_CRASH`) spike (`soft-bmc-arch-crashkernel`) | ✅ |
-| [plans/2026-12-07-lvm-storage-spike.md](plans/2026-12-07-lvm-storage-spike.md) | Implementation plan for generic LVM partitioning template, OS positioning, resizing & Talos hybrid GPT+LVM spike (`soft-bmc-arch-lvm`) | ✅ |
-| [plans/2026-12-08-bare-metal-usb-bootstrap-image.md](plans/2026-12-08-bare-metal-usb-bootstrap-image.md) | Implementation plan for `dd`-able bare-metal USB bootstrap image (`soft-bmc-usb-bootstrap`) | ✅ |
-| [plans/2026-12-08-bare-metal-usb-wifi-bootstrap.md](plans/2026-12-08-bare-metal-usb-wifi-bootstrap.md) | Implementation plan for bare-metal USB Wi-Fi bootstrap stack and gitignored secret injection (`soft-bmc-usb-wifi`) | ✅ |
-| [plans/2026-12-08-p1-storage-and-api-mtls-hardening.md](plans/2026-12-08-p1-storage-and-api-mtls-hardening.md) | Implementation plan for P1 storage safety & API mTLS hardening (`soft-bmc-storage-*` + `soft-bmc-api-mtls`) | ✅ |
-| [plans/2026-12-08-boot-target-usb-install-and-api-contract.md](plans/2026-12-08-boot-target-usb-install-and-api-contract.md) | Implementation plan for verified local boot target, USB-to-NVMe self-install & versioned REST API contract (`soft-bmc-boot-target`, `soft-bmc-usb-install`, `soft-bmc-api-contract`) | ✅ |
-| [plans/2026-12-09-usb-auto-installer-and-distinct-consoles.md](plans/2026-12-09-usb-auto-installer-and-distinct-consoles.md) | Implementation plan for destructive USB auto-installer, build-gated Enter/auto guard, auto-reboot & distinct console screens (`soft-bmc-usb-autoflash`) | ✅ |
-| [plans/2026-12-09-bootloader-smee-pull-and-countdown.md](plans/2026-12-09-bootloader-smee-pull-and-countdown.md) | Implementation plan for Phase 1.1 bootloader: Smee-direct `allowPXE` pull, persistent `/soft-bmc/boot-config.json`, 30s offline countdown, `/v1/boot/hold`, `/v1/boot/targets` & `/v1/power/reset` (`soft-bmc-bootloader`) | ✅ |
-| [runbooks/build-usb-image.md](runbooks/build-usb-image.md) | Operational runbook: build `soft-bmc-usb-<profile>.img` using `scripts/build-usb.sh` defaults and overrides | ✅ |
+| [architecture/system-overview.md](architecture/system-overview.md) | End-to-end `liferaft` system architecture with Mermaid topology, state machine, sequence, and disk layout diagrams | ✅ |
+| [architecture/control-plane.md](architecture/control-plane.md) | Rust UKI control plane design (`liferaft-arch-control`): crates, dev/prod profiles, REST API + `liferaft-ctl`, mTLS, and RAM budget | ✅ |
+| [plans/2026-12-06-qemu-kexec-spike.md](plans/2026-12-06-qemu-kexec-spike.md) | Implementation plan for QEMU UEFI virtual target (first test target) & EFI-only iPXE/`kexec` spike (`liferaft-arch-kexec`) | ✅ |
+| [plans/2026-12-07-crashkernel-spike.md](plans/2026-12-07-crashkernel-spike.md) | Implementation plan for UKI crash-kernel recovery (`crashkernel=` + `KEXEC_FILE_ON_CRASH`) spike (`liferaft-arch-crashkernel`) | ✅ |
+| [plans/2026-12-07-lvm-storage-spike.md](plans/2026-12-07-lvm-storage-spike.md) | Implementation plan for generic LVM partitioning template, OS positioning, resizing & Talos hybrid GPT+LVM spike (`liferaft-arch-lvm`) | ✅ |
+| [plans/2026-12-08-bare-metal-usb-bootstrap-image.md](plans/2026-12-08-bare-metal-usb-bootstrap-image.md) | Implementation plan for `dd`-able bare-metal USB bootstrap image (`liferaft-usb-bootstrap`) | ✅ |
+| [plans/2026-12-08-bare-metal-usb-wifi-bootstrap.md](plans/2026-12-08-bare-metal-usb-wifi-bootstrap.md) | Implementation plan for bare-metal USB Wi-Fi bootstrap stack and gitignored secret injection (`liferaft-usb-wifi`) | ✅ |
+| [plans/2026-12-08-p1-storage-and-api-mtls-hardening.md](plans/2026-12-08-p1-storage-and-api-mtls-hardening.md) | Implementation plan for P1 storage safety & API mTLS hardening (`liferaft-storage-*` + `liferaft-api-mtls`) | ✅ |
+| [plans/2026-12-08-boot-target-usb-install-and-api-contract.md](plans/2026-12-08-boot-target-usb-install-and-api-contract.md) | Implementation plan for verified local boot target, USB-to-NVMe self-install & versioned REST API contract (`liferaft-boot-target`, `liferaft-usb-install`, `liferaft-api-contract`) | ✅ |
+| [plans/2026-12-09-usb-auto-installer-and-distinct-consoles.md](plans/2026-12-09-usb-auto-installer-and-distinct-consoles.md) | Implementation plan for destructive USB auto-installer, build-gated Enter/auto guard, auto-reboot & distinct console screens (`liferaft-usb-autoflash`) | ✅ |
+| [plans/2026-12-09-bootloader-smee-pull-and-countdown.md](plans/2026-12-09-bootloader-smee-pull-and-countdown.md) | Implementation plan for Phase 1.1 bootloader: Smee-direct `allowPXE` pull, persistent `/liferaft/boot-config.json`, 30s offline countdown, `/v1/boot/hold`, `/v1/boot/targets` & `/v1/power/reset` (`liferaft-bootloader`) | ✅ |
+| [runbooks/build-usb-image.md](runbooks/build-usb-image.md) | Operational runbook: build `liferaft-usb-<profile>.img` using `scripts/build-usb.sh` defaults and overrides | ✅ |
 | [runbooks/usb-bootstrap.md](runbooks/usb-bootstrap.md) | Operational runbook: flash, boot, verify the bare-metal USB auto-installer, and upgrade Partition 1 ESP in place | ✅ |
 | [considerations/boot-crash-and-capi-risks.md](considerations/boot-crash-and-capi-risks.md) | Open technical unknowns and Phase 0 spikes across crashkernel, kexec, LVM, control plane, RPi 5/arm64, and CAPI/Tinkerbell | ✅ |
 | [development/2026-12-06-ecosystem-analysis.md](development/2026-12-06-ecosystem-analysis.md) | Code-level analysis of 10 similar open-source projects (`u-root`, `stboot`, `tinkerbell`, `boot-to-talos`, `bmc-shim`, `qemu-bmc`, etc.) | ✅ |
-| [development/2026-12-06-qemu-kexec-spike.md](development/2026-12-06-qemu-kexec-spike.md) | QEMU UEFI virtual target quick start, measured UKI sizes & E2E `kexec` results, and 6 kernel/platform findings (`soft-bmc-arch-kexec`) | ✅ |
-| [development/2026-12-07-crashkernel-spike.md](development/2026-12-07-crashkernel-spike.md) | UKI crash-kernel recovery spike report: `rdinit` pre-init arming, Talos `CAP_SYS_BOOT` findings, and `crashkernel=` RAM sweep (`soft-bmc-arch-crashkernel`) | ✅ |
-| [development/2026-12-07-lvm-storage-spike.md](development/2026-12-07-lvm-storage-spike.md) | Generic LVM storage template, OS positioning, safe resizing, Talos hybrid GPT+LVM E2E & UKI size delta (`soft-bmc-arch-lvm`) | ✅ |
+| [development/2026-12-06-qemu-kexec-spike.md](development/2026-12-06-qemu-kexec-spike.md) | QEMU UEFI virtual target quick start, measured UKI sizes & E2E `kexec` results, and 6 kernel/platform findings (`liferaft-arch-kexec`) | ✅ |
+| [development/2026-12-07-crashkernel-spike.md](development/2026-12-07-crashkernel-spike.md) | UKI crash-kernel recovery spike report: `rdinit` pre-init arming, Talos `CAP_SYS_BOOT` findings, and `crashkernel=` RAM sweep (`liferaft-arch-crashkernel`) | ✅ |
+| [development/2026-12-07-lvm-storage-spike.md](development/2026-12-07-lvm-storage-spike.md) | Generic LVM storage template, OS positioning, safe resizing, Talos hybrid GPT+LVM E2E & UKI size delta (`liferaft-arch-lvm`) | ✅ |
 
 ## Raw sources (immutable)
 

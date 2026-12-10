@@ -273,6 +273,47 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 
 [[package]]
+name = "liferaft-agent"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "libc",
+ "liferaft-core",
+ "ring",
+ "rustls",
+ "rustls-pki-types",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "ureq",
+]
+
+[[package]]
+name = "liferaft-core"
+version = "0.1.0"
+dependencies = [
+ "crc32fast",
+ "flate2",
+ "libc",
+ "ruzstd",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "sha2",
+ "thiserror",
+]
+
+[[package]]
+name = "liferaft-crashloader"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "liferaft-core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "litemap"
 version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -500,47 +541,6 @@ name = "smallvec"
 version = "1.16.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59"
-
-[[package]]
-name = "soft-bmc-agent"
-version = "0.1.0"
-dependencies = [
- "base64",
- "libc",
- "ring",
- "rustls",
- "rustls-pki-types",
- "serde",
- "serde_json",
- "serde_yaml",
- "soft-bmc-core",
- "ureq",
-]
-
-[[package]]
-name = "soft-bmc-core"
-version = "0.1.0"
-dependencies = [
- "crc32fast",
- "flate2",
- "libc",
- "ruzstd",
- "serde",
- "serde_json",
- "serde_yaml_ng",
- "sha2",
- "thiserror",
-]
-
-[[package]]
-name = "soft-bmc-crashloader"
-version = "0.1.0"
-dependencies = [
- "libc",
- "serde",
- "serde_json",
- "soft-bmc-core",
-]
 
 [[package]]
 name = "stable_deref_trait"

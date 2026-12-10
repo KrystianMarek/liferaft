@@ -1,8 +1,8 @@
+use liferaft_core::esp::EspTlsMaterials;
 use rustls::server::WebPkiClientVerifier;
 use rustls::{RootCertStore, ServerConfig};
 use rustls_pki_types::pem::PemObject;
 use rustls_pki_types::{CertificateDer, PrivateKeyDer};
-use soft_bmc_core::esp::EspTlsMaterials;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -51,8 +51,8 @@ impl std::fmt::Debug for LoadedTlsBundle {
 }
 
 /// Load TLS mTLS materials in precedence order:
-/// 1) ESP `/soft-bmc/pki/{ca.crt,node.crt,node.key}`
-/// 2) Initramfs `/etc/soft-bmc/pki/{ca.crt,node.crt,node.key}`
+/// 1) ESP `/liferaft/pki/{ca.crt,node.crt,node.key}`
+/// 2) Initramfs `/etc/liferaft/pki/{ca.crt,node.crt,node.key}`
 ///
 /// Fails closed (returns `Err`) if a source has partial/incomplete materials.
 /// Returns `Ok(None)` only when neither source has any TLS files at all.
@@ -67,17 +67,17 @@ pub fn discover_tls_bundle(
         let ca_pem = esp_tls
             .ca_pem
             .clone()
-            .ok_or_else(|| "ESP /soft-bmc/pki is missing ca.crt".to_string())?;
+            .ok_or_else(|| "ESP /liferaft/pki is missing ca.crt".to_string())?;
         let node_cert_pem = esp_tls
             .node_cert_pem
             .clone()
-            .ok_or_else(|| "ESP /soft-bmc/pki is missing node.crt".to_string())?;
+            .ok_or_else(|| "ESP /liferaft/pki is missing node.crt".to_string())?;
         let node_key_pem = esp_tls
             .node_key_pem
             .clone()
-            .ok_or_else(|| "ESP /soft-bmc/pki is missing node.key".to_string())?;
+            .ok_or_else(|| "ESP /liferaft/pki is missing node.key".to_string())?;
         return Ok(Some(LoadedTlsBundle {
-            source: "esp:/soft-bmc/pki".to_string(),
+            source: "esp:/liferaft/pki".to_string(),
             ca_pem,
             node_cert_pem,
             node_key_pem,
@@ -163,7 +163,7 @@ pub fn build_mtls_server_config(
 /// Extract the verified client certificate's subject CN and OU values from its
 /// X.509 DER encoding (RFC 5280) and map the OU to an explicit `ApiRole`.
 ///
-/// Fails closed if no recognized soft-bmc role OU (`readonly`, `bmc-automation`,
+/// Fails closed if no recognized liferaft role OU (`readonly`, `bmc-automation`,
 /// `admin`) is present or if conflicting role OUs are present.
 pub fn extract_client_identity(cert_der: &[u8]) -> Result<ClientIdentity, String> {
     let (cn, ous) = parse_x509_subject_cn_and_ous(cert_der)?;
@@ -183,7 +183,7 @@ pub fn extract_client_identity(cert_der: &[u8]) -> Result<ClientIdentity, String
         [single] => *single,
         [] => {
             return Err(format!(
-                "client certificate has no recognized soft-bmc role OU (found OUs={ous:?}; expected readonly, bmc-automation, or admin)"
+                "client certificate has no recognized liferaft role OU (found OUs={ous:?}; expected readonly, bmc-automation, or admin)"
             ));
         }
         many => {
@@ -423,7 +423,7 @@ pub(crate) mod test_pki {
 
     pub fn generate_ephemeral_pki(tag: &str) -> EphemeralPki {
         let dir =
-            std::env::temp_dir().join(format!("soft-bmc-mtls-test-{tag}-{}", std::process::id()));
+            std::env::temp_dir().join(format!("liferaft-mtls-test-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
 
@@ -434,7 +434,7 @@ distinguished_name = req_dn
 prompt = no
 
 [req_dn]
-CN = soft-bmc-test
+CN = liferaft-test
 
 [v3_ca]
 basicConstraints = critical, CA:TRUE
@@ -480,7 +480,7 @@ extendedKeyUsage = clientAuth
                 "-key",
                 "ca.key",
                 "-subj",
-                "/CN=soft-bmc-test-ca",
+                "/CN=liferaft-test-ca",
                 "-days",
                 "2",
                 "-out",
@@ -624,7 +624,7 @@ mod tests {
     #[test]
     fn loaded_tls_bundle_redacts_private_key_in_debug() {
         let bundle = LoadedTlsBundle {
-            source: "esp:/soft-bmc/pki".to_string(),
+            source: "esp:/liferaft/pki".to_string(),
             ca_pem: "CA".to_string(),
             node_cert_pem: "CERT".to_string(),
             node_key_pem: "SUPER-SECRET-PRIVATE-KEY".to_string(),

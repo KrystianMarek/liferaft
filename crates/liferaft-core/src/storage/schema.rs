@@ -115,7 +115,7 @@ pub struct LvmSpec {
 }
 
 fn default_pv_part_name() -> String {
-    "soft-bmc-lvm".to_string()
+    "liferaft-lvm".to_string()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -247,9 +247,9 @@ impl StorageTemplate {
 
     /// Enforce hard safety invariants before any planning or execution.
     pub fn validate(&self) -> Result<(), SchemaError> {
-        if self.api_version != "soft-bmc.io/v1alpha1" {
+        if self.api_version != "liferaft.io/v1alpha1" {
             return Err(SchemaError::Validation(format!(
-                "unsupported apiVersion '{}'; expected 'soft-bmc.io/v1alpha1'",
+                "unsupported apiVersion '{}'; expected 'liferaft.io/v1alpha1'",
                 self.api_version
             )));
         }
@@ -267,7 +267,7 @@ impl StorageTemplate {
         }
         if !self.spec.esp.preserve {
             return Err(SchemaError::Validation(
-                "spec.esp.preserve must be true; soft-bmc refuses templates that wipe the UEFI ESP"
+                "spec.esp.preserve must be true; liferaft refuses templates that wipe the UEFI ESP"
                     .to_string(),
             ));
         }
@@ -491,7 +491,7 @@ mod tests {
     #[test]
     fn parses_generic_lvm_yaml_template() {
         let yaml = r#"
-apiVersion: soft-bmc.io/v1alpha1
+apiVersion: liferaft.io/v1alpha1
 kind: StorageTemplate
 metadata:
   name: generic-lvm-default
@@ -503,14 +503,14 @@ spec:
     preserve: true
     minSizeMiB: 256
   lvm:
-    pvPartitionName: soft-bmc-lvm
+    pvPartitionName: liferaft-lvm
     pvSize: remaining
     volumeGroup: vg_sys
     logicalVolumes:
       - name: root
         size: 512MiB
         filesystem: ext4
-        label: softbmc-root
+        label: liferaft-root
         resizePolicy: grow-and-shrink
       - name: var
         size: 256MiB
@@ -534,7 +534,7 @@ spec:
     #[test]
     fn rejects_template_disabling_esp_preservation() {
         let yaml = r#"
-apiVersion: soft-bmc.io/v1alpha1
+apiVersion: liferaft.io/v1alpha1
 kind: StorageTemplate
 metadata:
   name: bad-wipe-esp
@@ -549,7 +549,7 @@ spec:
     #[test]
     fn rejects_unknown_fields_and_traversal_marker_paths() {
         let unknown_yaml = r#"
-apiVersion: soft-bmc.io/v1alpha1
+apiVersion: liferaft.io/v1alpha1
 kind: StorageTemplate
 metadata:
   name: bad-unknown
@@ -562,7 +562,7 @@ spec:
         assert!(matches!(err, SchemaError::Parse(_)));
 
         let traversal_yaml = r#"
-apiVersion: soft-bmc.io/v1alpha1
+apiVersion: liferaft.io/v1alpha1
 kind: StorageTemplate
 metadata:
   name: bad-traversal

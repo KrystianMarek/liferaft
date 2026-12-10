@@ -2,14 +2,14 @@
 set -euo pipefail
 
 # Build an EFI-only, GRUB-less GPT virtual disk image containing:
-#   - Partition 1: 256 MiB FAT32 ESP with systemd-boot + soft-bmc UKI
+#   - Partition 1: 256 MiB FAT32 ESP with systemd-boot + liferaft UKI
 #   - Remaining space (up to 2 GiB): unallocated free space for future LVM tests
 #
 # Usage: scripts/build-esp-disk.sh [aarch64|x86_64]
 
 ARCH="${1:-aarch64}"
-PROFILE="${SOFT_BMC_PROFILE:-dev}"
-SOFT_BMC_DISK_OUT="${SOFT_BMC_DISK_OUT:-}"
+PROFILE="${LIFERAFT_PROFILE:-dev}"
+LIFERAFT_DISK_OUT="${LIFERAFT_DISK_OUT:-}"
 
 case "${ARCH}" in
   aarch64)
@@ -27,15 +27,15 @@ case "${ARCH}" in
 esac
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-BUILDER_IMAGE="soft-bmc-builder:${ARCH}"
+BUILDER_IMAGE="liferaft-builder:${ARCH}"
 OUT_DIR="build/${ARCH}"
 
-if [ ! -f "${REPO_ROOT}/${OUT_DIR}/soft-bmc-${PROFILE}.efi" ]; then
-  echo "Missing ${OUT_DIR}/soft-bmc-${PROFILE}.efi — run scripts/build-uki.sh ${ARCH} first" >&2
+if [ ! -f "${REPO_ROOT}/${OUT_DIR}/liferaft-${PROFILE}.efi" ]; then
+  echo "Missing ${OUT_DIR}/liferaft-${PROFILE}.efi — run scripts/build-uki.sh ${ARCH} first" >&2
   exit 1
 fi
 
-DISK_OUT="${SOFT_BMC_DISK_OUT:-${OUT_DIR}/disk.raw}"
+DISK_OUT="${LIFERAFT_DISK_OUT:-${OUT_DIR}/disk.raw}"
 echo "==> Building EFI-only GPT ESP disk image (${DISK_OUT})..."
 docker run --rm \
   --platform "${DOCKER_PLATFORM}" \
@@ -52,16 +52,16 @@ docker run --rm \
 
     rm -f "${DISK}" "${ESP_IMG}"
     truncate -s 256M "${ESP_IMG}"
-    mkfs.vfat -F 32 -n "SOFTBMCESP" "${ESP_IMG}"
+    mkfs.vfat -F 32 -n "LIFERAFTESP" "${ESP_IMG}"
 
     mmd -i "${ESP_IMG}" ::/EFI ::/EFI/BOOT ::/EFI/systemd ::/EFI/Linux ::/loader
     mcopy -i "${ESP_IMG}" "${OUT_DIR}/systemd-boot.efi" "::/EFI/BOOT/${BOOT_EFI_NAME}"
     mcopy -i "${ESP_IMG}" "${OUT_DIR}/systemd-boot.efi" "::/EFI/systemd/systemd-boot.efi"
-    mcopy -i "${ESP_IMG}" "${OUT_DIR}/soft-bmc-${PROFILE}.efi" "::/EFI/Linux/soft-bmc-${PROFILE}.efi"
+    mcopy -i "${ESP_IMG}" "${OUT_DIR}/liferaft-${PROFILE}.efi" "::/EFI/Linux/liferaft-${PROFILE}.efi"
 
     LOADER_CONF="$(mktemp)"
     cat > "${LOADER_CONF}" <<'"'"'LOADER'"'"'
-default soft-bmc-*.efi
+default liferaft-*.efi
 timeout 0
 console-mode keep
 LOADER

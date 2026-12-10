@@ -2,7 +2,7 @@
 
 ## Context
 
-`soft-bmc` combines six tightly coupled requirements into one uniform,
+`liferaft` combines six tightly coupled requirements into one uniform,
 **Rust**-implemented bare-metal lifecycle:
 
 1. **EFI-only, GRUB-less** UKI initial boot target on every node.
@@ -10,27 +10,27 @@
    by an iPXE server (with Talos Linux as a first-class example Kubernetes node
    OS).
 3. **Generic LVM drive partitioning, OS positioning, and resizing** owned by
-   `soft-bmc`.
+   `liferaft`.
 4. **Dual access profiles:** SSH in dev mode by default; an authenticated
    **REST API + dedicated CLI client** in production by default (following the
    Talos pattern).
 5. **Crash-kernel recovery (`crashkernel=` + `kexec -p`)**, returning control
-   to `soft-bmc` on main-OS kernel panic.
+   to `liferaft` on main-OS kernel panic.
 6. **Generic `amd64` & `arm64` UEFI coverage** (actively tested and optimized
    on Raspberry Pi 5 as an initial `arm64` SBC target alongside standard UEFI
    nodes) supporting reference platforms such as a **self-managing CAPI +
    Tinkerbell (`CAPT`) + Talos** cluster.
 
 Each area carries concrete technical unknowns that must be proven in Phase 0
-spikes (`soft-bmc-arch`) before committing to Phase 1 implementation.
+spikes (`liferaft-arch`) before committing to Phase 1 implementation.
 
 ## Key Technical Unknowns & Options
 
 ### 1. UKI as Crash Kernel (`crashkernel=` + `KEXEC_FILE_ON_CRASH`) — Resolved in Phase 0
 
-> **Status: Resolved** in `soft-bmc-arch-crashkernel` — see [Crash-Kernel Recovery Spike Report](../development/2026-12-07-crashkernel-spike.md).
+> **Status: Resolved** in `liferaft-arch-crashkernel` — see [Crash-Kernel Recovery Spike Report](../development/2026-12-07-crashkernel-spike.md).
 >
-> - **Talos `CAP_SYS_BOOT` drop solved OS-agnostically:** Talos `machined` drops `CAP_SYS_BOOT` for all `ExtensionService` containers (causing `EPERM` on `kexec_file_load`) and `amd64` Talos builds `virtio_blk` as a module. `soft-bmc-agent` now injects `rdinit=/soft-bmc-preinit` + embedded ESP UKI at `kexec` time so PID 1 arms `KEXEC_FILE_ON_CRASH` before `/init`, reclaims the overlay RAM, and lets Talos lock down `CAP_SYS_BOOT` afterwards.
+> - **Talos `CAP_SYS_BOOT` drop solved OS-agnostically:** Talos `machined` drops `CAP_SYS_BOOT` for all `ExtensionService` containers (causing `EPERM` on `kexec_file_load`) and `amd64` Talos builds `virtio_blk` as a module. `liferaft-agent` now injects `rdinit=/liferaft-preinit` + embedded ESP UKI at `kexec` time so PID 1 arms `KEXEC_FILE_ON_CRASH` before `/init`, reclaims the overlay RAM, and lets Talos lock down `CAP_SYS_BOOT` afterwards.
 > - **Verified RAM floors:** Full dev UKI recovers cleanly inside `crashkernel=128M` on `x86_64` (generic & Talos v1.9.5) and `crashkernel=192M` floor / `256M` default on `aarch64` (using stock 77.1 MiB uncompressed Talos `arm64` kernel).
 > - **Remaining hardware validation:** Real PCIe/NVMe/GPU DMA reset (`reset_devices`) after panic on physical `amd64` and `arm64` (including RPi 5) hardware.
 
@@ -47,7 +47,7 @@ Original pre-spike notes retained for context:
     crash-kernel initramfs share the exact same production UKI or trim optional
     assets?
   - **Talos integration:** Talos Linux is immutable and ships no shell or host
-    SSH. Options for loading `soft-bmc` as the crash kernel on Talos boot:
+    SSH. Options for loading `liferaft` as the crash kernel on Talos boot:
     - A custom **Talos System Extension** (via Talos Image Factory) running a
       small Rust `kexec-loader` service that reads the UKI from the ESP at boot.
     - A privileged **DaemonSet** mounting `/sys/firmware/efi` and the ESP to
@@ -69,17 +69,17 @@ Original pre-spike notes retained for context:
 
 ### 2. OS-Agnostic iPXE Fronting & `kexec` (EFI-Only, GRUB-less) — Resolved in Phase 0
 
-> **Status: Resolved** in `soft-bmc-arch-kexec` — see [QEMU Virtual Target & `kexec` Spike Report](../development/2026-12-06-qemu-kexec-spike.md). Option B (direct pure-Rust Smee-compatible iPXE evaluator + `memfd_create` + `SYS_kexec_file_load`) passed E2E on both `aarch64` AAVMF (with `EFI_ZBOOT` normalization) and `x86_64` OVMF (with `no5lvl`) for both generic Linux and Talos Linux v1.9.5. Physical `arm64` (including RPi 5) and PCIe/GPU passthrough hardware validation remains in `soft-bmc-arch-arm64` and hardware bring-up.
+> **Status: Resolved** in `liferaft-arch-kexec` — see [QEMU Virtual Target & `kexec` Spike Report](../development/2026-12-06-qemu-kexec-spike.md). Option B (direct pure-Rust Smee-compatible iPXE evaluator + `memfd_create` + `SYS_kexec_file_load`) passed E2E on both `aarch64` AAVMF (with `EFI_ZBOOT` normalization) and `x86_64` OVMF (with `no5lvl`) for both generic Linux and Talos Linux v1.9.5. Physical `arm64` (including RPi 5) and PCIe/GPU passthrough hardware validation remains in `liferaft-arch-arm64` and hardware bring-up.
 
 Original pre-spike notes retained for context:
 
-- **Option A — UKI fronts `ipxe.efi` via UEFI `BootNext`:** `soft-bmc` writes
+- **Option A — UKI fronts `ipxe.efi` via UEFI `BootNext`:** `liferaft` writes
   a one-shot UEFI `BootNext` entry pointing to a uniform `ipxe.efi` on the ESP
   and warm-reboots into iPXE/Tinkerbell. Preserves 100% upstream iPXE
   compatibility, but adds a warm UEFI reboot cycle and relies on firmware NIC
   drivers.
-- **Option B — `soft-bmc` implements an OS-agnostic HTTP/iPXE client in Rust
-  and `kexec`s directly (LinuxBoot / `stboot` pattern):** `soft-bmc` fetches
+- **Option B — `liferaft` implements an OS-agnostic HTTP/iPXE client in Rust
+  and `kexec`s directly (LinuxBoot / `stboot` pattern):** `liferaft` fetches
   iPXE scripts over HTTP(S) using full Linux NIC drivers, evaluates them,
   streams kernel + initrd(s) into `memfd`s, and calls `kexec_file_load`.
 - **Ecosystem findings affecting Option B:**
@@ -94,7 +94,7 @@ Original pre-spike notes retained for context:
     triple-fault. Talos `<= v1.11` (Linux 6.12) builds with
     `CONFIG_PGTABLE_LEVELS=4` (`# CONFIG_X86_5LEVEL is not set`), while Talos
     `v1.12+` (Linux 6.18) enables `CONFIG_PGTABLE_LEVELS=5`. Passing
-    `no5lvl` in `soft-bmc`'s `x86_64` UKI keeps `kexec` compatible with both
+    `no5lvl` in `liferaft`'s `x86_64` UKI keeps `kexec` compatible with both
     4-level and 5-level target kernels.
   - **arm64 `kexec` hazards:** Two upstream `arm64` issues guide kernel
     selection: (1) [tinkerbell/hook#334](https://github.com/tinkerbell/hook/issues/334)
@@ -103,7 +103,7 @@ Original pre-spike notes retained for context:
     arm64 due to a missing `/chosen/linux,uefi-secure-boot` DT property
     (Debian's kernel stub patch already populates it); and (2)
     `CONFIG_ARM64_VA_BITS_52` kernels on `!FEAT_LPA2` hosts fail `kexec`
-    page-table setup, so `soft-bmc` stays on 48-bit VA `arm64` kernels (matching
+    page-table setup, so `liferaft` stays on 48-bit VA `arm64` kernels (matching
     Talos's `CONFIG_ARM64_VA_BITS_48=y`).
   - **UEFI Secure Boot, kernel lockdown, and TPM-sealed volumes:** With Secure
     Boot enabled, Linux activates kernel lockdown
@@ -114,22 +114,22 @@ Original pre-spike notes retained for context:
     ([siderolabs/talos#14680](https://github.com/siderolabs/talos/issues/14680))
     and require cold UEFI reboots when PCR state changes.
   - **GPU passthrough hosts:** Bare-metal nodes dedicated to VFIO/KubeVirt GPU
-    passthrough rely on clean `NO-INIT` PCIe state; `soft-bmc` should
+    passthrough rely on clean `NO-INIT` PCIe state; `liferaft` should
     blacklist discrete GPU drivers (`modprobe.blacklist=nouveau,nvidia,amdgpu`).
 
 ### 3. Generic LVM Partitioning Template, OS Positioning, and Resizing — Resolved in Phase 0
 
-> **Status: Resolved** in `soft-bmc-arch-lvm` — see [LVM Storage Template Spike Report](../development/2026-12-07-lvm-storage-spike.md).
+> **Status: Resolved** in `liferaft-arch-lvm` — see [LVM Storage Template Spike Report](../development/2026-12-07-lvm-storage-spike.md).
 >
-> - **Declarative YAML/JSON engine:** `soft-bmc-core::storage` enforces ESP non-destruction on Partition 1, idempotent reconciliation, shrink-before-extend phase ordering, `e2fsck` + `resize2fs` headroom checks, and HTTP `422` refusal for XFS shrinks.
+> - **Declarative YAML/JSON engine:** `liferaft-core::storage` enforces ESP non-destruction on Partition 1, idempotent reconciliation, shrink-before-extend phase ordering, `e2fsck` + `resize2fs` headroom checks, and HTTP `422` refusal for XFS shrinks.
 > - **Full-LVM & Talos hybrid GPT+LVM verified E2E:** Both profiles passed on `aarch64` AAVMF and `x86_64` OVMF with bit-for-bit ESP SHA-256 preservation, generic Linux `kexec` mounting `/dev/vg_sys/root`, `2 GiB -> 3 GiB` disk/`pvresize` expansion, and Talos v1.9.5 booting cleanly alongside `vg_data/k8s_pvs`.
 > - **Zero crash-kernel regression:** Bundling `lvm2`/`sgdisk`/`e2fsprogs`/`xfsprogs` added `+3.6 MiB` (`aarch64`) / `+5.1 MiB` (`x86_64`) while keeping `crashkernel=128M`/`192M` (`x86_64`) and `256M` (`aarch64`) green.
 
 Original pre-spike notes retained for context:
 
-- **Requirement:** `soft-bmc` owns local disk partitioning into LVM,
+- **Requirement:** `liferaft` owns local disk partitioning into LVM,
   positioning the main OS, and resizing partitions/LVs as needed via a generic
-  LVM partitioning template, while keeping the UEFI ESP (housing `soft-bmc`)
+  LVM partitioning template, while keeping the UEFI ESP (housing `liferaft`)
   intact. See
   [ADR-0002](../decisions/ADR-0002-efi-only-grubless-os-agnostic-boot-and-lvm.md).
 - **Open questions:**
@@ -146,12 +146,12 @@ Original pre-spike notes retained for context:
     Ubuntu, Fedora) boot cleanly from LVM root/var/data LVs. Supporting both
     hybrid GPT + LVM profiles (ESP + Talos GPT system partitions + LVM data VG
     consumable via Talos `UserVolumeConfig`) and full-LVM root profiles covers
-    both cases while letting `soft-bmc` own ESP preservation and shrinking.
-  - **GRUB-less EFI boot entries:** When `soft-bmc` positions a new OS on disk,
+    both cases while letting `liferaft` own ESP preservation and shrinking.
+  - **GRUB-less EFI boot entries:** When `liferaft` positions a new OS on disk,
     how does it register/switch UEFI boot targets without GRUB (directly
-    `kexec`ing the installed OS UKI/kernel from `soft-bmc`, or updating
+    `kexec`ing the installed OS UKI/kernel from `liferaft`, or updating
     `systemd-boot` / UEFI `BootOrder`/`BootNext` NVRAM entries)?
-  - **Tooling inside the Rust UKI:** Should `soft-bmc` invoke bundled static
+  - **Tooling inside the Rust UKI:** Should `liferaft` invoke bundled static
     `lvm2` + `e2fsck`/`resize2fs`/`xfs_growfs`/`sgdisk` binaries from Rust, or
     perform GPT parsing in pure Rust (`gptman`) and shell out only to `lvm2` /
     fs resize tools?
@@ -192,7 +192,7 @@ Original pre-spike notes retained for context:
   `CONFIG_NVME_PCI` and Pi 5 inbound PCIe DMA translation for native NVMe boot
   without patches (microSD-staged UEFI + NVMe root/LVM or patched U-Boot is
   required).
-- `soft-bmc-arch-arm64` must validate which firmware path preserves NVMe, PCIe,
+- `liferaft-arch-arm64` must validate which firmware path preserves NVMe, PCIe,
   Ethernet, Device Tree / ACPI, multicore `kexec`, and `kexec -p` crash
   kernels cleanly across C1/D0 boards under generic Linux and Talos — or document
   any board-specific caveats.
@@ -211,12 +211,12 @@ Original pre-spike notes retained for context:
     `external/qemu-bmc`): works across Rufio (`gofish`), Metal3, and Omni.
   - **Option B — Rufio's native `rpc` HTTP provider**
     (`bmclib/v2/providers/rpc`): HMAC-signed HTTP webhooks (`X-Rufio-Signature`)
-    straight to `soft-bmc` / out-of-band power controller, zero Redfish schema
+    straight to `liferaft` / out-of-band power controller, zero Redfish schema
     boilerplate (Tinkerbell-specific).
 - **Virtual testbed:** `external/qemu-bmc` already provides a single-binary
   Redfish + IPMI BMC over QEMU/OVMF with Tinkerbell/Rufio compatibility and
   can anchor Phase 0 validation.
-- **Quorum-loss / cold-start resilience:** Because `soft-bmc` lives locally on
+- **Quorum-loss / cold-start resilience:** Because `liferaft` lives locally on
   each node's ESP with static fallback networking and its REST API (operated
   via the dedicated CLI client, or SSH in dev builds), operators retain uniform
   recovery access even if
@@ -230,18 +230,18 @@ Original pre-spike notes retained for context:
   generic LVM partitioning template (proposed in
   [ADR-0002](../decisions/ADR-0002-efi-only-grubless-os-agnostic-boot-and-lvm.md)).
 - **Open empirical choices:** Rufio Redfish shim vs native `rpc` webhook
-  (`soft-bmc-arch-capi`) and RPi 5 UEFI firmware viability across BCM2712
-  C1/D0 boards (`soft-bmc-arch-arm64`).
+  (`liferaft-arch-capi`) and RPi 5 UEFI firmware viability across BCM2712
+  C1/D0 boards (`liferaft-arch-arm64`).
 
 ## Open Questions
 
 - Can maintained EDK2 `rpi5-uefi` forks (e.g., `farjanatech/rpi5-uefi`) or
-  U-Boot UEFI reliably run EFI-only `soft-bmc` + `kexec` + `crashkernel=` on
+  U-Boot UEFI reliably run EFI-only `liferaft` + `kexec` + `crashkernel=` on
   Raspberry Pi 5 (C1 and D0 silicon) with NVMe, and what generic `arm64` kernel
   config / firmware defaults should ship out of the box?
-  *(Queued in `soft-bmc-arch-arm64`.)*
+  *(Queued in `liferaft-arch-arm64`.)*
 - Should the Tinkerbell Rufio bridge expose a portable Redfish shim or Rufio's
-  native HMAC-signed `rpc` webhook? *(Queued in `soft-bmc-arch-capi`.)*
+  native HMAC-signed `rpc` webhook? *(Queued in `liferaft-arch-capi`.)*
 
 ## Related
 
@@ -250,4 +250,4 @@ Original pre-spike notes retained for context:
 - [ADR-0001](../decisions/ADR-0001-rust-implementation-and-access-profiles.md) · [ADR-0002](../decisions/ADR-0002-efi-only-grubless-os-agnostic-boot-and-lvm.md)
 - [Ecosystem Analysis](../development/2026-12-06-ecosystem-analysis.md)
 - [Overview](../overview.md) · [Goals](../goals.md) · [Status](../status.md)
-- `bd` epic: `soft-bmc-arch` (`soft-bmc-arch-kexec`, `soft-bmc-arch-crashkernel`, `soft-bmc-arch-lvm`, `soft-bmc-arch-control`, `soft-bmc-arch-arm64`, `soft-bmc-arch-capi`)
+- `bd` epic: `liferaft-arch` (`liferaft-arch-kexec`, `liferaft-arch-crashkernel`, `liferaft-arch-lvm`, `liferaft-arch-control`, `liferaft-arch-arm64`, `liferaft-arch-capi`)

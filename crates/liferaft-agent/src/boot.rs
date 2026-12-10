@@ -1,8 +1,6 @@
 use base64::Engine;
-use ring::signature::{UnparsedPublicKey, ED25519};
-use serde::{Deserialize, Serialize};
-use soft_bmc_core::boot_config::{expand_boot_url, BootTargetEntry};
-use soft_bmc_core::boot_target::{
+use liferaft_core::boot_config::{expand_boot_url, BootTargetEntry};
+use liferaft_core::boot_target::{
     inspect_boot_target_from_dir, load_verified_local_boot_from_dir, mount_boot_source,
     resolve_local_boot_source, sha256_hex, unmount_boot_source, validate_sha256_hex,
     write_staged_local_boot_to_dir, BootArtifactRef, BootTargetError, BootTargetManifest,
@@ -10,13 +8,15 @@ use soft_bmc_core::boot_target::{
     BOOT_TARGET_API_VERSION, BOOT_TARGET_KIND, DEFAULT_LOCAL_BOOT_PART_LABEL,
     DEFAULT_MAX_BOOT_ARTIFACT_BYTES,
 };
-use soft_bmc_core::cpio::{build_newc_archive, CpioFile};
-use soft_bmc_core::esp::{BootMediaStatus, DiskTransport, EspBootstrapConfig};
-use soft_bmc_core::ipxe::{evaluate, BootSpec, EvalContext, IpxeAction};
-use soft_bmc_core::kexec::kexec_file_load_and_boot;
-use soft_bmc_core::storage::{
+use liferaft_core::cpio::{build_newc_archive, CpioFile};
+use liferaft_core::esp::{BootMediaStatus, DiskTransport, EspBootstrapConfig};
+use liferaft_core::ipxe::{evaluate, BootSpec, EvalContext, IpxeAction};
+use liferaft_core::kexec::kexec_file_load_and_boot;
+use liferaft_core::storage::{
     activate_scoped_vg, deactivate_scoped_vg, inspect_storage, StoragePolicy, GPT_ESP_TYPE_GUID_STR,
 };
+use ring::signature::{UnparsedPublicKey, ED25519};
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::Path;
@@ -251,7 +251,7 @@ impl BootRuntimeConfig {
             .download_timeout_secs
             .or_else(|| {
                 params
-                    .get("softbmc.download_timeout_secs")
+                    .get("liferaft.download_timeout_secs")
                     .and_then(|v| v.parse::<u64>().ok())
                     .filter(|&s| s >= 10)
             })
@@ -259,7 +259,7 @@ impl BootRuntimeConfig {
 
         let local_boot_fallback = esp_cfg.local_boot_fallback.unwrap_or_else(|| {
             params
-                .get("softbmc.local_boot_fallback")
+                .get("liferaft.local_boot_fallback")
                 .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
                 .unwrap_or(false)
         });
@@ -267,11 +267,11 @@ impl BootRuntimeConfig {
         let local_lv = esp_cfg
             .local_boot_lv
             .clone()
-            .or_else(|| params.get("softbmc.local_boot_lv").cloned());
+            .or_else(|| params.get("liferaft.local_boot_lv").cloned());
         let local_part_label = esp_cfg
             .local_boot_part_label
             .clone()
-            .or_else(|| params.get("softbmc.local_boot_part_label").cloned());
+            .or_else(|| params.get("liferaft.local_boot_part_label").cloned());
 
         let default_local_source = if let Some(lv) = local_lv {
             Some(BootTargetSource {
@@ -295,7 +295,7 @@ impl BootRuntimeConfig {
         let default_local_manifest_sha256 = esp_cfg
             .local_boot_manifest_sha256
             .clone()
-            .or_else(|| params.get("softbmc.local_boot_manifest_sha256").cloned())
+            .or_else(|| params.get("liferaft.local_boot_manifest_sha256").cloned())
             .and_then(|raw| validate_sha256_hex(&raw, "local_boot_manifest_sha256").ok());
 
         let raw_pub = esp_cfg.boot_signing_pub.clone().or_else(|| {
@@ -306,7 +306,7 @@ impl BootRuntimeConfig {
         let boot_signing_pubkey = raw_pub.and_then(|text| match parse_ed25519_public_key(&text) {
             Ok(bytes) => Some(bytes),
             Err(e) => {
-                eprintln!("[SOFT-BMC] WARN invalid boot-signing.pub ignored: {e}");
+                eprintln!("[LIFERAFT] WARN invalid boot-signing.pub ignored: {e}");
                 None
             }
         });
@@ -314,7 +314,7 @@ impl BootRuntimeConfig {
         let allow_unsigned_dev = profile != "prod"
             && esp_cfg.local_boot_allow_unsigned.unwrap_or_else(|| {
                 params
-                    .get("softbmc.local_boot_allow_unsigned")
+                    .get("liferaft.local_boot_allow_unsigned")
                     .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
                     .unwrap_or(false)
             });
@@ -518,10 +518,10 @@ pub fn resolve_kexec_request(
                 validate_http_url(explicit, "ipxeUrl")?
             } else if req.use_default_ipxe_url == Some(true) {
                 let def = default_ipxe_url.ok_or_else(|| {
-                    "useDefaultIpxeUrl requested but no default softbmc.ipxe_url is configured"
+                    "useDefaultIpxeUrl requested but no default liferaft.ipxe_url is configured"
                         .to_string()
                 })?;
-                validate_http_url(def, "softbmc.ipxe_url")?
+                validate_http_url(def, "liferaft.ipxe_url")?
             } else {
                 return Err(
                     "ipxe boot requires explicit 'ipxeUrl' or 'useDefaultIpxeUrl: true'"
@@ -566,7 +566,7 @@ pub fn resolve_local_spec(
         .and_then(|l| l.source.clone())
         .or_else(|| cfg.default_local_source.clone())
         .ok_or_else(|| {
-            "local boot requires 'local.source' or configured SOFTBMC_LOCAL_BOOT_PART_LABEL / SOFTBMC_LOCAL_BOOT_LV"
+            "local boot requires 'local.source' or configured LIFERAFT_LOCAL_BOOT_PART_LABEL / LIFERAFT_LOCAL_BOOT_LV"
                 .to_string()
         })?;
     source.validate().map_err(|e| e.to_string())?;
@@ -585,7 +585,7 @@ pub fn resolve_local_spec(
         && !cfg.allow_unsigned_dev
     {
         return Err(
-            "local boot requires a verification trust anchor: pass local.expectedManifestSha256, configure SOFTBMC_LOCAL_BOOT_MANIFEST_SHA256, or provision boot-signing.pub"
+            "local boot requires a verification trust anchor: pass local.expectedManifestSha256, configure LIFERAFT_LOCAL_BOOT_MANIFEST_SHA256, or provision boot-signing.pub"
                 .to_string(),
         );
     }
@@ -692,7 +692,7 @@ where
                 }
                 if let Some(err) = read_err {
                     last_err = format!("GET {url} attempt {attempt}/5 failed: {err}");
-                    eprintln!("[SOFT-BMC] {last_err}");
+                    eprintln!("[LIFERAFT] {last_err}");
                     thread::sleep(Duration::from_secs(1));
                     continue;
                 }
@@ -703,7 +703,7 @@ where
             }
             Err(e) => {
                 last_err = format!("GET {url} attempt {attempt}/5 failed: {e}");
-                eprintln!("[SOFT-BMC] {last_err}");
+                eprintln!("[LIFERAFT] {last_err}");
                 thread::sleep(Duration::from_secs(1));
             }
         }
@@ -818,25 +818,25 @@ pub fn resolve_ipxe_chain_from_initial(
         let script = match current_script.take() {
             Some(s) => s,
             None => {
-                println!("[SOFT-BMC] IPXE_FETCH url={current_url} mac={mac}");
+                println!("[LIFERAFT] IPXE_FETCH url={current_url} mac={mac}");
                 http_get_text_streaming(&current_url, overall_timeout)?
             }
         };
         match evaluate(&script, &ctx).map_err(|e| format!("iPXE eval error: {e}"))? {
             IpxeAction::Chain { url, .. } => {
                 let next_url = expand_boot_url(&url, mac, std::env::consts::ARCH);
-                println!("[SOFT-BMC] IPXE_CHAIN next={next_url}");
+                println!("[LIFERAFT] IPXE_CHAIN next={next_url}");
                 current_url = next_url;
             }
             IpxeAction::Boot(spec) => {
                 for line in &spec.echo_log {
-                    println!("[SOFT-BMC] IPXE_ECHO {line}");
+                    println!("[LIFERAFT] IPXE_ECHO {line}");
                 }
                 return Ok(Some(spec));
             }
             IpxeAction::Exit => {
                 println!(
-                    "[SOFT-BMC] IPXE_HOLD (script requested exit; staying in BMC control mode)"
+                    "[LIFERAFT] IPXE_HOLD (script requested exit; staying in BMC control mode)"
                 );
                 return Ok(None);
             }
@@ -875,20 +875,20 @@ pub fn prepare_kexec_initrds_and_cmdline(
         .any(|t| t.starts_with("rdinit="));
     let is_generic_test = final_cmdline
         .split_whitespace()
-        .any(|t| t == "softbmc.target=generic-linux");
+        .any(|t| t == "liferaft.target=generic-linux");
 
     if has_crashkernel && !has_rdinit && !is_generic_test {
-        if let Ok(loader_bin) = std::fs::read("/sbin/soft-bmc-crashloader") {
+        if let Ok(loader_bin) = std::fs::read("/sbin/liferaft-crashloader") {
             let mut files = vec![CpioFile {
-                path: "soft-bmc-preinit",
+                path: "liferaft-preinit",
                 mode: 0o755,
                 data: &loader_bin,
             }];
             let uki_bytes =
-                match soft_bmc_core::esp::read_local_esp_uki(Path::new("/run/soft-bmc-esp")) {
+                match liferaft_core::esp::read_local_esp_uki(Path::new("/run/liferaft-esp")) {
                     Ok((p, bytes)) => {
                         println!(
-                            "[SOFT-BMC] EMBED_CRASH_UKI path={} bytes={}",
+                            "[LIFERAFT] EMBED_CRASH_UKI path={} bytes={}",
                             p.display(),
                             bytes.len()
                         );
@@ -896,25 +896,25 @@ pub fn prepare_kexec_initrds_and_cmdline(
                     }
                     Err(e) => {
                         eprintln!(
-                            "[SOFT-BMC] WARN could not read local ESP UKI for preinit overlay: {e}"
+                            "[LIFERAFT] WARN could not read local ESP UKI for preinit overlay: {e}"
                         );
                         None
                     }
                 };
             if let Some(ref uki) = uki_bytes {
                 files.push(CpioFile {
-                    path: "soft-bmc-crash.efi",
+                    path: "liferaft-crash.efi",
                     mode: 0o644,
                     data: uki,
                 });
             }
             let overlay = build_newc_archive(&files);
             println!(
-                "[SOFT-BMC] INJECT_PREINIT rdinit=/soft-bmc-preinit overlay_bytes={}",
+                "[LIFERAFT] INJECT_PREINIT rdinit=/liferaft-preinit overlay_bytes={}",
                 overlay.len()
             );
             initrds.push(overlay);
-            final_cmdline.push_str(" rdinit=/soft-bmc-preinit");
+            final_cmdline.push_str(" rdinit=/liferaft-preinit");
         }
     }
     (initrds, final_cmdline)
@@ -925,25 +925,25 @@ pub fn execute_ipxe_kexec_with_spec(
     cfg: &BootRuntimeConfig,
     on_progress: &mut dyn FnMut(&str, u64),
 ) -> Result<IpxeRunOutcome, String> {
-    println!("[SOFT-BMC] IPXE_RESOLVED {boot_spec}");
+    println!("[LIFERAFT] IPXE_RESOLVED {boot_spec}");
 
-    println!("[SOFT-BMC] DOWNLOAD_KERNEL url={}", boot_spec.kernel_url);
+    println!("[LIFERAFT] DOWNLOAD_KERNEL url={}", boot_spec.kernel_url);
     let kernel_bytes = http_get_bytes_streaming(
         &boot_spec.kernel_url,
         cfg.download_timeout,
         cfg.max_artifact_bytes,
         |n| on_progress("fetching", n),
     )?;
-    println!("[SOFT-BMC] DOWNLOADED_KERNEL bytes={}", kernel_bytes.len());
+    println!("[LIFERAFT] DOWNLOADED_KERNEL bytes={}", kernel_bytes.len());
 
     let mut initrds = Vec::with_capacity(boot_spec.initrd_urls.len());
     for url in &boot_spec.initrd_urls {
-        println!("[SOFT-BMC] DOWNLOAD_INITRD url={url}");
+        println!("[LIFERAFT] DOWNLOAD_INITRD url={url}");
         let blob =
             http_get_bytes_streaming(url, cfg.download_timeout, cfg.max_artifact_bytes, |n| {
                 on_progress("fetching", n)
             })?;
-        println!("[SOFT-BMC] DOWNLOADED_INITRD bytes={}", blob.len());
+        println!("[LIFERAFT] DOWNLOADED_INITRD bytes={}", blob.len());
         initrds.push(blob);
     }
 
@@ -951,7 +951,7 @@ pub fn execute_ipxe_kexec_with_spec(
     let (final_initrds, final_cmdline) =
         prepare_kexec_initrds_and_cmdline(initrds, &boot_spec.cmdline);
     println!(
-        "[SOFT-BMC] KEXEC_LOAD mode=ipxe kernel_bytes={} initrd_count={} cmdline={}",
+        "[LIFERAFT] KEXEC_LOAD mode=ipxe kernel_bytes={} initrd_count={} cmdline={}",
         kernel_bytes.len(),
         final_initrds.len(),
         final_cmdline
@@ -1001,12 +1001,12 @@ pub fn execute_local_kexec(
         }
     }
 
-    let mount_dir = Path::new("/run/soft-bmc-local-boot");
+    let mount_dir = Path::new("/run/liferaft-local-boot");
     let load_result = (|| -> Result<_, String> {
         let fs_type =
             mount_boot_source(&resolved.device_path, mount_dir, true).map_err(|e| e.to_string())?;
         println!(
-            "[SOFT-BMC] LOCAL_BOOT_MOUNTED dev={} fs={fs_type} ro=true",
+            "[LIFERAFT] LOCAL_BOOT_MOUNTED dev={} fs={fs_type} ro=true",
             resolved.device_path.display()
         );
 
@@ -1045,7 +1045,7 @@ pub fn execute_local_kexec(
 
     let payload = load_result?;
     println!(
-        "[SOFT-BMC] LOCAL_BOOT_VERIFIED name={} manifest_sha256={} kernel_bytes={} initrd_count={}",
+        "[LIFERAFT] LOCAL_BOOT_VERIFIED name={} manifest_sha256={} kernel_bytes={} initrd_count={}",
         payload.manifest.name,
         payload.manifest_sha256,
         payload.kernel.len(),
@@ -1056,7 +1056,7 @@ pub fn execute_local_kexec(
     let (final_initrds, final_cmdline) =
         prepare_kexec_initrds_and_cmdline(payload.initrds, &payload.cmdline);
     println!(
-        "[SOFT-BMC] KEXEC_LOAD mode=local name={} kernel_bytes={} initrd_count={} cmdline={}",
+        "[LIFERAFT] KEXEC_LOAD mode=local name={} kernel_bytes={} initrd_count={} cmdline={}",
         payload.manifest.name,
         payload.kernel.len(),
         final_initrds.len(),
@@ -1255,7 +1255,7 @@ fn download_and_stage_artifacts(
     req: &StageBootTargetRequest,
     mac: &str,
     resolved: &ResolvedLocalBootSource,
-    live_state: &soft_bmc_core::storage::StorageState,
+    live_state: &liferaft_core::storage::StorageState,
     cfg: &BootRuntimeConfig,
 ) -> Result<StageResult, (&'static str, String)> {
     let mut owned_artifacts: Vec<(String, Vec<u8>)> = Vec::new();
@@ -1386,7 +1386,7 @@ fn download_and_stage_artifacts(
         }
     }
 
-    let mount_dir = Path::new("/run/soft-bmc-stage-boot");
+    let mount_dir = Path::new("/run/liferaft-stage-boot");
     let stage_res = (|| -> Result<String, String> {
         let _ = mount_boot_source(&resolved.device_path, mount_dir, false)
             .map_err(|e| e.to_string())?;
@@ -1419,7 +1419,7 @@ fn download_and_stage_artifacts(
 }
 
 /// Passively scan non-ESP, non-USB internal partitions and active LVs for staged
-/// `soft-bmc-boot/manifest.json` boot targets (mounting read-only briefly and
+/// `liferaft-boot/manifest.json` boot targets (mounting read-only briefly and
 /// unmounting immediately).
 pub fn list_staged_local_targets(
     boot_media: &BootMediaStatus,
@@ -1429,7 +1429,7 @@ pub fn list_staged_local_targets(
 ) -> Result<Vec<InspectedBootTarget>, String> {
     let state = inspect_storage()?;
     let mut results = Vec::new();
-    let mount_dir = Path::new("/run/soft-bmc-inspect-target");
+    let mount_dir = Path::new("/run/liferaft-inspect-target");
 
     let verify_cb = |msg: &[u8], sig: &[u8]| -> Result<(), String> {
         let pk = cfg
@@ -1438,7 +1438,7 @@ pub fn list_staged_local_targets(
             .ok_or_else(|| "boot signing public key not configured".to_string())?;
         verify_ed25519_signature(pk, msg, sig)
     };
-    let verifier: Option<soft_bmc_core::boot_target::ManifestSignatureVerifier<'_>> =
+    let verifier: Option<liferaft_core::boot_target::ManifestSignatureVerifier<'_>> =
         if cfg.boot_signing_pubkey.is_some() {
             Some(&verify_cb)
         } else {
@@ -1574,7 +1574,7 @@ mod tests {
             max_artifact_bytes: 512 * 1024 * 1024,
             local_boot_fallback: false,
             default_local_source: Some(BootTargetSource {
-                part_label: Some("SOFTBMC-BOOT".to_string()),
+                part_label: Some("LIFERAFT-BOOT".to_string()),
                 ..Default::default()
             }),
             default_local_manifest_sha256: Some("a".repeat(64)),
@@ -1634,7 +1634,7 @@ mod tests {
         let pub_b64 = base64::engine::general_purpose::STANDARD.encode(kp.public_key().as_ref());
         let parsed_pub = parse_ed25519_public_key(&pub_b64).unwrap();
 
-        let msg = br#"{"apiVersion":"soft-bmc.io/v1alpha1","kind":"BootTarget"}"#;
+        let msg = br#"{"apiVersion":"liferaft.io/v1alpha1","kind":"BootTarget"}"#;
         let sig = kp.sign(msg);
         let sig_b64 = base64::engine::general_purpose::STANDARD.encode(sig.as_ref());
         verify_ed25519_signature(&parsed_pub, msg, sig_b64.as_bytes()).unwrap();

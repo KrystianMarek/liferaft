@@ -1,18 +1,18 @@
 # Overview
 
-The synthesis front page of the `soft-bmc` wiki. Kept current as architecture
+The synthesis front page of the `liferaft` wiki. Kept current as architecture
 spikes land and decisions are promoted to ADRs.
 
 ## What This Is
 
-**soft-bmc** is a **Rust**-implemented, Unified Kernel Image (UKI) based
+**liferaft** is a **Rust**-implemented, Unified Kernel Image (UKI) based
 software BMC subsystem targeting **consumer-grade `amd64` (`x86_64`) and
 `arm64` (`aarch64`) UEFI hardware without a built-in BMC or BIOS/UEFI iPXE
 support**. It delivers a modern
 **EFI + iPXE only** (GRUB-less) boot and recovery layer:
 
 - **EFI-only, GRUB-less initial boot target:** Every node boots directly via
-  UEFI into the `soft-bmc` UKI (no legacy BIOS, no GRUB), providing a uniform,
+  UEFI into the `liferaft` UKI (no legacy BIOS, no GRUB), providing a uniform,
   hardware-independent pre-OS environment.
 - **Dev vs production access profiles (Talos pattern):** We use **SSH** in dev
   mode by default for rapid bring-up and debugging, and an authenticated
@@ -20,18 +20,18 @@ support**. It delivers a modern
   surface) in production by default. See
   [ADR-0001](decisions/ADR-0001-rust-implementation-and-access-profiles.md).
 - **OS-agnostic iPXE fronting & `kexec`:** Rather than fighting per-vendor BIOS
-  menus, flaky NIC PXE ROMs, or manual iKVM navigation, `soft-bmc` fronts iPXE
+  menus, flaky NIC PXE ROMs, or manual iKVM navigation, `liferaft` fronts iPXE
   / network provisioning and `kexec`s cleanly into **any compatible Linux**
   provided by an iPXE server (**Talos Linux** is targeted as our first-class
   example Kubernetes node OS, not a hardcoded assumption).
-- **Drive partitioning, OS positioning & LVM resizing:** `soft-bmc` manages
+- **Drive partitioning, OS positioning & LVM resizing:** `liferaft` manages
   local disk layout using a **generic LVM partitioning template** to partition
-  drives into LVM, preserve the ESP (`soft-bmc` UKI), position the main OS, and
+  drives into LVM, preserve the ESP (`liferaft` UKI), position the main OS, and
   resize partitions/LVs as needed. See
   [ADR-0002](decisions/ADR-0002-efi-only-grubless-os-agnostic-boot-and-lvm.md).
-- **Crash-kernel recovery loop:** Once the target OS is running, `soft-bmc` is
+- **Crash-kernel recovery loop:** Once the target OS is running, `liferaft` is
   loaded as the Linux crash kernel (`crashkernel=` + `kexec -p`). If the main
-  OS kernel panics, the host switches straight back into `soft-bmc` (SSH by
+  OS kernel panics, the host switches straight back into `liferaft` (SSH by
   default in dev mode, REST API + CLI client by default in production) instead
   of hanging at a dead console.
 - **Generic `amd64` and `arm64` UEFI coverage:** Targets standard `amd64`
@@ -55,7 +55,7 @@ support**. It delivers a modern
 ┌─────────────────────────────────────────────────────────────────────────┐
 │ Bare-Metal Host (EFI-Only, GRUB-less: amd64 / arm64 UEFI)               │
 │                                                                         │
-│  UEFI ──► soft-bmc UKI (Rust: REST API + CLI in prod / SSH in dev)      │
+│  UEFI ──► liferaft UKI (Rust: REST API + CLI in prod / SSH in dev)      │
 │             │   │   ▲                                                   │
 │             │   │   │ kexec -p (crash kernel on main-OS kernel panic)   │
 │             │   ▼   │                                                   │

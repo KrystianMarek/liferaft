@@ -52,7 +52,7 @@ pub struct BootedEsp {
     pub matched_by: String,
 }
 
-/// Result of resolving which ESP / disk booted `soft-bmc`.
+/// Result of resolving which ESP / disk booted `liferaft`.
 ///
 /// Storage mutations fail closed unless this is `BootMediaStatus::Proven`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -240,7 +240,7 @@ pub fn detect_disk_transport(disk_name: &str) -> DiskTransport {
     DiskTransport::Unknown
 }
 
-/// Search common existing mount points for a `soft-bmc*.efi` UKI.
+/// Search common existing mount points for a `liferaft*.efi` UKI.
 pub fn find_uki_in_existing_mounts() -> Option<PathBuf> {
     for candidate in ["/boot/efi", "/efi", "/boot/EFI", "/mnt/esp"] {
         let p = Path::new(candidate);
@@ -251,7 +251,7 @@ pub fn find_uki_in_existing_mounts() -> Option<PathBuf> {
     None
 }
 
-/// Find the first `EFI/Linux/soft-bmc*.efi` file under an ESP root directory.
+/// Find the first `EFI/Linux/liferaft*.efi` file under an ESP root directory.
 pub fn find_uki_in_esp(esp_root: &Path) -> Option<PathBuf> {
     let linux_dir = esp_root.join("EFI").join("Linux");
     let entries = std::fs::read_dir(&linux_dir).ok()?;
@@ -261,7 +261,7 @@ pub fn find_uki_in_esp(esp_root: &Path) -> Option<PathBuf> {
         .filter(|p| {
             p.file_name()
                 .and_then(|n| n.to_str())
-                .map(|n| n.starts_with("soft-bmc") && n.ends_with(".efi"))
+                .map(|n| n.starts_with("liferaft") && n.ends_with(".efi"))
                 .unwrap_or(false)
         })
         .collect();
@@ -544,7 +544,7 @@ pub fn detect_booted_esp_with_retry(attempts: usize, delay_ms: u64) -> Option<Bo
     esp_for_readonly_config(&status).cloned()
 }
 
-/// Parse `/soft-bmc/config.env` (`KEY=VALUE`, optional quotes, `#` comments).
+/// Parse `/liferaft/config.env` (`KEY=VALUE`, optional quotes, `#` comments).
 pub fn parse_config_env(raw: &str) -> EspBootstrapConfig {
     let mut cfg = EspBootstrapConfig::default();
     for raw_line in raw.lines() {
@@ -566,59 +566,59 @@ pub fn parse_config_env(raw: &str) -> EspBootstrapConfig {
             continue;
         }
         match key {
-            "SOFTBMC_IPXE_URL" => cfg.ipxe_url = Some(val),
-            "SOFTBMC_WAIT" => {
+            "LIFERAFT_IPXE_URL" => cfg.ipxe_url = Some(val),
+            "LIFERAFT_WAIT" => {
                 cfg.wait = Some(val == "1" || val.eq_ignore_ascii_case("true"));
             }
-            "SOFTBMC_STATIC_IP" => cfg.static_ip = Some(val),
-            "SOFTBMC_GATEWAY" => cfg.gateway = Some(val),
-            "SOFTBMC_DNS" => cfg.dns = Some(val),
-            "SOFTBMC_PROTECTED_VGS" => {
+            "LIFERAFT_STATIC_IP" => cfg.static_ip = Some(val),
+            "LIFERAFT_GATEWAY" => cfg.gateway = Some(val),
+            "LIFERAFT_DNS" => cfg.dns = Some(val),
+            "LIFERAFT_PROTECTED_VGS" => {
                 cfg.protected_vgs = val
                     .split(',')
                     .map(|s| s.trim().to_string())
                     .filter(|s| !s.is_empty())
                     .collect();
             }
-            "SOFTBMC_PROTECTED_PART_LABELS" => {
+            "LIFERAFT_PROTECTED_PART_LABELS" => {
                 cfg.protected_part_labels = val
                     .split(',')
                     .map(|s| s.trim().to_string())
                     .filter(|s| !s.is_empty())
                     .collect();
             }
-            "SOFTBMC_ALLOW_INSECURE_DEV_API" => {
+            "LIFERAFT_ALLOW_INSECURE_DEV_API" => {
                 cfg.allow_insecure_dev_api = Some(val == "1" || val.eq_ignore_ascii_case("true"));
             }
-            "SOFTBMC_DOWNLOAD_TIMEOUT_SECS" => {
+            "LIFERAFT_DOWNLOAD_TIMEOUT_SECS" => {
                 if let Ok(secs) = val.parse::<u64>() {
                     if secs >= 10 {
                         cfg.download_timeout_secs = Some(secs);
                     }
                 }
             }
-            "SOFTBMC_LOCAL_BOOT_FALLBACK" => {
+            "LIFERAFT_LOCAL_BOOT_FALLBACK" => {
                 cfg.local_boot_fallback = Some(val == "1" || val.eq_ignore_ascii_case("true"));
             }
-            "SOFTBMC_LOCAL_BOOT_PART_LABEL" => cfg.local_boot_part_label = Some(val),
-            "SOFTBMC_LOCAL_BOOT_LV" => cfg.local_boot_lv = Some(val),
-            "SOFTBMC_LOCAL_BOOT_MANIFEST_SHA256" => cfg.local_boot_manifest_sha256 = Some(val),
-            "SOFTBMC_LOCAL_BOOT_ALLOW_UNSIGNED" => {
+            "LIFERAFT_LOCAL_BOOT_PART_LABEL" => cfg.local_boot_part_label = Some(val),
+            "LIFERAFT_LOCAL_BOOT_LV" => cfg.local_boot_lv = Some(val),
+            "LIFERAFT_LOCAL_BOOT_MANIFEST_SHA256" => cfg.local_boot_manifest_sha256 = Some(val),
+            "LIFERAFT_LOCAL_BOOT_ALLOW_UNSIGNED" => {
                 cfg.local_boot_allow_unsigned =
                     Some(val == "1" || val.eq_ignore_ascii_case("true"));
             }
-            "SOFTBMC_USB_INSTALL_GUARD" => {
+            "LIFERAFT_USB_INSTALL_GUARD" => {
                 cfg.usb_install_guard = Some(val == "1" || val.eq_ignore_ascii_case("true"));
             }
-            "SOFTBMC_USB_INSTALL_COUNTDOWN_SECS" => {
+            "LIFERAFT_USB_INSTALL_COUNTDOWN_SECS" => {
                 if let Ok(secs) = val.parse::<u64>() {
                     if secs <= 120 {
                         cfg.usb_install_countdown_secs = Some(secs);
                     }
                 }
             }
-            "SOFTBMC_INSTALL_DISK" => cfg.usb_install_disk = Some(val),
-            "SOFTBMC_INSTALL_ESP_MIB" => {
+            "LIFERAFT_INSTALL_DISK" => cfg.usb_install_disk = Some(val),
+            "LIFERAFT_INSTALL_ESP_MIB" => {
                 if let Ok(mib) = val.parse::<u64>() {
                     cfg.usb_install_esp_mib = Some(mib);
                 }
@@ -629,9 +629,9 @@ pub fn parse_config_env(raw: &str) -> EspBootstrapConfig {
     cfg
 }
 
-/// Parse `/soft-bmc/wifi.env` supporting both `NETWORK`/`NETWORK_KEY`
-/// (plus `NETOWRK_KEY` typo fallback) and `SOFTBMC_WIFI_SSID`/`SOFTBMC_WIFI_PSK`
-/// plus optional `COUNTRY` / `SOFTBMC_WIFI_COUNTRY`.
+/// Parse `/liferaft/wifi.env` supporting both `NETWORK`/`NETWORK_KEY`
+/// (plus `NETOWRK_KEY` typo fallback) and `LIFERAFT_WIFI_SSID`/`LIFERAFT_WIFI_PSK`
+/// plus optional `COUNTRY` / `LIFERAFT_WIFI_COUNTRY`.
 pub fn parse_wifi_env(raw: &str) -> Option<WifiConfig> {
     let mut ssid: Option<String> = None;
     let mut psk: Option<String> = None;
@@ -658,9 +658,9 @@ pub fn parse_wifi_env(raw: &str) -> Option<WifiConfig> {
             continue;
         }
         match key {
-            "NETWORK" | "SOFTBMC_WIFI_SSID" => ssid = Some(unquoted.to_string()),
-            "NETWORK_KEY" | "NETOWRK_KEY" | "SOFTBMC_WIFI_PSK" => psk = Some(unquoted.to_string()),
-            "COUNTRY" | "SOFTBMC_WIFI_COUNTRY" => {
+            "NETWORK" | "LIFERAFT_WIFI_SSID" => ssid = Some(unquoted.to_string()),
+            "NETWORK_KEY" | "NETOWRK_KEY" | "LIFERAFT_WIFI_PSK" => psk = Some(unquoted.to_string()),
+            "COUNTRY" | "LIFERAFT_WIFI_COUNTRY" => {
                 let cc = unquoted.trim().to_ascii_uppercase();
                 if cc.len() == 2 && cc.bytes().all(|b| b.is_ascii_alphabetic()) {
                     country = Some(cc);
@@ -713,10 +713,10 @@ pub fn render_wpa_supplicant_conf(cfg: &WifiConfig) -> String {
     out
 }
 
-/// Read TLS mTLS credentials from an ESP `/soft-bmc` directory.
-/// Checks `/soft-bmc/pki/{ca.crt|ca.pem, node.crt, node.key}` first; if none of
-/// those files exist under `pki/`, falls back to flat `/soft-bmc/{ca.crt|ca.pem, node.crt, node.key}`.
-pub fn read_esp_tls_from_dir(softbmc_dir: &Path) -> EspTlsMaterials {
+/// Read TLS mTLS credentials from an ESP `/liferaft` directory.
+/// Checks `/liferaft/pki/{ca.crt|ca.pem, node.crt, node.key}` first; if none of
+/// those files exist under `pki/`, falls back to flat `/liferaft/{ca.crt|ca.pem, node.crt, node.key}`.
+pub fn read_esp_tls_from_dir(liferaft_dir: &Path) -> EspTlsMaterials {
     let read_nonempty = |p: PathBuf| -> Option<String> {
         std::fs::read_to_string(p)
             .ok()
@@ -734,7 +734,7 @@ pub fn read_esp_tls_from_dir(softbmc_dir: &Path) -> EspTlsMaterials {
         }
     };
 
-    let pki_dir = softbmc_dir.join("pki");
+    let pki_dir = liferaft_dir.join("pki");
     let from_pki = read_from(&pki_dir);
     if from_pki.ca_pem.is_some()
         || from_pki.node_cert_pem.is_some()
@@ -743,23 +743,23 @@ pub fn read_esp_tls_from_dir(softbmc_dir: &Path) -> EspTlsMaterials {
         return from_pki;
     }
 
-    read_from(softbmc_dir)
+    read_from(liferaft_dir)
 }
 
-/// Mount the given ESP partition read-only, read optional `/soft-bmc/config.env`,
-/// `/soft-bmc/authorized_keys`, `/soft-bmc/wifi.env`, `/soft-bmc/wpa_supplicant.conf`,
-/// and TLS credentials (`/soft-bmc/pki/{ca.crt,node.crt,node.key}`),
+/// Mount the given ESP partition read-only, read optional `/liferaft/config.env`,
+/// `/liferaft/authorized_keys`, `/liferaft/wifi.env`, `/liferaft/wpa_supplicant.conf`,
+/// and TLS credentials (`/liferaft/pki/{ca.crt,node.crt,node.key}`),
 /// then unmount immediately.
 pub fn read_esp_bootstrap_config(
     esp_part: &Path,
     mount_point: &Path,
 ) -> Result<EspBootstrapConfig, String> {
     mount_vfat_ro(esp_part, mount_point)?;
-    let softbmc_dir = mount_point.join("soft-bmc");
-    let cfg_path = softbmc_dir.join("config.env");
-    let keys_path = softbmc_dir.join("authorized_keys");
-    let wifi_path = softbmc_dir.join("wifi.env");
-    let wpa_path = softbmc_dir.join("wpa_supplicant.conf");
+    let liferaft_dir = mount_point.join("liferaft");
+    let cfg_path = liferaft_dir.join("config.env");
+    let keys_path = liferaft_dir.join("authorized_keys");
+    let wifi_path = liferaft_dir.join("wifi.env");
+    let wpa_path = liferaft_dir.join("wpa_supplicant.conf");
 
     let mut cfg = match std::fs::read_to_string(&cfg_path) {
         Ok(raw) => parse_config_env(&raw),
@@ -787,13 +787,13 @@ pub fn read_esp_bootstrap_config(
         }
     }
 
-    cfg.tls = read_esp_tls_from_dir(&softbmc_dir);
+    cfg.tls = read_esp_tls_from_dir(&liferaft_dir);
     cfg.boot_signing_pub =
-        std::fs::read_to_string(softbmc_dir.join("pki").join("boot-signing.pub"))
+        std::fs::read_to_string(liferaft_dir.join("pki").join("boot-signing.pub"))
             .ok()
             .filter(|s| !s.trim().is_empty())
             .or_else(|| {
-                std::fs::read_to_string(softbmc_dir.join("boot-signing.pub"))
+                std::fs::read_to_string(liferaft_dir.join("boot-signing.pub"))
                     .ok()
                     .filter(|s| !s.trim().is_empty())
             });
@@ -806,7 +806,7 @@ pub fn read_esp_bootstrap_config(
     Ok(cfg)
 }
 
-/// Read the `soft-bmc*.efi` UKI bytes from the local GPT ESP (mounting read-only
+/// Read the `liferaft*.efi` UKI bytes from the local GPT ESP (mounting read-only
 /// temporarily and unmounting immediately afterwards).
 pub fn read_local_esp_uki(mount_point: &Path) -> Result<(PathBuf, Vec<u8>), String> {
     if let Some(existing) = find_uki_in_existing_mounts() {
@@ -825,7 +825,7 @@ pub fn read_local_esp_uki(mount_point: &Path) -> Result<(PathBuf, Vec<u8>), Stri
             .map(|bytes| (uki_path.clone(), bytes))
             .map_err(|e| format!("failed to read {}: {e}", uki_path.display())),
         None => Err(format!(
-            "no soft-bmc UKI found under {}/EFI/Linux",
+            "no liferaft UKI found under {}/EFI/Linux",
             mount_point.display()
         )),
     };
@@ -901,7 +901,7 @@ pub fn mount_vfat_rw(_dev: &Path, _target: &Path) -> Result<(), String> {
     Err("mounting ESP is only supported on Linux".to_string())
 }
 
-/// Atomically persist `/soft-bmc/boot-config.json` onto the given ESP partition
+/// Atomically persist `/liferaft/boot-config.json` onto the given ESP partition
 /// (mounts vfat read-write briefly, writes temp + fsync + rename, unmounts immediately).
 pub fn write_esp_boot_config(
     esp_part: &Path,
@@ -963,10 +963,10 @@ mod tests {
     #[test]
     fn parses_gpt_part_name() {
         let mut buf = vec![0u8; 72];
-        for (i, u) in "SOFTBMC-USB".encode_utf16().enumerate() {
+        for (i, u) in "LIFERAFT-USB".encode_utf16().enumerate() {
             buf[i * 2..i * 2 + 2].copy_from_slice(&u.to_le_bytes());
         }
-        assert_eq!(parse_gpt_part_name(&buf), "SOFTBMC-USB");
+        assert_eq!(parse_gpt_part_name(&buf), "LIFERAFT-USB");
     }
 
     #[test]
@@ -1017,7 +1017,7 @@ mod tests {
                 }],
             );
             let p = std::env::temp_dir().join(format!(
-                "soft-bmc-esp-fixture-{}-{ssz}.img",
+                "liferaft-esp-fixture-{}-{ssz}.img",
                 std::process::id()
             ));
             std::fs::write(&p, &img).unwrap();
@@ -1033,7 +1033,7 @@ mod tests {
             disk_path: PathBuf::from("/dev/nvme0n1"),
             disk_guid: "11111111-1111-1111-1111-111111111111".to_string(),
             part_path: PathBuf::from("/dev/nvme0n1p1"),
-            part_name: "SOFTBMC-USB".to_string(), // Spoofed label on NVMe!
+            part_name: "LIFERAFT-USB".to_string(), // Spoofed label on NVMe!
             part_uuid: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa".to_string(),
             is_esp: true,
             sector_size: 4096,
@@ -1104,18 +1104,18 @@ mod tests {
     #[test]
     fn parses_config_env_with_comments_quotes_and_protected_lists() {
         let raw = r#"
-# soft-bmc USB bootstrap config
-SOFTBMC_IPXE_URL="http://192.0.2.10:8080/auto.ipxe"
-SOFTBMC_WAIT=1
-SOFTBMC_STATIC_IP='192.0.2.50/24'
-SOFTBMC_GATEWAY=192.0.2.1
-SOFTBMC_DNS=192.0.2.1
-SOFTBMC_PROTECTED_VGS="vg_host, vg_backup"
-SOFTBMC_PROTECTED_PART_LABELS="STATE,EPHEMERAL"
-SOFTBMC_USB_INSTALL_GUARD=0
-SOFTBMC_USB_INSTALL_COUNTDOWN_SECS=3
-SOFTBMC_INSTALL_DISK="/dev/nvme0n1"
-SOFTBMC_INSTALL_ESP_MIB=1024
+# liferaft USB bootstrap config
+LIFERAFT_IPXE_URL="http://192.0.2.10:8080/auto.ipxe"
+LIFERAFT_WAIT=1
+LIFERAFT_STATIC_IP='192.0.2.50/24'
+LIFERAFT_GATEWAY=192.0.2.1
+LIFERAFT_DNS=192.0.2.1
+LIFERAFT_PROTECTED_VGS="vg_host, vg_backup"
+LIFERAFT_PROTECTED_PART_LABELS="STATE,EPHEMERAL"
+LIFERAFT_USB_INSTALL_GUARD=0
+LIFERAFT_USB_INSTALL_COUNTDOWN_SECS=3
+LIFERAFT_INSTALL_DISK="/dev/nvme0n1"
+LIFERAFT_INSTALL_ESP_MIB=1024
 IGNORED_KEY=foo
 "#;
         let cfg = parse_config_env(raw);
@@ -1136,15 +1136,15 @@ IGNORED_KEY=foo
     }
 
     #[test]
-    fn parses_wifi_env_standard_and_softbmc_formats() {
+    fn parses_wifi_env_standard_and_liferaft_formats() {
         let raw_a = "NETWORK=example-iot\nNETWORK_KEY=\"pass-with-spaces 123\"\n";
         let cfg_a = parse_wifi_env(raw_a).expect("should parse NETWORK/NETWORK_KEY");
         assert_eq!(cfg_a.ssid, "example-iot");
         assert_eq!(cfg_a.psk, "pass-with-spaces 123");
         assert_eq!(cfg_a.country, None);
 
-        let raw_b = "# comment\nSOFTBMC_WIFI_SSID='lab-wifi'\nSOFTBMC_WIFI_PSK='secret-key'\nSOFTBMC_WIFI_COUNTRY=pl\n";
-        let cfg_b = parse_wifi_env(raw_b).expect("should parse SOFTBMC_WIFI_*");
+        let raw_b = "# comment\nLIFERAFT_WIFI_SSID='lab-wifi'\nLIFERAFT_WIFI_PSK='secret-key'\nLIFERAFT_WIFI_COUNTRY=pl\n";
+        let cfg_b = parse_wifi_env(raw_b).expect("should parse LIFERAFT_WIFI_*");
         assert_eq!(cfg_b.ssid, "lab-wifi");
         assert_eq!(cfg_b.psk, "secret-key");
         assert_eq!(cfg_b.country.as_deref(), Some("PL"));
@@ -1193,7 +1193,7 @@ IGNORED_KEY=foo
     #[test]
     fn reads_esp_tls_from_pki_subdir_with_flat_fallback() {
         let dir =
-            std::env::temp_dir().join(format!("soft-bmc-esp-tls-test-{}", std::process::id()));
+            std::env::temp_dir().join(format!("liferaft-esp-tls-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let pki = dir.join("pki");
         std::fs::create_dir_all(&pki).unwrap();
@@ -1207,7 +1207,7 @@ IGNORED_KEY=foo
         assert_eq!(flat.node_cert_pem.as_deref(), Some("FLAT-CERT"));
         assert_eq!(flat.node_key_pem.as_deref(), Some("FLAT-KEY"));
 
-        // /soft-bmc/pki/{ca.crt,node.crt,node.key} takes precedence over flat files.
+        // /liferaft/pki/{ca.crt,node.crt,node.key} takes precedence over flat files.
         std::fs::write(pki.join("ca.crt"), "PKI-CA").unwrap();
         std::fs::write(pki.join("node.crt"), "PKI-CERT").unwrap();
         std::fs::write(pki.join("node.key"), "PKI-KEY").unwrap();

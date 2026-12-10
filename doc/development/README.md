@@ -19,9 +19,9 @@ Descriptive kebab-case filenames (e.g., `test-strategy.md`, `dependency-upgrade-
 | Document | Description |
 |----------|-------------|
 | [2026-12-06-ecosystem-analysis.md](2026-12-06-ecosystem-analysis.md) | Code-level analysis of 10 similar open-source projects cloned in `external/` and indexed with `codegraph` |
-| [2026-12-06-qemu-kexec-spike.md](2026-12-06-qemu-kexec-spike.md) | QEMU UEFI virtual target setup, E2E `kexec` benchmark/results, and kernel findings (`soft-bmc-arch-kexec`) |
-| [2026-12-07-crashkernel-spike.md](2026-12-07-crashkernel-spike.md) | UKI crash-kernel recovery E2E results, `rdinit` pre-init arming design, and `crashkernel=` RAM sweep (`soft-bmc-arch-crashkernel`) |
-| [2026-12-07-lvm-storage-spike.md](2026-12-07-lvm-storage-spike.md) | Generic LVM template engine, OS positioning, safe resizing, Talos hybrid GPT+LVM E2E, and UKI size delta (`soft-bmc-arch-lvm`) |
+| [2026-12-06-qemu-kexec-spike.md](2026-12-06-qemu-kexec-spike.md) | QEMU UEFI virtual target setup, E2E `kexec` benchmark/results, and kernel findings (`liferaft-arch-kexec`) |
+| [2026-12-07-crashkernel-spike.md](2026-12-07-crashkernel-spike.md) | UKI crash-kernel recovery E2E results, `rdinit` pre-init arming design, and `crashkernel=` RAM sweep (`liferaft-arch-crashkernel`) |
+| [2026-12-07-lvm-storage-spike.md](2026-12-07-lvm-storage-spike.md) | Generic LVM template engine, OS positioning, safe resizing, Talos hybrid GPT+LVM E2E, and UKI size delta (`liferaft-arch-lvm`) |
 
 ## Bugs & Post-Mortems
 

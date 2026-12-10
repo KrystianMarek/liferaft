@@ -1,43 +1,43 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build a soft-bmc UKI (dev profile) and a tiny generic-Linux kexec test target
+# Build a liferaft UKI (dev profile) and a tiny generic-Linux kexec test target
 # inside the containerized Linux builder for the requested architecture.
 #
 # Usage: scripts/build-uki.sh [aarch64|x86_64]
 
 ARCH="${1:-aarch64}"
-PROFILE="${SOFT_BMC_PROFILE:-dev}"
-TARGET="${SOFT_BMC_TARGET:-qemu}"
+PROFILE="${LIFERAFT_PROFILE:-dev}"
+TARGET="${LIFERAFT_TARGET:-qemu}"
 if [ "${TARGET}" = "baremetal" ]; then
-  IPXE_URL="${SOFT_BMC_IPXE_URL-}"
-  WAIT_ONLY="${SOFT_BMC_WAIT:-1}"
+  IPXE_URL="${LIFERAFT_IPXE_URL-}"
+  WAIT_ONLY="${LIFERAFT_WAIT:-1}"
 else
-  IPXE_URL="${SOFT_BMC_IPXE_URL-http://10.0.2.2:18080/auto.ipxe}"
-  WAIT_ONLY="${SOFT_BMC_WAIT:-0}"
+  IPXE_URL="${LIFERAFT_IPXE_URL-http://10.0.2.2:18080/auto.ipxe}"
+  WAIT_ONLY="${LIFERAFT_WAIT:-0}"
 fi
 TALOS_VERSION="${TALOS_VERSION:-v1.9.5}"
-SOFT_BMC_KERNEL="${SOFT_BMC_KERNEL:-}"
-SOFT_BMC_PKI_DIR="${SOFT_BMC_PKI_DIR:-}"
-SOFT_BMC_ALLOW_INSECURE_DEV_API="${SOFT_BMC_ALLOW_INSECURE_DEV_API:-0}"
+LIFERAFT_KERNEL="${LIFERAFT_KERNEL:-}"
+LIFERAFT_PKI_DIR="${LIFERAFT_PKI_DIR:-}"
+LIFERAFT_ALLOW_INSECURE_DEV_API="${LIFERAFT_ALLOW_INSECURE_DEV_API:-0}"
 
 case "${PROFILE}" in
   dev|prod) ;;
   *)
-    echo "Unsupported SOFT_BMC_PROFILE: ${PROFILE} (expected dev or prod)" >&2
+    echo "Unsupported LIFERAFT_PROFILE: ${PROFILE} (expected dev or prod)" >&2
     exit 1
     ;;
 esac
 
-if [ "${PROFILE}" = "prod" ] && { [ "${SOFT_BMC_ALLOW_INSECURE_DEV_API}" = "1" ] || [ "${SOFT_BMC_ALLOW_INSECURE_DEV_API}" = "true" ]; }; then
-  echo "ERROR: SOFT_BMC_ALLOW_INSECURE_DEV_API cannot be enabled for prod profile" >&2
+if [ "${PROFILE}" = "prod" ] && { [ "${LIFERAFT_ALLOW_INSECURE_DEV_API}" = "1" ] || [ "${LIFERAFT_ALLOW_INSECURE_DEV_API}" = "true" ]; }; then
+  echo "ERROR: LIFERAFT_ALLOW_INSECURE_DEV_API cannot be enabled for prod profile" >&2
   exit 1
 fi
 
 case "${TARGET}" in
   qemu|baremetal) ;;
   *)
-    echo "Unsupported SOFT_BMC_TARGET: ${TARGET} (expected qemu or baremetal)" >&2
+    echo "Unsupported LIFERAFT_TARGET: ${TARGET} (expected qemu or baremetal)" >&2
     exit 1
     ;;
 esac
@@ -78,12 +78,12 @@ case "${ARCH}" in
 esac
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-BUILDER_IMAGE="soft-bmc-builder:${ARCH}"
+BUILDER_IMAGE="liferaft-builder:${ARCH}"
 OUT_DIR="build/${ARCH}"
 
 mkdir -p "${REPO_ROOT}/${OUT_DIR}"
-if [ -z "${SOFT_BMC_KERNEL}" ] && [ -n "${DEFAULT_CUSTOM_KERNEL}" ] && [ -f "${REPO_ROOT}/${DEFAULT_CUSTOM_KERNEL}" ]; then
-  SOFT_BMC_KERNEL="${DEFAULT_CUSTOM_KERNEL}"
+if [ -z "${LIFERAFT_KERNEL}" ] && [ -n "${DEFAULT_CUSTOM_KERNEL}" ] && [ -f "${REPO_ROOT}/${DEFAULT_CUSTOM_KERNEL}" ]; then
+  LIFERAFT_KERNEL="${DEFAULT_CUSTOM_KERNEL}"
 fi
 
 if command -v sha256sum >/dev/null 2>&1; then
@@ -91,33 +91,33 @@ if command -v sha256sum >/dev/null 2>&1; then
 else
   DOCKERFILE_SHA="$(shasum -a 256 "${REPO_ROOT}/tools/builder/Dockerfile" | awk '{print $1}')"
 fi
-CURRENT_LABEL="$(docker image inspect --format '{{index .Config.Labels "soft-bmc.dockerfile-sha256"}}' "${BUILDER_IMAGE}" 2>/dev/null || true)"
+CURRENT_LABEL="$(docker image inspect --format '{{index .Config.Labels "liferaft.dockerfile-sha256"}}' "${BUILDER_IMAGE}" 2>/dev/null || true)"
 
 if [ "${CURRENT_LABEL}" != "${DOCKERFILE_SHA}" ]; then
   echo "==> Building ${BUILDER_IMAGE} (${DOCKER_PLATFORM})..."
-  docker build --platform "${DOCKER_PLATFORM}"     --label "soft-bmc.dockerfile-sha256=${DOCKERFILE_SHA}"     -t "${BUILDER_IMAGE}" "${REPO_ROOT}/tools/builder"
+  docker build --platform "${DOCKER_PLATFORM}"     --label "liferaft.dockerfile-sha256=${DOCKERFILE_SHA}"     -t "${BUILDER_IMAGE}" "${REPO_ROOT}/tools/builder"
 fi
 
 PKI_MOUNT_ARGS=()
 PKI_EMBEDDED="0"
-if [ -n "${SOFT_BMC_PKI_DIR}" ]; then
+if [ -n "${LIFERAFT_PKI_DIR}" ]; then
   for f in ca.crt node.crt node.key; do
-    if [ ! -f "${SOFT_BMC_PKI_DIR}/${f}" ]; then
-      echo "ERROR: SOFT_BMC_PKI_DIR=${SOFT_BMC_PKI_DIR} is missing ${f}" >&2
+    if [ ! -f "${LIFERAFT_PKI_DIR}/${f}" ]; then
+      echo "ERROR: LIFERAFT_PKI_DIR=${LIFERAFT_PKI_DIR} is missing ${f}" >&2
       exit 1
     fi
   done
-  PKI_ABS="$(cd "${SOFT_BMC_PKI_DIR}" && pwd)"
-  PKI_MOUNT_ARGS=(-v "${PKI_ABS}:/tmp/soft-bmc-pki:ro")
+  PKI_ABS="$(cd "${LIFERAFT_PKI_DIR}" && pwd)"
+  PKI_MOUNT_ARGS=(-v "${PKI_ABS}:/tmp/liferaft-pki:ro")
   PKI_EMBEDDED="1"
 fi
 
-echo "==> Building soft-bmc UKI (${ARCH}, target=${TARGET}, profile=${PROFILE}, embedded_pki=${PKI_EMBEDDED}) inside ${BUILDER_IMAGE}..."
+echo "==> Building liferaft UKI (${ARCH}, target=${TARGET}, profile=${PROFILE}, embedded_pki=${PKI_EMBEDDED}) inside ${BUILDER_IMAGE}..."
 docker run --rm \
   --platform "${DOCKER_PLATFORM}" \
   -v "${REPO_ROOT}:/workspace" \
-  -v "soft-bmc-cargo-cache-${ARCH}:/usr/local/cargo/registry" \
-  -v "soft-bmc-target-cache-${ARCH}:/tmp/cargo-target" \
+  -v "liferaft-cargo-cache-${ARCH}:/usr/local/cargo/registry" \
+  -v "liferaft-target-cache-${ARCH}:/tmp/cargo-target" \
   ${PKI_MOUNT_ARGS[@]+"${PKI_MOUNT_ARGS[@]}"} \
   -w /workspace \
   -e "ARCH=${ARCH}" \
@@ -130,29 +130,29 @@ docker run --rm \
   -e "IPXE_URL=${IPXE_URL}" \
   -e "WAIT_ONLY=${WAIT_ONLY}" \
   -e "OUT_DIR=${OUT_DIR}" \
-  -e "SOFT_BMC_KERNEL=${SOFT_BMC_KERNEL}" \
+  -e "LIFERAFT_KERNEL=${LIFERAFT_KERNEL}" \
   -e "PKI_EMBEDDED=${PKI_EMBEDDED}" \
-  -e "SOFT_BMC_ALLOW_INSECURE_DEV_API=${SOFT_BMC_ALLOW_INSECURE_DEV_API}" \
+  -e "LIFERAFT_ALLOW_INSECURE_DEV_API=${LIFERAFT_ALLOW_INSECURE_DEV_API}" \
   "${BUILDER_IMAGE}" \
   bash -euxo pipefail -c '
     export CARGO_TARGET_DIR=/tmp/cargo-target
     export CC_aarch64_unknown_linux_musl=musl-gcc
     export CC_x86_64_unknown_linux_musl=musl-gcc
 
-    cargo build --release --target "${RUST_TARGET}" -p soft-bmc-agent -p soft-bmc-crashloader
+    cargo build --release --target "${RUST_TARGET}" -p liferaft-agent -p liferaft-crashloader
 
-    AGENT_BIN="${CARGO_TARGET_DIR}/${RUST_TARGET}/release/soft-bmc-agent"
-    CRASHLOADER_BIN="${CARGO_TARGET_DIR}/${RUST_TARGET}/release/soft-bmc-crashloader"
-    cp -f "${CRASHLOADER_BIN}" "${OUT_DIR}/soft-bmc-crashloader"
-    chmod 0755 "${OUT_DIR}/soft-bmc-crashloader"
+    AGENT_BIN="${CARGO_TARGET_DIR}/${RUST_TARGET}/release/liferaft-agent"
+    CRASHLOADER_BIN="${CARGO_TARGET_DIR}/${RUST_TARGET}/release/liferaft-crashloader"
+    cp -f "${CRASHLOADER_BIN}" "${OUT_DIR}/liferaft-crashloader"
+    chmod 0755 "${OUT_DIR}/liferaft-crashloader"
 
     CLOUD_KERNEL="$(find /boot -maxdepth 1 -name "vmlinuz-*-cloud-*" | sort -V | tail -n 1 || true)"
     FULL_KERNEL="$(find /boot -maxdepth 1 -name "vmlinuz-*" ! -name "*-cloud-*" | sort -V | tail -n 1 || true)"
     DEB_KERNEL="${CLOUD_KERNEL:-${FULL_KERNEL}}"
     DEB_KVER="$(basename "${DEB_KERNEL}" | sed "s/^vmlinuz-//")"
 
-    if [ -n "${SOFT_BMC_KERNEL:-}" ] && [ -f "${SOFT_BMC_KERNEL}" ]; then
-      KERNEL="${SOFT_BMC_KERNEL}"
+    if [ -n "${LIFERAFT_KERNEL:-}" ] && [ -f "${LIFERAFT_KERNEL}" ]; then
+      KERNEL="${LIFERAFT_KERNEL}"
       KVER=""
       echo "Using custom UKI kernel: ${KERNEL} (generic target kernel: ${DEB_KERNEL})"
     elif [ "${TARGET}" = "baremetal" ] && [ -n "${FULL_KERNEL}" ]; then
@@ -165,7 +165,7 @@ docker run --rm \
       echo "Using Debian cloud kernel: ${KERNEL} (kver=${KVER})"
     fi
 
-    # 1) Build soft-bmc initramfs
+    # 1) Build liferaft initramfs
     WORK="$(mktemp -d)"
     trap "rm -rf \"${WORK}\"" EXIT
     ROOTFS="${WORK}/rootfs"
@@ -173,8 +173,8 @@ docker run --rm \
 
     cp -f "${AGENT_BIN}" "${ROOTFS}/init"
     chmod 0755 "${ROOTFS}/init"
-    cp -f "${CRASHLOADER_BIN}" "${ROOTFS}/sbin/soft-bmc-crashloader"
-    chmod 0755 "${ROOTFS}/sbin/soft-bmc-crashloader"
+    cp -f "${CRASHLOADER_BIN}" "${ROOTFS}/sbin/liferaft-crashloader"
+    chmod 0755 "${ROOTFS}/sbin/liferaft-crashloader"
 
     cp -f /bin/busybox "${ROOTFS}/bin/busybox"
     chmod 0755 "${ROOTFS}/bin/busybox"
@@ -228,12 +228,12 @@ GROUP
     fi
 
     if [ "${PKI_EMBEDDED}" = "1" ]; then
-      mkdir -p "${ROOTFS}/etc/soft-bmc/pki"
-      cp -f /tmp/soft-bmc-pki/ca.crt "${ROOTFS}/etc/soft-bmc/pki/ca.crt"
-      cp -f /tmp/soft-bmc-pki/node.crt "${ROOTFS}/etc/soft-bmc/pki/node.crt"
-      cp -f /tmp/soft-bmc-pki/node.key "${ROOTFS}/etc/soft-bmc/pki/node.key"
-      chmod 0644 "${ROOTFS}/etc/soft-bmc/pki/ca.crt" "${ROOTFS}/etc/soft-bmc/pki/node.crt"
-      chmod 0600 "${ROOTFS}/etc/soft-bmc/pki/node.key"
+      mkdir -p "${ROOTFS}/etc/liferaft/pki"
+      cp -f /tmp/liferaft-pki/ca.crt "${ROOTFS}/etc/liferaft/pki/ca.crt"
+      cp -f /tmp/liferaft-pki/node.crt "${ROOTFS}/etc/liferaft/pki/node.crt"
+      cp -f /tmp/liferaft-pki/node.key "${ROOTFS}/etc/liferaft/pki/node.key"
+      chmod 0644 "${ROOTFS}/etc/liferaft/pki/ca.crt" "${ROOTFS}/etc/liferaft/pki/node.crt"
+      chmod 0600 "${ROOTFS}/etc/liferaft/pki/node.key"
     fi
 
     if [ "${TARGET}" = "baremetal" ]; then
@@ -363,18 +363,18 @@ MODSH
 
     (cd "${ROOTFS}" && find . | cpio -o -H newc --quiet | zstd -19 -T0 > "${WORK}/initramfs.cpio.zst")
 
-    CMDLINE="${CONSOLE_ARG} ${EXTRA_KARGS} quiet loglevel=4 softbmc.profile=${PROFILE} softbmc.wait=${WAIT_ONLY}"
+    CMDLINE="${CONSOLE_ARG} ${EXTRA_KARGS} quiet loglevel=4 liferaft.profile=${PROFILE} liferaft.wait=${WAIT_ONLY}"
     if [ -n "${IPXE_URL}" ]; then
-      CMDLINE="${CMDLINE} softbmc.ipxe_url=${IPXE_URL}"
+      CMDLINE="${CMDLINE} liferaft.ipxe_url=${IPXE_URL}"
     fi
-    if [ "${PROFILE}" = "dev" ] && { [ "${SOFT_BMC_ALLOW_INSECURE_DEV_API}" = "1" ] || [ "${SOFT_BMC_ALLOW_INSECURE_DEV_API}" = "true" ]; }; then
-      CMDLINE="${CMDLINE} softbmc.allow_insecure_dev_api=1"
+    if [ "${PROFILE}" = "dev" ] && { [ "${LIFERAFT_ALLOW_INSECURE_DEV_API}" = "1" ] || [ "${LIFERAFT_ALLOW_INSECURE_DEV_API}" = "true" ]; }; then
+      CMDLINE="${CMDLINE} liferaft.allow_insecure_dev_api=1"
     fi
 
     if [ "${TARGET}" = "baremetal" ]; then
-      UKI_OUT="${OUT_DIR}/soft-bmc-baremetal-${PROFILE}.efi"
+      UKI_OUT="${OUT_DIR}/liferaft-baremetal-${PROFILE}.efi"
     else
-      UKI_OUT="${OUT_DIR}/soft-bmc-${PROFILE}.efi"
+      UKI_OUT="${OUT_DIR}/liferaft-${PROFILE}.efi"
     fi
 
     ukify build \
@@ -382,9 +382,9 @@ MODSH
       --initrd="${WORK}/initramfs.cpio.zst" \
       --cmdline="${CMDLINE}" \
       --stub="${EFI_STUB}" \
-      --os-release="ID=soft-bmc
-NAME=soft-bmc
-PRETTY_NAME=soft-bmc (${TARGET} ${PROFILE} ${ARCH})" \
+      --os-release="ID=liferaft
+NAME=liferaft
+PRETTY_NAME=liferaft (${TARGET} ${PROFILE} ${ARCH})" \
       --output="${UKI_OUT}"
 
     if [ "${ARCH}" = "aarch64" ]; then
@@ -405,8 +405,8 @@ PRETTY_NAME=soft-bmc (${TARGET} ${PROFILE} ${ARCH})" \
     mkdir -p "${GENFS}"/{bin,sbin,usr/bin,proc,sys,dev,run,etc}
     cp -f /bin/busybox "${GENFS}/bin/busybox"
     chmod 0755 "${GENFS}/bin/busybox"
-    cp -f "${CRASHLOADER_BIN}" "${GENFS}/sbin/soft-bmc-crashloader"
-    chmod 0755 "${GENFS}/sbin/soft-bmc-crashloader"
+    cp -f "${CRASHLOADER_BIN}" "${GENFS}/sbin/liferaft-crashloader"
+    chmod 0755 "${GENFS}/sbin/liferaft-crashloader"
 
     # Copy lvm + lvm.conf into generic-Linux target so kexec-onto-LVM-root tests can activate VGs
     mkdir -p "${GENFS}/etc/lvm" "${GENFS}/run/lvm" "${GENFS}/run/lock/lvm" "${GENFS}/mnt/root"
@@ -453,7 +453,7 @@ echo "[GENERIC-LINUX] KEXEC_BOOT_SUCCESS"
 echo "[GENERIC-LINUX] UNAME=$(/bin/busybox uname -a)"
 echo "[GENERIC-LINUX] CMDLINE=$(/bin/busybox cat /proc/cmdline)"
 echo "========================================"
-LVM_ROOT="$(/bin/busybox tr " " "\n" < /proc/cmdline | /bin/busybox grep "^softbmc.lvm_root=" | /bin/busybox head -n 1 | /bin/busybox cut -d= -f2-)"
+LVM_ROOT="$(/bin/busybox tr " " "\n" < /proc/cmdline | /bin/busybox grep "^liferaft.lvm_root=" | /bin/busybox head -n 1 | /bin/busybox cut -d= -f2-)"
 if [ -n "${LVM_ROOT}" ]; then
   if [ -x /sbin/modprobe ]; then
     for m in virtio_pci virtio_mmio virtio_blk dm_mod crc32c_generic ext4 xfs; do
@@ -467,29 +467,29 @@ if [ -n "${LVM_ROOT}" ]; then
   echo "[GENERIC-LINUX] LVM_LVS=$(/sbin/lvm lvs --noheadings -o vg_name,lv_name,lv_size --units m 2>&1 | /bin/busybox tr "\n" ";")"
   if /bin/busybox mount "${LVM_ROOT}" /mnt/root; then
     echo "[GENERIC-LINUX] LVM_ROOT_MOUNT_SUCCESS dev=${LVM_ROOT}"
-    if [ -f /mnt/root/etc/soft-bmc-os-release ]; then
-      echo "[GENERIC-LINUX] LVM_ROOT_MARKER=$(/bin/busybox cat /mnt/root/etc/soft-bmc-os-release)"
+    if [ -f /mnt/root/etc/liferaft-os-release ]; then
+      echo "[GENERIC-LINUX] LVM_ROOT_MARKER=$(/bin/busybox cat /mnt/root/etc/liferaft-os-release)"
     fi
     /bin/busybox umount /mnt/root || true
   else
     echo "[GENERIC-LINUX] LVM_ROOT_MOUNT_FAILED dev=${LVM_ROOT}"
   fi
 fi
-if /bin/busybox grep -q "softbmc.crash_test=1" /proc/cmdline; then
+if /bin/busybox grep -q "liferaft.crash_test=1" /proc/cmdline; then
   if [ -x /sbin/modprobe ]; then
     for m in virtio_pci virtio_mmio virtio_blk vfat nls_cp437 nls_ascii; do
       /sbin/modprobe "$m" 2>/dev/null || true
     done
   fi
   /bin/busybox sleep 1
-  echo "[GENERIC-LINUX] Running /sbin/soft-bmc-crashloader..."
-  if /sbin/soft-bmc-crashloader; then
+  echo "[GENERIC-LINUX] Running /sbin/liferaft-crashloader..."
+  if /sbin/liferaft-crashloader; then
     echo "[GENERIC-LINUX] TRIGGERING_KERNEL_PANIC (sysrq c)"
     echo 1 > /proc/sys/kernel/sysrq
     /bin/busybox sync
     echo c > /proc/sysrq-trigger
   else
-    echo "[SOFT-BMC-CRASHLOADER] ERROR failed inside generic init"
+    echo "[LIFERAFT-CRASHLOADER] ERROR failed inside generic init"
   fi
   /bin/busybox sleep 5
   /bin/busybox poweroff -f

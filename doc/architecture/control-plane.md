@@ -1,8 +1,8 @@
-# Control Plane Architecture (`soft-bmc-arch-control`)
+# Control Plane Architecture (`liferaft-arch-control`)
 
 ## Purpose
 
-This document specifies the **Rust UKI control plane** for `soft-bmc`: crate
+This document specifies the **Rust UKI control plane** for `liferaft`: crate
 layout, dev vs production build profiles (SSH in dev builds; no SSH and no web
 UI in production builds — authenticated **REST API + dedicated CLI client**),
 zero-dependency mTLS authentication, UKI build pipeline, and crash-kernel RAM
@@ -10,7 +10,7 @@ budget.
 
 ## Context
 
-`soft-bmc` runs both as the initial UEFI boot target and as the Linux crash
+`liferaft` runs both as the initial UEFI boot target and as the Linux crash
 kernel (`kexec -p`). It must remain tiny, static, memory-safe, and operable
 when the Kubernetes cluster, external DNS, and identity providers are completely
 offline. This design implements
@@ -20,12 +20,12 @@ offline. This design implements
 
 ```mermaid
 flowchart TB
-    subgraph WS["Cargo Workspace (soft-bmc)"]
-        PROTO["soft-bmc-proto\n(DTOs, REST schema,\nLVM template types)"]
-        CORE["soft-bmc-core\n(kexec, PE/UKI/ZBOOT,\niPXE eval, netlink, LVM)"]
-        AGENT["soft-bmc-agent\n(PID 1 / UKI daemon:\nAxum HTTPS REST + Redfish)"]
-        CTL["soft-bmc-ctl\n(Operator CLI client:\ncontexts, mTLS, commands)"]
-        CRASH["soft-bmc-crashloader\n(Tiny static kexec -p\nloader for Talos/Linux)"]
+    subgraph WS["Cargo Workspace (liferaft)"]
+        PROTO["liferaft-proto\n(DTOs, REST schema,\nLVM template types)"]
+        CORE["liferaft-core\n(kexec, PE/UKI/ZBOOT,\niPXE eval, netlink, LVM)"]
+        AGENT["liferaft-agent\n(PID 1 / UKI daemon:\nAxum HTTPS REST + Redfish)"]
+        CTL["liferaft-ctl\n(Operator CLI client:\ncontexts, mTLS, commands)"]
+        CRASH["liferaft-crashloader\n(Tiny static kexec -p\nloader for Talos/Linux)"]
 
         AGENT --> PROTO
         AGENT --> CORE
@@ -34,9 +34,9 @@ flowchart TB
     end
 
     subgraph TARGETS["Compiled Artifacts"]
-        T1["soft-bmc-agent\nx86_64 / aarch64-unknown-linux-musl"]
-        T2["soft-bmc-crashloader\nx86_64 / aarch64-unknown-linux-musl"]
-        T3["soft-bmc-ctl\ndarwin-arm64 / linux-amd64 / linux-arm64"]
+        T1["liferaft-agent\nx86_64 / aarch64-unknown-linux-musl"]
+        T2["liferaft-crashloader\nx86_64 / aarch64-unknown-linux-musl"]
+        T3["liferaft-ctl\ndarwin-arm64 / linux-amd64 / linux-arm64"]
     end
 
     AGENT --> T1
@@ -48,11 +48,11 @@ flowchart TB
 
 | Crate | Runs Where | Key Dependencies (Target) | Responsibility |
 |---|---|---|---|
-| `soft-bmc-proto` | Shared lib | `serde`, `serde_json`, `schemars` | Typed REST API payloads, error envelopes, boot status, crash report, and generic LVM template schema — compile-time parity between daemon and CLI |
-| `soft-bmc-core` | UKI + crashloader | `libc`, `flate2`, `ruzstd`, `thiserror` (zero-dep PE/COFF, `cpio`, GPT) | `memfd_create` + `SYS_kexec_file_load` (normal & `ON_CRASH`), LA57 (`no5lvl`) check, PE/COFF UKI + arm64 `EFI_ZBOOT` extraction, `newc` `cpio` overlay builder, GPT ESP discovery, Smee-compatible iPXE subset evaluator, LVM orchestration |
-| `soft-bmc-agent` | UKI initramfs | `tokio`, `axum`, `rustls`, `tokio-rustls`, `tracing` | Minimal init/supervisor inside UKI, DHCP + static fallback networking, HTTPS mTLS REST API, optional Redfish surface, crash-mode detector, serial status beacon |
-| `soft-bmc-ctl` | Operator workstation / CI | `clap`, `reqwest` (`rustls`), `serde_yaml` | Dedicated CLI client (`talosctl`-style node contexts, mTLS certs, human & `--json` output, streaming logs/dmesg, boot/iPXE/LVM/power control) |
-| `soft-bmc-crashloader` | Injected PID 1 `rdinit=/soft-bmc-preinit` (or standalone systemd unit) | `soft-bmc-core` + `libc` (`580-597 KiB` static `musl`) | Arms `SYS_kexec_file_load(..., KEXEC_FILE_ON_CRASH)` before target `/init` drops `CAP_SYS_BOOT` (Talos-safe, OS-agnostic), appends dynamic `/etc/soft-bmc/crash-context.json` `cpio` overlay, reclaims overlay RAM, and hands PID 1 to `/init` |
+| `liferaft-proto` | Shared lib | `serde`, `serde_json`, `schemars` | Typed REST API payloads, error envelopes, boot status, crash report, and generic LVM template schema — compile-time parity between daemon and CLI |
+| `liferaft-core` | UKI + crashloader | `libc`, `flate2`, `ruzstd`, `thiserror` (zero-dep PE/COFF, `cpio`, GPT) | `memfd_create` + `SYS_kexec_file_load` (normal & `ON_CRASH`), LA57 (`no5lvl`) check, PE/COFF UKI + arm64 `EFI_ZBOOT` extraction, `newc` `cpio` overlay builder, GPT ESP discovery, Smee-compatible iPXE subset evaluator, LVM orchestration |
+| `liferaft-agent` | UKI initramfs | `tokio`, `axum`, `rustls`, `tokio-rustls`, `tracing` | Minimal init/supervisor inside UKI, DHCP + static fallback networking, HTTPS mTLS REST API, optional Redfish surface, crash-mode detector, serial status beacon |
+| `liferaft-ctl` | Operator workstation / CI | `clap`, `reqwest` (`rustls`), `serde_yaml` | Dedicated CLI client (`talosctl`-style node contexts, mTLS certs, human & `--json` output, streaming logs/dmesg, boot/iPXE/LVM/power control) |
+| `liferaft-crashloader` | Injected PID 1 `rdinit=/liferaft-preinit` (or standalone systemd unit) | `liferaft-core` + `libc` (`580-597 KiB` static `musl`) | Arms `SYS_kexec_file_load(..., KEXEC_FILE_ON_CRASH)` before target `/init` drops `CAP_SYS_BOOT` (Talos-safe, OS-agnostic), appends dynamic `/etc/liferaft/crash-context.json` `cpio` overlay, reclaims overlay RAM, and hands PID 1 to `/init` |
 
 ## Dev vs Production Build Profiles & UKI Assembly Pipeline
 
@@ -60,12 +60,12 @@ flowchart TB
 flowchart LR
     subgraph BUILD["Containerized Multi-Arch Build (x86_64 & aarch64)"]
         K["Linux Kernel\n(no5lvl, 48-bit VA arm64,\nKEXEC_FILE, CRASH_DUMP,\nDM_MOD, EFIVAR_FS,\nGPU drivers blacklisted)"]
-        RUST["Cargo Static musl\n(soft-bmc-agent)"]
+        RUST["Cargo Static musl\n(liferaft-agent)"]
         BASE["Base Initramfs\n(lvm2, sgdisk, fs resize,\nNIC firmware, CA cert)"]
 
         subgraph PROFILES["Profile Overlay"]
-            DEV["dev profile\n+ dropbear SSHD\n+ busybox shell\n+ dev authorized_keys\n+ soft-bmc.profile=dev"]
-            PROD["prod profile\n- NO sshd, NO shell\n- strict mTLS REST only\n- Secure Boot signed\n+ soft-bmc.profile=prod"]
+            DEV["dev profile\n+ dropbear SSHD\n+ busybox shell\n+ dev authorized_keys\n+ liferaft.profile=dev"]
+            PROD["prod profile\n- NO sshd, NO shell\n- strict mTLS REST only\n- Secure Boot signed\n+ liferaft.profile=prod"]
         end
 
         UKIFY["ukify / PE UKI Assembler\n(.linux + .initrd + .cmdline + .osrel)"]
@@ -79,16 +79,16 @@ flowchart LR
     DEV --> UKIFY
     PROD --> UKIFY
     UKIFY --> SIGN
-    SIGN --> OUT_DEV["soft-bmc-dev-<arch>.efi"]
-    SIGN --> OUT_PROD["soft-bmc-prod-<arch>.efi"]
+    SIGN --> OUT_DEV["liferaft-dev-<arch>.efi"]
+    SIGN --> OUT_PROD["liferaft-prod-<arch>.efi"]
 ```
 
 ### Build Profile Matrix
 
 | Capability | `dev` Profile | `prod` Profile |
 |---|---|---|
-| `soft-bmc-agent` HTTPS REST API | Enabled (mTLS; optional dev cert) | Enabled (strict mTLS only) |
-| `soft-bmc-ctl` CLI compatibility | Full | Full |
+| `liferaft-agent` HTTPS REST API | Enabled (mTLS; optional dev cert) | Enabled (strict mTLS only) |
+| `liferaft-ctl` CLI compatibility | Full | Full |
 | SSH server (`dropbear`) | Enabled (`authorized_keys` baked in) | **Omitted from initramfs** |
 | Interactive shell (`/bin/sh`, BusyBox) | Included | **Omitted from initramfs** |
 | Kernel lockdown / Secure Boot signing | Optional (QEMU/dev iteration) | Signed with cluster UEFI DB key (under lockdown, `kexec_file_load` targets must also be signed; TPM-sealed volumes require cold UEFI reboot instead of `kexec`) |
@@ -100,28 +100,28 @@ flowchart LR
   pinned kernel/initramfs assembly** (run inside a reproducible Linux Docker
   container on macOS/Linux hosts, since `ukify`/`objcopy`/`mtools` are Linux
   native and Docker + `cargo` + `zig` are already available locally).
-  - *Why:* Rebuilding `soft-bmc-agent` and repackaging the UKI takes **seconds**
+  - *Why:* Rebuilding `liferaft-agent` and repackaging the UKI takes **seconds**
     instead of minutes/hours, which is essential for rapid QEMU/OVMF iteration
-    across `soft-bmc-arch-kexec`, `soft-bmc-arch-crashkernel`, and
-    `soft-bmc-arch-lvm`.
-- **Optional Phase 2 path:** Wrap the exact same `soft-bmc-agent` static binary
+    across `liferaft-arch-kexec`, `liferaft-arch-crashkernel`, and
+    `liferaft-arch-lvm`.
+- **Optional Phase 2 path:** Wrap the exact same `liferaft-agent` static binary
   and kernel config into a Yocto `uki.bbclass` recipe if full source-level BSP
   reproducibility or board-specific `arm64` kernel patches (e.g., Raspberry Pi
   5 or custom SoC BSPs) justify BitBake overhead.
 
 ## Zero-Dependency mTLS Authentication & Identity Flow
 
-Production `soft-bmc` nodes must authenticate `soft-bmc-ctl` and Rufio/BMC
+Production `liferaft` nodes must authenticate `liferaft-ctl` and Rufio/BMC
 bridge calls even when Kubernetes, DNS, and any external IdP are completely
 down (cold-start or post-panic crash recovery).
 
 ```mermaid
 sequenceDiagram
-    participant CA as Offline Cluster PKI (soft-bmc-ctl pki)
+    participant CA as Offline Cluster PKI (liferaft-ctl pki)
     participant UKI as UKI Build (Shared per Arch)
-    participant ESP as Per-Node ESP (/efi/soft-bmc/)
-    participant Agent as soft-bmc-agent (Node)
-    participant Client as soft-bmc-ctl / Rufio Bridge
+    participant ESP as Per-Node ESP (/efi/liferaft/)
+    participant Agent as liferaft-agent (Node)
+    participant Client as liferaft-ctl / Rufio Bridge
 
     Note over CA,ESP: Provisioning Time (One-Time Enrollment)
     CA->>UKI: Embed cluster-ca.pem (trust anchor only — UKI stays identical per arch!)
@@ -140,7 +140,7 @@ sequenceDiagram
 
 | Client Cert Role (`OU`) | Consumer | Allowed Endpoints |
 |---|---|---|
-| `admin` | Operator (`soft-bmc-ctl`) | All endpoints: status, diagnostics, crash dump, network, LVM plan/apply, iPXE, `kexec`, reboot, UKI A/B update |
+| `admin` | Operator (`liferaft-ctl`) | All endpoints: status, diagnostics, crash dump, network, LVM plan/apply, iPXE, `kexec`, reboot, UKI A/B update |
 | `bmc-automation` | Rufio / Redfish BMC Bridge | Read-only status + power/reset + one-time boot override (`Pxe`/`Hdd`/`UefiHttp`) — **cannot** wipe or repartition disks directly |
 | `readonly` | Monitoring / Audit | `GET /v1/status`, `GET /v1/diagnostics/*`, `GET /v1/storage/disks` |
 
@@ -169,23 +169,23 @@ Rust-validated cross-language fixtures live under `api/v1/`
 | `GET /v1/storage/inspect` | `readonly`+ | Strictly passive GPT/LVM/FS inventory with Partition 1 ESP raw SHA-256 attestation and `stateDigest` |
 | `POST /v1/storage/plan` | `readonly`+ | Side-effect-free `StorageTemplate` dry-run reconciliation plan |
 | `POST /v1/storage/apply` | `readonly` (preview) / `admin` (`confirm=true`) | Preview by default; digest-bound (`state_digest`/`plan_digest`) commit with `409` drift/lock protection |
-| `GET /v1/boot/config` | `readonly`+ | Inspect persisted `/soft-bmc/boot-config.json` (`defaultTarget`, one-shot `nextBoot`, `autoBootTimeoutSecs`) |
-| `PUT /v1/boot/config` | `admin` | Validate and atomically persist `/soft-bmc/boot-config.json` onto proven non-USB ESP |
+| `GET /v1/boot/config` | `readonly`+ | Inspect persisted `/liferaft/boot-config.json` (`defaultTarget`, one-shot `nextBoot`, `autoBootTimeoutSecs`) |
+| `PUT /v1/boot/config` | `admin` | Validate and atomically persist `/liferaft/boot-config.json` onto proven non-USB ESP |
 | `GET /v1/boot/targets` | `readonly`+ | Passively inspect staged local `BootTarget` manifest(s) and verification status without touching ESP |
 | `POST /v1/boot/hold` | `bmc-automation`+ | Cancel/pause an active auto-boot countdown and hold in BMC control mode |
-| `POST /v1/boot/target/stage` | `readonly` (preview) / `admin` (`confirm=true`) | Preview or commit ESP-immutable verified local boot target (`SOFTBMC-BOOT` partition or LV; optional `updateBootConfig: true` refreshes `expectedManifestSha256`) |
+| `POST /v1/boot/target/stage` | `readonly` (preview) / `admin` (`confirm=true`) | Preview or commit ESP-immutable verified local boot target (`LIFERAFT-BOOT` partition or LV; optional `updateBootConfig: true` refreshes `expectedManifestSha256`) |
 | `POST /v1/boot/kexec` | `bmc-automation`+ | Cancel active countdown and run strict iPXE or verified local `kexec_file_load` (`deny_unknown_fields`, `409 boot_in_progress` guard) |
 | `POST /v1/power/reset` | `bmc-automation`+ | Flush filesystems (`sync()`) and cleanly reboot or power off the host |
 
 ### Planned Endpoints (Future Milestones)
 
-| Method & Path | Role | Purpose | Planned `soft-bmc-ctl` Command |
+| Method & Path | Role | Purpose | Planned `liferaft-ctl` Command |
 |---|---|---|---|
-| `GET /v1/diagnostics/dmesg` | `readonly`+ | Kernel ring buffer (`?follow=true` stream) | `soft-bmc-ctl dmesg [-f]` |
-| `POST /v1/uki/update` | `admin` | Stage new UKI into inactive ESP slot (`A`/`B`) with `systemd-boot` `+3` boot count | `soft-bmc-ctl uki upgrade <file.efi>` |
+| `GET /v1/diagnostics/dmesg` | `readonly`+ | Kernel ring buffer (`?follow=true` stream) | `liferaft-ctl dmesg [-f]` |
+| `POST /v1/uki/update` | `admin` | Stage new UKI into inactive ESP slot (`A`/`B`) with `systemd-boot` `+3` boot count | `liferaft-ctl uki upgrade <file.efi>` |
 | `/redfish/v1/*` (optional) | `bmc-automation`+ | Optional Redfish subset (`Systems/1`, `Reset`, `BootSourceOverride`) | Driven by Rufio / BMC Bridge |
 
-### `soft-bmc-ctl` Configuration (`~/.config/soft-bmc/config.yaml`)
+### `liferaft-ctl` Configuration (`~/.config/liferaft/config.yaml`)
 
 Modeled directly on `talosctl`:
 
@@ -197,13 +197,13 @@ Modeled directly on `talosctl`:
 
 ## Crash-Kernel Memory & Size Budget
 
-Because `soft-bmc` doubles as the Linux `crashkernel=` image, every MiB inside
+Because `liferaft` doubles as the Linux `crashkernel=` image, every MiB inside
 the initramfs directly affects the contiguous RAM reserved on the host:
 
 | Component | Compressed (zstd) | Uncompressed in RAM | Notes |
 |---|---|---|---|
 | Linux kernel (`vmlinuz` / `Image`, `no5lvl`) | ~12-16 MiB | ~25-35 MiB | Stripped bare-metal config, no GPU/sound/BT |
-| `soft-bmc-agent` (static `musl`, stripped, LTO) | ~3-5 MiB | ~8-12 MiB | `axum` + `rustls` + `goblin` + `rtnetlink` |
+| `liferaft-agent` (static `musl`, stripped, LTO) | ~3-5 MiB | ~8-12 MiB | `axum` + `rustls` + `goblin` + `rtnetlink` |
 | Storage tools (`lvm2` static, `sgdisk`, `e2fsck`/`resize2fs`) | ~4-8 MiB | ~12-20 MiB | Needed for LVM positioning & resizing |
 | NIC + NVMe firmware (`/lib/firmware` filtered) | ~8-18 MiB | ~15-30 MiB | Only fleet NIC/NVMe firmware (no GPU/Wi-Fi blobs) |
 | `dev` profile overlay (`dropbear` + `busybox`) | +1-2 MiB | +3-4 MiB | **0 MiB in `prod` profile** |
@@ -211,8 +211,8 @@ the initramfs directly affects the contiguous RAM reserved on the host:
 | **Estimated Total** | **~28-49 MiB** | **~110-165 MiB** | **Empirically verified (dev UKI): `128M` on `x86_64`, `192M` floor / `256M` default on `aarch64`** ([spike report](../development/2026-12-07-crashkernel-spike.md)) |
 
 *Optimization valve:* If any low-RAM host (e.g., 4-8 GiB RPi 5) needs a smaller
-crash reservation, `soft-bmc-crashloader` can arm a crash-only kernel cmdline
-flag (`soft-bmc.mode=crash`) that skips loading optional storage modules and
+crash reservation, `liferaft-crashloader` can arm a crash-only kernel cmdline
+flag (`liferaft.mode=crash`) that skips loading optional storage modules and
 limits `tokio` worker threads to `1` (`nr_cpus=1 reset_devices` is standard for
 `kdump`).
 
@@ -220,10 +220,10 @@ limits `tokio` worker threads to `1` (`nr_cpus=1 reset_devices` is standard for
 
 | Failure Scenario | Behavior & Recovery Path |
 |---|---|
-| **Cluster down / quorum lost** | `soft-bmc` uses local ESP `node.toml` static fallback IP + embedded `cluster-ca.pem`; operator connects directly via `soft-bmc-ctl --nodes <ip>`. |
-| **Bad `soft-bmc` UKI upgrade** | `systemd-boot` decrements `+3` counter on inactive slot; after 3 failed boots without blessing, firmware automatically falls back to previous known-good UKI slot. |
-| **Bad / missing ESP certs in prod** | `soft-bmc-agent` falls back to an ephemeral self-signed TLS cert, prints its SHA-256 fingerprint + IP on serial/VGA console, and stays reachable for operator verification (`--pin-fingerprint`). |
-| **Host hard-wedged / powered off** | External out-of-band power layer (ATX relay board / managed PoE / smart PDU / WoL) power-cycles the host back into UEFI -> `soft-bmc` UKI. |
+| **Cluster down / quorum lost** | `liferaft` uses local ESP `node.toml` static fallback IP + embedded `cluster-ca.pem`; operator connects directly via `liferaft-ctl --nodes <ip>`. |
+| **Bad `liferaft` UKI upgrade** | `systemd-boot` decrements `+3` counter on inactive slot; after 3 failed boots without blessing, firmware automatically falls back to previous known-good UKI slot. |
+| **Bad / missing ESP certs in prod** | `liferaft-agent` falls back to an ephemeral self-signed TLS cert, prints its SHA-256 fingerprint + IP on serial/VGA console, and stays reachable for operator verification (`--pin-fingerprint`). |
+| **Host hard-wedged / powered off** | External out-of-band power layer (ATX relay board / managed PoE / smart PDU / WoL) power-cycles the host back into UEFI -> `liferaft` UKI. |
 | **Prod API regression during bring-up** | Boot `dev` profile UKI via UEFI one-shot / USB / iPXE for full `dropbear` SSH + BusyBox shell diagnostics. |
 
 ## References
@@ -233,4 +233,4 @@ limits `tokio` worker threads to `1` (`nr_cpus=1 reset_devices` is standard for
 - [ADR-0002: EFI-Only GRUB-less OS-Agnostic Boot and LVM Storage](../decisions/ADR-0002-efi-only-grubless-os-agnostic-boot-and-lvm.md)
 - [Considerations: Boot, Crash Kernel, and CAPI Risks](../considerations/boot-crash-and-capi-risks.md)
 - [Ecosystem Analysis](../development/2026-12-06-ecosystem-analysis.md)
-- `bd` task: `soft-bmc-arch-control`
+- `bd` task: `liferaft-arch-control`

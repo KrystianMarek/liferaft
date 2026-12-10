@@ -1,7 +1,7 @@
-# Multi-arch reproducible builder for soft-bmc UKIs and GPT ESP disk images.
+# Multi-arch reproducible builder for liferaft UKIs and GPT ESP disk images.
 # Build natively per target arch:
-#   docker build --platform linux/arm64 -t soft-bmc-builder:aarch64 tools/builder
-#   docker build --platform linux/amd64 -t soft-bmc-builder:x86_64  tools/builder
+#   docker build --platform linux/arm64 -t liferaft-builder:aarch64 tools/builder
+#   docker build --platform linux/amd64 -t liferaft-builder:x86_64  tools/builder
 FROM debian:trixie-slim
 
 ARG DEBIAN_FRONTEND=noninteractive

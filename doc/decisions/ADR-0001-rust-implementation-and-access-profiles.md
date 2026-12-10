@@ -10,14 +10,14 @@ Proposed
 
 ## Context
 
-`soft-bmc` runs as a privileged Unified Kernel Image (UKI) initial boot target
+`liferaft` runs as a privileged Unified Kernel Image (UKI) initial boot target
 and Linux crash kernel (`kexec -p`) on bare-metal Kubernetes hosts. This imposes
 four tight engineering constraints:
 
-1. **Small static footprint:** Because `soft-bmc` doubles as a `crashkernel=`
+1. **Small static footprint:** Because `liferaft` doubles as a `crashkernel=`
    image, its userspace initramfs must fit comfortably within a small reserved
    RAM window (target <= 128-256 MiB total kernel + initramfs).
-2. **Direct low-level Linux control:** `soft-bmc` must call `kexec_file_load`,
+2. **Direct low-level Linux control:** `liferaft` must call `kexec_file_load`,
    `memfd_create`, parse PE/COFF UKIs and EFI variables, configure netlink
    interfaces, and orchestrate block/LVM storage safely.
 3. **High-privilege security posture:** An always-present pre-OS control plane
@@ -31,7 +31,7 @@ four tight engineering constraints:
 
 ## Decision
 
-1. **Implement `soft-bmc` in Rust.** Build the core UKI userspace agent,
+1. **Implement `liferaft` in Rust.** Build the core UKI userspace agent,
    iPXE/`kexec` engine, storage orchestrator, Redfish/REST API server, and
    dedicated CLI client as Rust crates in a single workspace (static `musl`
    binaries cross-compiled for `x86_64` and `aarch64` on nodes, plus a native
@@ -101,4 +101,4 @@ four tight engineering constraints:
 - [System Architecture Overview](../architecture/system-overview.md)
 - [Ecosystem Analysis](../development/2026-12-06-ecosystem-analysis.md)
 - [Considerations: Boot, Crash Kernel, and CAPI Risks](../considerations/boot-crash-and-capi-risks.md)
-- `bd` task: `soft-bmc-arch-control`
+- `bd` task: `liferaft-arch-control`

@@ -3,21 +3,21 @@
 ## Objective
 
 Close all five P1 security and storage-integrity findings filed from the
-`tinkerbell-soft-bmc-action` cross-check audit, executed sequentially in
+`tinkerbell-liferaft-action` cross-check audit, executed sequentially in
 dependency order:
 
-1. `soft-bmc-storage-passive` — Make storage inspection strictly passive and
+1. `liferaft-storage-passive` — Make storage inspection strictly passive and
    fail closed on ambiguous boot-media identity.
-2. `soft-bmc-storage-attest` — Attest Partition 1 ESP identity (raw SHA-256 +
+2. `liferaft-storage-attest` — Attest Partition 1 ESP identity (raw SHA-256 +
    `PARTUUID` + geometry) and verify primary/backup GPT and kernel geometry
    after reread.
-3. `soft-bmc-storage-ownership` — Guard every storage mutation by strict
+3. `liferaft-storage-ownership` — Guard every storage mutation by strict
    `disk -> PV -> VG -> LV` ownership, server-side protected VG/partition
    policy, strict schema deserialization, and confined OS marker writes.
-4. `soft-bmc-storage-write-intent` — Make `POST /v1/storage/apply` opt-in
+4. `liferaft-storage-write-intent` — Make `POST /v1/storage/apply` opt-in
    (dry-run preview by default) and bind committed applies to an inspected
    state/plan digest with HTTP `409 Conflict` drift protection.
-5. `soft-bmc-api-mtls` — Enforce HTTPS + mTLS with client certificate `OU`
+5. `liferaft-api-mtls` — Enforce HTTPS + mTLS with client certificate `OU`
    role-based authorization on `:8443` in production builds, failing closed
    whenever TLS or CA credentials are missing or invalid.
 
@@ -25,12 +25,12 @@ dependency order:
 
 ### In Scope
 
-- `crates/soft-bmc-core`:
+- `crates/liferaft-core`:
   - `esp.rs`: logical sector size (`512e` and `4Kn`) GPT parsing, CRC32 header
     and entry-array validation, sysfs transport-path proof (`usb`, `nvme`,
     `virtio`, `sata`, `mmc`, `scsi`), explicit `BootMediaIdentity` status
     (`Proven`, `Ambiguous`, `Unknown`, `CrashRecovery`), and ESP TLS material
-    loading (`/soft-bmc/ca.pem`, `/soft-bmc/node.crt`, `/soft-bmc/node.key`)
+    loading (`/liferaft/ca.pem`, `/liferaft/node.crt`, `/liferaft/node.key`)
     with redacted `Debug`.
   - `storage/inspect.rs`: strictly passive inspection (zero `vgchange`/`vgmknodes`
     side effects), explicit probe completeness status (`StorageProbes` +
@@ -56,7 +56,7 @@ dependency order:
     written GPT before `mkfs`/`pvcreate`/`pvresize`, post-apply ESP raw hash +
     `PARTUUID` + GPT re-verification, symlink-safe confined marker writes, and
     structured `ApplyOutcome` (`preview`, `committed`, `partial-failure`).
-- `crates/soft-bmc-agent`:
+- `crates/liferaft-agent`:
   - Remove `activate_all_vgs()` from startup, `GET /v1/storage/inspect`,
     `POST /v1/storage/plan`, and dry-run `POST /v1/storage/apply`.
   - Fail closed on storage mutations when boot-media identity is
@@ -72,7 +72,7 @@ dependency order:
     catch-all `200 OK`; zero key/secret leakage in logs or status responses.
 - Build & verification harness:
   - `scripts/build-uki.sh`: optional build-time CA/node TLS injection for `prod`
-    UKIs (`SOFT_BMC_CA_CERT`, `SOFT_BMC_NODE_CERT`, `SOFT_BMC_NODE_KEY`).
+    UKIs (`LIFERAFT_CA_CERT`, `LIFERAFT_NODE_CERT`, `LIFERAFT_NODE_KEY`).
   - `scripts/test-qemu-lvm.sh`: update for opt-in `confirm=true&plan_digest=...`,
     add negative preview/400/409 tests, assert ESP `rawSha256` + `partUuid` +
     `diskGuid` + `backupGptValid` across apply, disk expansion, and **cold UEFI
@@ -89,22 +89,22 @@ dependency order:
 
 ### Out of Scope
 
-- P2 tickets (`soft-bmc-api-contract`, `soft-bmc-boot-target`,
-  `soft-bmc-arch-arm64`, `soft-bmc-arch-capi`).
-- Full `soft-bmc-ctl` CLI binary or Axum/Tokio migration (keep `soft-bmc-agent`
+- P2 tickets (`liferaft-api-contract`, `liferaft-boot-target`,
+  `liferaft-arch-arm64`, `liferaft-arch-capi`).
+- Full `liferaft-ctl` CLI binary or Axum/Tokio migration (keep `liferaft-agent`
   small and synchronous using `rustls` already present in `Cargo.lock`).
 
 ## Tasks
 
-### Stage 1: `soft-bmc-storage-passive`
+### Stage 1: `liferaft-storage-passive`
 
-- [ ] Claim `soft-bmc-storage-passive` in `bd`.
+- [ ] Claim `liferaft-storage-passive` in `bd`.
 - [ ] Add logical sector size (`512e` / `4Kn`) detection and GPT CRC32 header
-      validation to `crates/soft-bmc-core/src/esp.rs`.
+      validation to `crates/liferaft-core/src/esp.rs`.
 - [ ] Prove disk transport path via `/sys/block/<disk>` sysfs symlink canonical
       path and introduce `BootMediaIdentity` (`Proven`, `Ambiguous`, `Unknown`,
       `CrashRecovery`).
-- [ ] Remove unscoped `activate_all_vgs()` from `soft-bmc-agent` startup,
+- [ ] Remove unscoped `activate_all_vgs()` from `liferaft-agent` startup,
       `GET /v1/storage/inspect`, `POST /v1/storage/plan`, and dry-run apply.
 - [ ] Add `StorageProbes` / `probeComplete` and `LvInfo.active` +
       `FsProbeStatus` to `storage/inspect.rs` so failed probes are reported
@@ -112,12 +112,12 @@ dependency order:
 - [ ] Fail closed (refuse storage mutations with HTTP `422`) when boot-media
       identity is unknown/ambiguous or node is in crash-recovery mode.
 - [ ] Add unit tests for `512e`, `4Kn`, and multi-ESP fixtures; run `make lint`
-      and `make test-unit`; close `soft-bmc-storage-passive`.
+      and `make test-unit`; close `liferaft-storage-passive`.
 
-### Stage 2: `soft-bmc-storage-attest`
+### Stage 2: `liferaft-storage-attest`
 
-- [ ] Claim `soft-bmc-storage-attest` in `bd`.
-- [ ] Add pure-Rust `sha2` and `crc32fast` dependencies to `soft-bmc-core`.
+- [ ] Claim `liferaft-storage-attest` in `bd`.
+- [ ] Add pure-Rust `sha2` and `crc32fast` dependencies to `liferaft-core`.
 - [ ] Expose `diskGuid`, `gptHeaderValid`, `backupGptValid`, `backupAtDiskEnd`,
       `partUuid`, `startByte`/`endByte`, and Partition 1 `EspAttestation`
       (`rawSha256`, `partUuid`, geometry, `observationStatus`) in
@@ -133,11 +133,11 @@ dependency order:
 - [ ] Add unit tests for GPT primary/backup CRC32 verification and ESP raw
       hashing; extend `scripts/test-qemu-lvm.sh` to verify ESP `rawSha256` +
       `PARTUUID` + `diskGuid` preservation through cold UEFI reboot; close
-      `soft-bmc-storage-attest`.
+      `liferaft-storage-attest`.
 
-### Stage 3: `soft-bmc-storage-ownership`
+### Stage 3: `liferaft-storage-ownership`
 
-- [ ] Claim `soft-bmc-storage-ownership` in `bd`.
+- [ ] Claim `liferaft-storage-ownership` in `bd`.
 - [ ] Add `#[serde(deny_unknown_fields)]` to all `StorageTemplate` structs and
       add `protectedVgs` / `protectedPartLabels` support (both server-side
       `StoragePolicy` via config/cmdline and additive template fields).
@@ -150,16 +150,16 @@ dependency order:
 - [ ] Enforce `osPositioning.rootLv` ownership inside the target VG and confine
       marker file writes inside the mounted root (rejecting `..` and symlinks).
 - [ ] Add negative multi-disk / multi-PV unit test fixtures proving zero writes
-      touch protected VGs or partitions; close `soft-bmc-storage-ownership`.
+      touch protected VGs or partitions; close `liferaft-storage-ownership`.
 
-### Stage 4: `soft-bmc-storage-write-intent`
+### Stage 4: `liferaft-storage-write-intent`
 
-- [ ] Claim `soft-bmc-storage-write-intent` in `bd`.
+- [ ] Claim `liferaft-storage-write-intent` in `bd`.
 - [ ] Compute canonical `stateDigest` on `StorageState` and `planDigest` on
       `StoragePlan`.
 - [ ] Make `POST /v1/storage/apply` default to dry-run preview; require
       explicit `confirm=true` plus `plan_digest` or `state_digest` (query param
-      or `X-Soft-BMC-Plan-Digest` / `X-Soft-BMC-State-Digest` header) to commit
+      or `X-Liferaft-Plan-Digest` / `X-Liferaft-State-Digest` header) to commit
       writes, rejecting malformed/ambiguous params with HTTP `400`.
 - [ ] Serialize committed applies under a mutex, re-inspect live state, and
       fail with HTTP `409 Conflict` if disk identity or partition/VG/LV
@@ -168,16 +168,16 @@ dependency order:
       with partial-failure execution log and post-failure state snapshot.
 - [ ] Add unit/handler tests and update `scripts/test-qemu-lvm.sh` and
       `scripts/test-qemu-usb.sh` to verify preview default, `400`, `409`, and
-      committed apply; close `soft-bmc-storage-write-intent`.
+      committed apply; close `liferaft-storage-write-intent`.
 
-### Stage 5: `soft-bmc-api-mtls`
+### Stage 5: `liferaft-api-mtls`
 
-- [ ] Claim `soft-bmc-api-mtls` in `bd`.
+- [ ] Claim `liferaft-api-mtls` in `bd`.
 - [ ] Add direct `rustls` (with `ring`), `rustls-pki-types`, and `x509-parser`
-      dependencies to `soft-bmc-agent` (reusing `rustls`/`ring` already in
+      dependencies to `liferaft-agent` (reusing `rustls`/`ring` already in
       `Cargo.lock`).
-- [ ] Load `ca.pem`, `node.crt`, `node.key` from ESP `/soft-bmc/` or
-      `/etc/soft-bmc/` with redacted `Debug` (never logging private keys or
+- [ ] Load `ca.pem`, `node.crt`, `node.key` from ESP `/liferaft/` or
+      `/etc/liferaft/` with redacted `Debug` (never logging private keys or
       credentials).
 - [ ] Enforce TLS + mTLS client verification and `OU` RBAC (`readonly`,
       `bmc-automation`, `admin`) per endpoint; remove catch-all `200 OK` route;
@@ -190,23 +190,23 @@ dependency order:
       `scripts/test-qemu-prod-mtls.sh` + `make test-qemu-prod-mtls`, verify
       live in QEMU UEFI (`aarch64` / `x86_64`) alongside full regression runs
       (`test-qemu-lvm`, `test-qemu-usb`), update docs, and close
-      `soft-bmc-api-mtls`.
+      `liferaft-api-mtls`.
 
 ## Milestones
 
-1. **Passive & Fail-Closed Storage Inspection (`soft-bmc-storage-passive`)** —
+1. **Passive & Fail-Closed Storage Inspection (`liferaft-storage-passive`)** —
    Zero host LVM side effects on inspect/plan/dry-run; `512e`/`4Kn`/multi-ESP
    tested; ambiguous/crash boot media refuses mutations.
-2. **ESP Attestation & Geometry Verification (`soft-bmc-storage-attest`)** —
+2. **ESP Attestation & Geometry Verification (`liferaft-storage-attest`)** —
    Raw SHA-256 + `PARTUUID` attested before/after apply and across cold UEFI
    reboot; kernel geometry verified against primary/backup GPT before writes.
-3. **Ownership & Protection Guards (`soft-bmc-storage-ownership`)** — Strict
+3. **Ownership & Protection Guards (`liferaft-storage-ownership`)** — Strict
    schema, protected VG/partition policy, `disk -> PV -> VG -> LV` ownership,
    confined marker writes, and negative multi-disk fixtures green.
-4. **Opt-In Drift-Protected Apply (`soft-bmc-storage-write-intent`)** —
+4. **Opt-In Drift-Protected Apply (`liferaft-storage-write-intent`)** —
    Dry-run default, strict `400` validation, `409 Conflict` state/plan digest
    binding, and explicit `preview` / `committed` / `partial-failure` responses.
-5. **Production HTTPS + mTLS RBAC (`soft-bmc-api-mtls`)** — Fail-closed mTLS
+5. **Production HTTPS + mTLS RBAC (`liferaft-api-mtls`)** — Fail-closed mTLS
    listener on `:8443` with role-based endpoint enforcement verified in Rust
    integration tests and live QEMU UEFI `prod` profile E2E.
 

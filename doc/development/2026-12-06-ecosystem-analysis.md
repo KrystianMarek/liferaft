@@ -1,19 +1,19 @@
-# Ecosystem Analysis: Similar Projects to `soft-bmc`
+# Ecosystem Analysis: Similar Projects to `liferaft`
 
 _Date: 2026-12-06_
 
 This document synthesizes code-level findings from 10 open-source projects
-closely related to `soft-bmc`, cloned into `external/` (gitignored) and indexed
+closely related to `liferaft`, cloned into `external/` (gitignored) and indexed
 with `codegraph`. Each repository was inspected against the Phase 0 architecture
-questions tracked in `soft-bmc-arch`,
+questions tracked in `liferaft-arch`,
 [ADR-0001](../decisions/ADR-0001-rust-implementation-and-access-profiles.md),
 [ADR-0002](../decisions/ADR-0002-efi-only-grubless-os-agnostic-boot-and-lvm.md),
 and
 [doc/considerations/boot-crash-and-capi-risks.md](../considerations/boot-crash-and-capi-risks.md).
 
-## Current Project Assessment (`soft-bmc`)
+## Current Project Assessment (`liferaft`)
 
-`soft-bmc` is in **Phase 0 (Design & Spikes)**. Its architectural direction
+`liferaft` is in **Phase 0 (Design & Spikes)**. Its architectural direction
 defines six pillars:
 
 1. **EFI-only, GRUB-less initial boot target UKI** implemented in **Rust** for
@@ -22,14 +22,14 @@ defines six pillars:
 2. **OS-agnostic iPXE fronting & `kexec`** into **any compatible Linux** served
    by the iPXE server (with Talos Linux as our primary/default cluster OS).
 3. **Generic LVM drive partitioning, OS positioning, and resizing** handled by
-   `soft-bmc` via a declarative LVM template while preserving the ESP.
+   `liferaft` via a declarative LVM template while preserving the ESP.
 4. **Dual access profiles (Talos-style):** SSH in dev builds; no SSH and an
    authenticated **REST API + dedicated CLI client** in production builds (no
    web app).
 5. **Crash-kernel recovery loop (`crashkernel=` + `kexec -p`)** returning
-   control to `soft-bmc` on a main-OS kernel panic.
+   control to `liferaft` on a main-OS kernel panic.
 6. **Self-managing bare-metal Kubernetes** using CAPI + Tinkerbell (`CAPT`) +
-   Talos Linux (`CABPT`/`CACPPT`), with Rufio BMC control bridged to `soft-bmc`
+   Talos Linux (`CABPT`/`CACPPT`), with Rufio BMC control bridged to `liferaft`
    and external out-of-band power hardware (ATX relay / managed PoE / smart PDU / WoL).
 
 No single existing project implements all six pillars together, and most
@@ -40,7 +40,7 @@ syscall patterns, and edge cases translate cleanly into idiomatic Rust.
 
 All repositories live under `external/` with local `.codegraph/` indexes:
 
-| Local Path | Upstream | Indexed Scale (`codegraph`) | Primary Relevance to `soft-bmc` |
+| Local Path | Upstream | Indexed Scale (`codegraph`) | Primary Relevance to `liferaft` |
 |---|---|---|---|
 | `external/u-root` | `github.com/u-root/u-root` | 1,336 files / 20,075 nodes / 42,540 edges | Go LinuxBoot userland, `kexec_file_load`, arm64 PE/ZBOOT UKI extraction (`pkg/boot/pez`), `ipxe` parser |
 | `external/stboot` | `git.glasklar.is/system-transparency/core/stboot` | 48 files / 774 nodes / 1,874 edges | Production UKI initial-boot bootloader (`u-root`-based) doing network setup, HTTPS fetch, verification, and `kexec` |
@@ -65,9 +65,9 @@ In `external/boot-to-talos/internal/boot/boot.go` (`RunBootMode`) and
 - Talos `<= v1.11` (Linux 6.12) builds with `CONFIG_PGTABLE_LEVELS=4`
   (`# CONFIG_X86_5LEVEL is not set`), whereas Talos `v1.12+` (Linux 6.18)
   enables `CONFIG_PGTABLE_LEVELS=5`.
-- **Implication for `soft-bmc`:** To stay OS-agnostic across both 4-level and
+- **Implication for `liferaft`:** To stay OS-agnostic across both 4-level and
   5-level `x86_64` target kernels (including Talos `<= v1.11` and custom
-  kernels), `soft-bmc`'s `x86_64` UKI carries `no5lvl` in its embedded
+  kernels), `liferaft`'s `x86_64` UKI carries `no5lvl` in its embedded
   `.cmdline`.
 
 ### 2. UKI Extraction & Zero-Disk `memfd_create` + `kexec_file_load` (Portable to Rust)
@@ -95,7 +95,7 @@ amd64 and arm64 without temporary disk writes or external C binaries:
 
 Comparing `external/tinkerbell/smee/internal/ipxe/script/hook.go` against
 `external/u-root/pkg/boot/netboot/ipxe/ipxe.go` clarifies what an OS-agnostic
-iPXE evaluator in `soft-bmc` must support:
+iPXE evaluator in `liferaft` must support:
 
 - `u-root`'s `ipxe.ParseConfig` **cannot** parse Smee's default `HookScript`
   unmodified: it only handles bare `kernel`, `initrd`, and `boot` lines.
@@ -107,7 +107,7 @@ iPXE evaluator in `soft-bmc` must support:
 - `external/omni-infra-provider-bare-metal/internal/provider/ipxe/handler.go`
   shows Sidero's minimal iPXE dialect (`chain --replace`, `imgfree`, `kernel`,
   `initrd`, `boot`, `exit`, `sanboot`).
-- **Implication for `soft-bmc`:** Writing a small (~150-200 line) Rust iPXE
+- **Implication for `liferaft`:** Writing a small (~150-200 line) Rust iPXE
   subset evaluator supporting `set`/`${var}`, `\`, `chain`, `imgfree`,
   multi-`initrd` concatenation, `exit`/`sanboot` local-boot signaling, and
   stripping `&&`/`||` retry suffixes covers Tinkerbell Smee, Sidero/Omni, and
@@ -117,7 +117,7 @@ iPXE evaluator in `soft-bmc` must support:
 
 Inspecting `external/tinkerbell/rufio/internal/controller/client.go` and
 `api/v1alpha2/tinkerbell/bmc/operations.go` reveals two clean options for
-bridging Rufio to `soft-bmc`:
+bridging Rufio to `liferaft`:
 
 - **Option 1 — Lightweight Redfish shim** (modeled on
   `external/bmc-shim/internal/server/server.go` and
@@ -142,7 +142,7 @@ Inspecting `external/cluster-api-provider-tinkerbell/controller/machine/`:
 
 - `template.go` (`workflowTemplate`) defaults to an `oci2disk` + `ext4`
   `cloud-init` + `waitdaemon`/`kexec` workflow aimed at Ubuntu/cloud-init OSes.
-- For Talos Linux, `soft-bmc` must supply a Talos-compatible template via
+- For Talos Linux, `liferaft` must supply a Talos-compatible template via
   `TinkerbellMachine.Spec.TemplateOverride`,
   `TinkerbellCluster.Spec.TemplateOverrideRef`, or the
   `hardware.tinkerbell.org/capt-template-override` Hardware annotation.
@@ -157,8 +157,8 @@ Inspecting `external/cluster-api-provider-tinkerbell/controller/machine/`:
 `uefiOrderDirty` OVMF boot-order cleanup) and IPMI-over-LAN, plus fault
 injection (`internal/fault/`). It is explicitly designed to test
 Tinkerbell/Rufio against virtual bare-metal nodes and can directly power the
-Phase 0 EFI-only QEMU/OVMF spikes (`soft-bmc-arch-kexec` and
-`soft-bmc-arch-capi`).
+Phase 0 EFI-only QEMU/OVMF spikes (`liferaft-arch-kexec` and
+`liferaft-arch-capi`).
 
 ### 7. Lean Bootloader UKI (`stboot`) vs Heavy Workflow OS (`tinkerbell-hook`)
 
@@ -169,7 +169,7 @@ Phase 0 EFI-only QEMU/OVMF spikes (`soft-bmc-arch-kexec` and
 - By contrast, `external/tinkerbell-hook` (`images/hook-bootkit`,
   `images/hook-docker`, now being succeeded upstream by
   `github.com/tinkerbell/captain`) runs a container runtime inside an in-memory
-  installation OS to execute Tinkerbell actions. Building `soft-bmc` as a
+  installation OS to execute Tinkerbell actions. Building `liferaft` as a
   static Rust binary keeps the UKI small enough to serve as a `crashkernel=`
   image with its production REST API and LVM tooling (no web UI or container
   runtime needed), while still allowing `kexec` into HookOS or Captain when
@@ -179,12 +179,12 @@ Phase 0 EFI-only QEMU/OVMF spikes (`soft-bmc-arch-kexec` and
 
 | `bd` Ticket | Action Informed by This Analysis |
 |---|---|
-| `soft-bmc-arch-kexec` | Use `qemu-bmc` + QEMU/OVMF (EFI-only, GRUB-less) to prove a Rust UKI (`no5lvl` on amd64) with a Smee-compatible iPXE subset evaluator and `memfd_create` + `kexec_file_load` into both Talos and a generic Linux kernel. |
-| `soft-bmc-arch-crashkernel` | Prototype extracting `.linux`/`.initrd`/`.cmdline` from the ESP UKI in Rust (`boot-to-talos/internal/uki` + `u-root/pkg/boot/pez` patterns), appending dynamic recovery `cpio` (`emergency-kexec` pattern), and invoking `kexec_file_load(..., KEXEC_FILE_ON_CRASH)`. |
-| `soft-bmc-arch-lvm` | Design the generic LVM partitioning template (ESP preservation, PV/VG/LV sizing, resizing, OS positioning) and validate both generic Linux LVM root and Talos GPT-vs-LVM coexistence in QEMU/OVMF. |
-| `soft-bmc-arch-control` | Design the Rust workspace, dev-SSH vs prod-no-SSH build profiles, REST API + dedicated CLI client auth/TLS model, and UKI memory footprint budget. |
-| `soft-bmc-arch-arm64` | Validate generic `arm64` UEFI + `EFI_ZBOOT` extraction + `kexec_file_load`, including Raspberry Pi 5 (active EDK2 `rpi5-uefi` forks vs U-Boot UEFI) as initial `arm64` SBC test hardware. |
-| `soft-bmc-arch-capi` | Decide between a portable Redfish shim (`bmc-shim`/`qemu-bmc` pattern) vs Rufio's native `rpc` webhook provider, and define the CAPT `TemplateOverride` for Talos + `soft-bmc`. |
+| `liferaft-arch-kexec` | Use `qemu-bmc` + QEMU/OVMF (EFI-only, GRUB-less) to prove a Rust UKI (`no5lvl` on amd64) with a Smee-compatible iPXE subset evaluator and `memfd_create` + `kexec_file_load` into both Talos and a generic Linux kernel. |
+| `liferaft-arch-crashkernel` | Prototype extracting `.linux`/`.initrd`/`.cmdline` from the ESP UKI in Rust (`boot-to-talos/internal/uki` + `u-root/pkg/boot/pez` patterns), appending dynamic recovery `cpio` (`emergency-kexec` pattern), and invoking `kexec_file_load(..., KEXEC_FILE_ON_CRASH)`. |
+| `liferaft-arch-lvm` | Design the generic LVM partitioning template (ESP preservation, PV/VG/LV sizing, resizing, OS positioning) and validate both generic Linux LVM root and Talos GPT-vs-LVM coexistence in QEMU/OVMF. |
+| `liferaft-arch-control` | Design the Rust workspace, dev-SSH vs prod-no-SSH build profiles, REST API + dedicated CLI client auth/TLS model, and UKI memory footprint budget. |
+| `liferaft-arch-arm64` | Validate generic `arm64` UEFI + `EFI_ZBOOT` extraction + `kexec_file_load`, including Raspberry Pi 5 (active EDK2 `rpi5-uefi` forks vs U-Boot UEFI) as initial `arm64` SBC test hardware. |
+| `liferaft-arch-capi` | Decide between a portable Redfish shim (`bmc-shim`/`qemu-bmc` pattern) vs Rufio's native `rpc` webhook provider, and define the CAPT `TemplateOverride` for Talos + `liferaft`. |
 
 ## Related
 

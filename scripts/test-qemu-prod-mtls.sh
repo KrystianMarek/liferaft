@@ -5,15 +5,15 @@ set -euo pipefail
 #
 # Verifies three phases on the requested architecture (aarch64 or x86_64):
 #   Phase A: prod UKI without PKI fails closed (API_LISTENER_DISABLED, ssh=disabled, no :8443 listener)
-#   Phase B: prod UKI with ephemeral PKI on ESP /soft-bmc/pki/ serves HTTPS + mTLS:
+#   Phase B: prod UKI with ephemeral PKI on ESP /liferaft/pki/ serves HTTPS + mTLS:
 #            - rejects plaintext HTTP, missing client cert, untrusted CA cert
 #            - rejects valid-CA cert without role OU (HTTP 403)
 #            - enforces OU=readonly / OU=bmc-automation / OU=admin RBAC across endpoints
 #            - returns 404 on unknown routes and 405 on wrong HTTP methods
 #            - succeeds on admin confirmed POST /v1/storage/apply with verified ESP attestation
-#   Phase C: prod UKI with ephemeral PKI embedded in initramfs via SOFT_BMC_PKI_DIR
-#            boots from a clean ESP (no /soft-bmc/pki/) and serves HTTPS + mTLS
-#            (pki_source=initramfs:/etc/soft-bmc/pki)
+#   Phase C: prod UKI with ephemeral PKI embedded in initramfs via LIFERAFT_PKI_DIR
+#            boots from a clean ESP (no /liferaft/pki/) and serves HTTPS + mTLS
+#            (pki_source=initramfs:/etc/liferaft/pki)
 #
 # Usage:
 #   scripts/test-qemu-prod-mtls.sh [aarch64|x86_64]
@@ -89,7 +89,7 @@ distinguished_name = dn
 x509_extensions = v3_ca
 prompt = no
 [dn]
-CN = soft-bmc-test-ca
+CN = liferaft-test-ca
 [v3_ca]
 basicConstraints = critical,CA:TRUE
 keyUsage = critical,keyCertSign,cRLSign
@@ -117,7 +117,7 @@ EXT
   # Node server cert + key
   openssl req -newkey rsa:2048 -nodes -sha256 \
     -keyout "${dir}/node/node.key" -out "${dir}/node.csr" \
-    -subj "/CN=soft-bmc-node" >/dev/null 2>&1
+    -subj "/CN=liferaft-node" >/dev/null 2>&1
   openssl x509 -req -in "${dir}/node.csr" \
     -CA "${dir}/node/ca.crt" -CAkey "${dir}/ca.key" -CAcreateserial \
     -sha256 -out "${dir}/node/node.crt" -days 2 \
@@ -161,9 +161,9 @@ echo "================================================================"
 echo "==> Phase A: prod UKI without PKI must fail closed (${ARCH})"
 echo "================================================================"
 
-SOFT_BMC_PROFILE=prod SOFT_BMC_WAIT=1 SOFT_BMC_IPXE_URL="" \
+LIFERAFT_PROFILE=prod LIFERAFT_WAIT=1 LIFERAFT_IPXE_URL="" \
   "${REPO_ROOT}/scripts/build-uki.sh" "${ARCH}"
-SOFT_BMC_PROFILE=prod SOFT_BMC_DISK_OUT="build/${ARCH}/disk-prod-nopki.raw" \
+LIFERAFT_PROFILE=prod LIFERAFT_DISK_OUT="build/${ARCH}/disk-prod-nopki.raw" \
   "${REPO_ROOT}/scripts/build-esp-disk.sh" "${ARCH}"
 
 DISK_A="${LOG_DIR}/prod-nopki.raw"
@@ -180,7 +180,7 @@ cp -f "${BUILD_DIR}/disk-prod-nopki.raw" "${DISK_A}"
   --serial-log "${SERIAL_A}" >/dev/null 2>&1 &
 QEMU_PID=$!
 
-wait_for_marker "${SERIAL_A}" "\[SOFT-BMC\] CONTROL_LOOP_ACTIVE" "prod agent startup (no PKI)"
+wait_for_marker "${SERIAL_A}" "\[LIFERAFT\] CONTROL_LOOP_ACTIVE" "prod agent startup (no PKI)"
 grep -Fq "API_LISTENER_DISABLED" "${SERIAL_A}"
 grep -Fq "profile=prod" "${SERIAL_A}"
 grep -Fq "ssh=disabled" "${SERIAL_A}"
@@ -198,7 +198,7 @@ echo "  [OK] Phase A verified: prod UKI without PKI disabled :8443 listener and 
 stop_qemu
 
 echo "================================================================"
-echo "==> Phase B: prod UKI with ESP /soft-bmc/pki mTLS + OU RBAC (${ARCH})"
+echo "==> Phase B: prod UKI with ESP /liferaft/pki mTLS + OU RBAC (${ARCH})"
 echo "================================================================"
 
 DISK_B="${LOG_DIR}/prod-esp-pki.raw"
@@ -206,20 +206,20 @@ SERIAL_B="${LOG_DIR}/prod-esp-pki.serial.log"
 rm -f "${DISK_B}" "${SERIAL_B}"
 cp -f "${BUILD_DIR}/disk-prod-nopki.raw" "${DISK_B}"
 
-# Copy ephemeral node PKI into ESP /soft-bmc/pki/
+# Copy ephemeral node PKI into ESP /liferaft/pki/
 DISK_B_REL="${DISK_B#"${REPO_ROOT}/"}"
 docker run --rm \
   --platform "${DOCKER_PLATFORM}" \
   -v "${REPO_ROOT}:/workspace" \
   -v "${PKI_TMP}/node:/tmp/pki:ro" \
   -w /workspace \
-  "soft-bmc-builder:${ARCH}" \
+  "liferaft-builder:${ARCH}" \
   bash -euo pipefail -c "
-    mmd -D s -i '${DISK_B_REL}@@1M' ::/soft-bmc >/dev/null 2>&1 || true
-    mmd -D s -i '${DISK_B_REL}@@1M' ::/soft-bmc/pki >/dev/null 2>&1 || true
-    mcopy -o -i '${DISK_B_REL}@@1M' /tmp/pki/ca.crt ::/soft-bmc/pki/ca.crt
-    mcopy -o -i '${DISK_B_REL}@@1M' /tmp/pki/node.crt ::/soft-bmc/pki/node.crt
-    mcopy -o -i '${DISK_B_REL}@@1M' /tmp/pki/node.key ::/soft-bmc/pki/node.key
+    mmd -D s -i '${DISK_B_REL}@@1M' ::/liferaft >/dev/null 2>&1 || true
+    mmd -D s -i '${DISK_B_REL}@@1M' ::/liferaft/pki >/dev/null 2>&1 || true
+    mcopy -o -i '${DISK_B_REL}@@1M' /tmp/pki/ca.crt ::/liferaft/pki/ca.crt
+    mcopy -o -i '${DISK_B_REL}@@1M' /tmp/pki/node.crt ::/liferaft/pki/node.crt
+    mcopy -o -i '${DISK_B_REL}@@1M' /tmp/pki/node.key ::/liferaft/pki/node.key
   "
 
 "${REPO_ROOT}/scripts/qemu-run.sh" \
@@ -231,8 +231,8 @@ docker run --rm \
   --serial-log "${SERIAL_B}" >/dev/null 2>&1 &
 QEMU_PID=$!
 
-wait_for_marker "${SERIAL_B}" "\[SOFT-BMC\] HTTPS_MTLS_LISTENING" "prod HTTPS mTLS listener (ESP PKI)"
-grep -Fq "pki_source=esp:/soft-bmc/pki" "${SERIAL_B}"
+wait_for_marker "${SERIAL_B}" "\[LIFERAFT\] HTTPS_MTLS_LISTENING" "prod HTTPS mTLS listener (ESP PKI)"
+grep -Fq "pki_source=esp:/liferaft/pki" "${SERIAL_B}"
 if grep -Fq "PRIVATE KEY" "${SERIAL_B}"; then
   echo "ERROR: private key material leaked into serial log!" >&2
   exit 1
@@ -312,7 +312,7 @@ if [ "${CODE}" != "403" ]; then
 fi
 
 TPL_MTLS="$(cat <<'YAML'
-apiVersion: soft-bmc.io/v1alpha1
+apiVersion: liferaft.io/v1alpha1
 kind: StorageTemplate
 metadata:
   name: prod-mtls-lvm
@@ -392,12 +392,12 @@ PY
 stop_qemu
 
 echo "================================================================"
-echo "==> Phase C: prod UKI with embedded initramfs PKI via SOFT_BMC_PKI_DIR (${ARCH})"
+echo "==> Phase C: prod UKI with embedded initramfs PKI via LIFERAFT_PKI_DIR (${ARCH})"
 echo "================================================================"
 
-SOFT_BMC_PROFILE=prod SOFT_BMC_WAIT=1 SOFT_BMC_IPXE_URL="" SOFT_BMC_PKI_DIR="${PKI_TMP}/node" \
+LIFERAFT_PROFILE=prod LIFERAFT_WAIT=1 LIFERAFT_IPXE_URL="" LIFERAFT_PKI_DIR="${PKI_TMP}/node" \
   "${REPO_ROOT}/scripts/build-uki.sh" "${ARCH}"
-SOFT_BMC_PROFILE=prod SOFT_BMC_DISK_OUT="build/${ARCH}/disk-prod-embedded-pki.raw" \
+LIFERAFT_PROFILE=prod LIFERAFT_DISK_OUT="build/${ARCH}/disk-prod-embedded-pki.raw" \
   "${REPO_ROOT}/scripts/build-esp-disk.sh" "${ARCH}"
 
 DISK_C="${LOG_DIR}/prod-embedded-pki.raw"
@@ -414,8 +414,8 @@ cp -f "${BUILD_DIR}/disk-prod-embedded-pki.raw" "${DISK_C}"
   --serial-log "${SERIAL_C}" >/dev/null 2>&1 &
 QEMU_PID=$!
 
-wait_for_marker "${SERIAL_C}" "\[SOFT-BMC\] HTTPS_MTLS_LISTENING" "prod HTTPS mTLS listener (embedded PKI)"
-grep -Fq "pki_source=initramfs:/etc/soft-bmc/pki" "${SERIAL_C}"
+wait_for_marker "${SERIAL_C}" "\[LIFERAFT\] HTTPS_MTLS_LISTENING" "prod HTTPS mTLS listener (embedded PKI)"
+grep -Fq "pki_source=initramfs:/etc/liferaft/pki" "${SERIAL_C}"
 
 STATUS_C="$(curl -fsS --max-time 10 --cacert "${CA_CRT}" --cert "${RO_CRT}" --key "${RO_KEY}" \
   "https://127.0.0.1:${API_PORT}/v1/status")"

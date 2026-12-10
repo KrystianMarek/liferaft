@@ -104,7 +104,7 @@ mod tests {
     fn builds_valid_newc_archive_with_parent_dirs_and_trailer() {
         let payload = br#"{"reason":"panic-test"}"#;
         let archive = build_newc_archive(&[CpioFile {
-            path: "/etc/soft-bmc/crash-context.json",
+            path: "/etc/liferaft/crash-context.json",
             mode: 0o644,
             data: payload,
         }]);
@@ -135,7 +135,7 @@ mod tests {
                 .to_string();
             let data_start = (name_start + namesize + 3) & !3;
             let data = &archive[data_start..data_start + filesize];
-            if name == "etc/soft-bmc/crash-context.json" {
+            if name == "etc/liferaft/crash-context.json" {
                 found_payload = Some(data.to_vec());
             }
             names.push(name.clone());
@@ -149,8 +149,8 @@ mod tests {
             names,
             vec![
                 "etc",
-                "etc/soft-bmc",
-                "etc/soft-bmc/crash-context.json",
+                "etc/liferaft",
+                "etc/liferaft/crash-context.json",
                 "TRAILER!!!"
             ]
         );

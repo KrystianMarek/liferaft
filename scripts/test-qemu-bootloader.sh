@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# End-to-end QEMU UEFI verification of Phase 1.1 (soft-bmc-bootloader):
-#   1. Provision SOFTBMC-BOOT (ext4) + stage local workload + verify GET /v1/boot/targets.
-#   2. PUT /v1/boot/config (persists /soft-bmc/boot-config.json to ESP) + POST /v1/power/reset.
+# End-to-end QEMU UEFI verification of Phase 1.1 (liferaft-bootloader):
+#   1. Provision LIFERAFT-BOOT (ext4) + stage local workload + verify GET /v1/boot/targets.
+#   2. PUT /v1/boot/config (persists /liferaft/boot-config.json to ESP) + POST /v1/power/reset.
 #   3. Smee HTTP 200 (allowPXE=true) with ${mac} expansion -> immediate iPXE kexec (0s wait).
 #   4. Smee HTTP 403 (allowPXE=false) -> instant 0-retry denial -> immediate local kexec (0s wait).
 #   5. Smee unreachable -> non-blocking countdown (phase="countdown") -> POST /v1/boot/hold
@@ -154,7 +154,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             script = (
                 "#!ipxe\n"
                 f"kernel http://10.0.2.2:{port}/assets/vmlinuz console={console} "
-                f"softbmc.target=generic-linux softbmc.bootpath=smee-200 rdinit=/init\n"
+                f"liferaft.target=generic-linux liferaft.bootpath=smee-200 rdinit=/init\n"
                 f"initrd http://10.0.2.2:{port}/assets/initrd\n"
                 "boot\n"
             ).encode()
@@ -192,47 +192,47 @@ PY
 }
 
 echo "==> Building dev UKI & GPT ESP disk for bootloader Phase 1.1 E2E (${ARCH})..."
-SOFT_BMC_TARGET=qemu SOFT_BMC_PROFILE=dev SOFT_BMC_WAIT=1 \
+LIFERAFT_TARGET=qemu LIFERAFT_PROFILE=dev LIFERAFT_WAIT=1 \
   "${REPO_ROOT}/scripts/build-uki.sh" "${ARCH}"
-SOFT_BMC_PROFILE=dev SOFT_BMC_DISK_OUT="build/${ARCH}/disk-bootloader.raw" \
+LIFERAFT_PROFILE=dev LIFERAFT_DISK_OUT="build/${ARCH}/disk-bootloader.raw" \
   "${REPO_ROOT}/scripts/build-esp-disk.sh" "${ARCH}"
 
-# Seed ESP /soft-bmc/config.env with dev API + unsigned local dev opt-in
+# Seed ESP /liferaft/config.env with dev API + unsigned local dev opt-in
 CFG_TMP="$(mktemp "${LOG_DIR}/bootloader-cfg.XXXXXX")"
 cat > "${CFG_TMP}" <<CFG
-SOFTBMC_WAIT=1
-SOFTBMC_ALLOW_INSECURE_DEV_API=1
-SOFTBMC_LOCAL_BOOT_ALLOW_UNSIGNED=1
+LIFERAFT_WAIT=1
+LIFERAFT_ALLOW_INSECURE_DEV_API=1
+LIFERAFT_LOCAL_BOOT_ALLOW_UNSIGNED=1
 CFG
 docker run --rm --platform "${DOCKER_PLATFORM}" \
   -v "${REPO_ROOT}:/workspace" -w /workspace \
-  "soft-bmc-builder:${ARCH}" \
+  "liferaft-builder:${ARCH}" \
   bash -euo pipefail -c "
     DISK_REL='build/${ARCH}/disk-bootloader.raw'
     CFG_REL='${CFG_TMP#"${REPO_ROOT}/"}'
-    mmd -i \"\${DISK_REL}@@1M\" ::/soft-bmc 2>/dev/null || true
-    mcopy -o -i \"\${DISK_REL}@@1M\" \"\${CFG_REL}\" ::/soft-bmc/config.env
+    mmd -i \"\${DISK_REL}@@1M\" ::/liferaft 2>/dev/null || true
+    mcopy -o -i \"\${DISK_REL}@@1M\" \"\${CFG_REL}\" ::/liferaft/config.env
   "
 rm -f "${CFG_TMP}"
 
-echo "==> Step 1: Boot QEMU, provision SOFTBMC-BOOT, stage local workload, verify GET /v1/boot/targets..."
+echo "==> Step 1: Boot QEMU, provision LIFERAFT-BOOT, stage local workload, verify GET /v1/boot/targets..."
 start_mock_smee "200"
 start_qemu "${SERIAL_LOG}"
-wait_for_marker "${SERIAL_LOG}" "CONTROL_LOOP_ACTIVE" "soft-bmc control loop"
+wait_for_marker "${SERIAL_LOG}" "CONTROL_LOOP_ACTIVE" "liferaft control loop"
 
 curl -fsS --max-time 15 "http://127.0.0.1:${API_PORT}/v1/storage/inspect" > "${RESP_FILE}"
 DISK_PATH="$(python3 -c "import json,sys; d=json.load(open(sys.argv[1])); print(d['disks'][0]['path'])" "${RESP_FILE}")"
 
 TPL_JSON="$(cat <<JSON
 {
-  "apiVersion": "soft-bmc.io/v1alpha1",
+  "apiVersion": "liferaft.io/v1alpha1",
   "kind": "StorageTemplate",
   "metadata": { "name": "bootloader-layout" },
   "spec": {
     "disk": { "byPath": "${DISK_PATH}" },
     "esp": { "preserve": true, "minSizeMiB": 256 },
     "gptPartitions": [
-      { "name": "SOFTBMC-BOOT", "sizeMiB": 256, "filesystem": "ext4", "label": "SOFTBMC-BOOT" }
+      { "name": "LIFERAFT-BOOT", "sizeMiB": 256, "filesystem": "ext4", "label": "LIFERAFT-BOOT" }
     ]
   }
 }
@@ -246,11 +246,11 @@ curl -fsS --max-time 30 -X POST -H "Content-Type: application/json" -d "${TPL_JS
 
 STAGE_BODY="$(cat <<JSON
 {
-  "source": { "partLabel": "SOFTBMC-BOOT" },
+  "source": { "partLabel": "LIFERAFT-BOOT" },
   "name": "local-linux",
   "kernelUrl": "http://10.0.2.2:${SMEE_PORT}/assets/vmlinuz",
   "initrdUrls": ["http://10.0.2.2:${SMEE_PORT}/assets/initrd"],
-  "cmdline": "console=$([ "${ARCH}" = "x86_64" ] && echo ttyS0 || echo ttyAMA0) softbmc.target=generic-linux softbmc.bootpath=local-softbmc-boot rdinit=/init"
+  "cmdline": "console=$([ "${ARCH}" = "x86_64" ] && echo ttyS0 || echo ttyAMA0) liferaft.target=generic-linux liferaft.bootpath=local-liferaft-boot rdinit=/init"
 }
 JSON
 )"
@@ -283,7 +283,7 @@ BOOT_CFG_JSON="$(cat <<JSON
     "mode": "ipxe",
     "ipxeUrl": "http://10.0.2.2:${SMEE_PORT}/ipxe/script/\${mac}/auto.ipxe",
     "fallbackToLocal": true,
-    "source": { "partLabel": "SOFTBMC-BOOT" },
+    "source": { "partLabel": "LIFERAFT-BOOT" },
     "expectedManifestSha256": "${MANIFEST_SHA}"
   },
   "autoBootTimeoutSecs": 20
@@ -293,7 +293,7 @@ JSON
 curl -fsS --max-time 15 -X PUT -H "Content-Type: application/json" -d "${BOOT_CFG_JSON}" \
   "http://127.0.0.1:${API_PORT}/v1/boot/config" > "${RESP_FILE}"
 python3 -c "import json,sys; d=json.load(open(sys.argv[1])); assert d['persisted'] is True" "${RESP_FILE}"
-echo "  [OK] Persisted /soft-bmc/boot-config.json onto internal ESP"
+echo "  [OK] Persisted /liferaft/boot-config.json onto internal ESP"
 
 # Trigger real cold reboot via POST /v1/power/reset!
 CODE="$(curl -sS --max-time 10 -X POST -H "Content-Type: application/json" -d '{"action":"reboot"}' \
@@ -305,7 +305,7 @@ SERIAL_200="${LOG_DIR}/bootloader-200-${ARCH}.log"
 start_qemu "${SERIAL_200}"
 wait_for_marker "${SERIAL_200}" "SMEE_PROBE_OK status=200 url=http://10.0.2.2:${SMEE_PORT}/ipxe/script/52:54:00:12:34:56/auto.ipxe" "Smee HTTP 200 probe with expanded MAC"
 wait_for_marker "${SERIAL_200}" "KEXEC_LOAD mode=ipxe" "immediate iPXE kexec"
-wait_for_marker "${SERIAL_200}" "softbmc.bootpath=smee-200" "workload booted via Smee HTTP 200"
+wait_for_marker "${SERIAL_200}" "liferaft.bootpath=smee-200" "workload booted via Smee HTTP 200"
 if grep -q "AUTO_BOOT_COUNTDOWN" "${SERIAL_200}"; then
   echo "ERROR: Smee HTTP 200 must boot immediately with 0s countdown!" >&2
   exit 1
@@ -313,14 +313,14 @@ fi
 stop_qemu
 echo "  [OK] Scenario A PASSED: Smee HTTP 200 -> 0s immediate iPXE kexec with \${mac} expansion!"
 
-echo "==> Step 3: Scenario B — Smee HTTP 403 (allowPXE=false) -> 0s immediate verified local SOFTBMC-BOOT kexec..."
+echo "==> Step 3: Scenario B — Smee HTTP 403 (allowPXE=false) -> 0s immediate verified local LIFERAFT-BOOT kexec..."
 echo "403" > "${SMEE_MODE_FILE}"
 SERIAL_403="${LOG_DIR}/bootloader-403-${ARCH}.log"
 start_qemu "${SERIAL_403}"
 wait_for_marker "${SERIAL_403}" "SMEE_PROBE_DENIED status=403" "Smee HTTP 403 instant denial"
 wait_for_marker "${SERIAL_403}" "IPXE_IMMEDIATE_LOCAL_FALLBACK reason=http-403" "immediate local fallback"
 wait_for_marker "${SERIAL_403}" "KEXEC_LOAD mode=local" "immediate local kexec"
-wait_for_marker "${SERIAL_403}" "softbmc.bootpath=local-softbmc-boot" "workload booted from SOFTBMC-BOOT"
+wait_for_marker "${SERIAL_403}" "liferaft.bootpath=local-liferaft-boot" "workload booted from LIFERAFT-BOOT"
 if grep -q "AUTO_BOOT_COUNTDOWN" "${SERIAL_403}"; then
   echo "ERROR: Smee HTTP 403 must NOT wait for countdown!" >&2
   exit 1
@@ -354,7 +354,7 @@ import json, sys
 d = json.load(open(sys.argv[1]))
 assert d.get("status") == "held" and d.get("cancelledCountdown") is True, d
 assert d["boot"]["phase"] == "held", d
-print("  [OK] POST /v1/boot/hold cancelled active countdown and held node in soft-bmc")
+print("  [OK] POST /v1/boot/hold cancelled active countdown and held node in liferaft")
 PY
 
 # Shorten autoBootTimeoutSecs to 4s via PUT /v1/boot/config, reboot, and verify countdown expiry auto-boots!
@@ -364,7 +364,7 @@ SHORT_CFG_JSON="$(cat <<JSON
     "mode": "ipxe",
     "ipxeUrl": "http://10.0.2.2:${SMEE_PORT}/ipxe/script/\${mac}/auto.ipxe",
     "fallbackToLocal": true,
-    "source": { "partLabel": "SOFTBMC-BOOT" },
+    "source": { "partLabel": "LIFERAFT-BOOT" },
     "expectedManifestSha256": "${MANIFEST_SHA}"
   },
   "autoBootTimeoutSecs": 4
@@ -384,7 +384,7 @@ SERIAL_EXPIRY="${LOG_DIR}/bootloader-expiry-${ARCH}.log"
 start_qemu "${SERIAL_EXPIRY}"
 wait_for_marker "${SERIAL_EXPIRY}" "AUTO_BOOT_COUNTDOWN remaining=4s" "4s persisted countdown after reboot"
 wait_for_marker "${SERIAL_EXPIRY}" "KEXEC_LOAD mode=local" "local kexec after countdown expiry"
-wait_for_marker "${SERIAL_EXPIRY}" "softbmc.bootpath=local-softbmc-boot" "workload booted after countdown expiry"
+wait_for_marker "${SERIAL_EXPIRY}" "liferaft.bootpath=local-liferaft-boot" "workload booted after countdown expiry"
 stop_qemu
 echo "  [OK] Scenario C PASSED: Smee unreachable -> countdown -> hold -> reboot persistence -> expiry local kexec!"
 
@@ -401,7 +401,7 @@ NEXT_CFG_JSON="$(cat <<JSON
   "defaultTarget": { "mode": "none" },
   "nextBoot": {
     "mode": "local",
-    "source": { "partLabel": "SOFTBMC-BOOT" },
+    "source": { "partLabel": "LIFERAFT-BOOT" },
     "expectedManifestSha256": "${MANIFEST_SHA}"
   },
   "autoBootTimeoutSecs": 0
@@ -417,20 +417,20 @@ SERIAL_NEXT_BOOT="${LOG_DIR}/bootloader-nextboot-run-${ARCH}.log"
 start_qemu "${SERIAL_NEXT_BOOT}"
 wait_for_marker "${SERIAL_NEXT_BOOT}" "NEXT_BOOT_CONSUMED" "one-shot nextBoot consumed"
 wait_for_marker "${SERIAL_NEXT_BOOT}" "KEXEC_LOAD mode=local" "one-shot local kexec"
-wait_for_marker "${SERIAL_NEXT_BOOT}" "softbmc.bootpath=local-softbmc-boot" "workload booted via nextBoot"
+wait_for_marker "${SERIAL_NEXT_BOOT}" "liferaft.bootpath=local-liferaft-boot" "workload booted via nextBoot"
 stop_qemu
 
 # Verify nextBoot was cleared on ESP disk image!
 ESP_JSON="$(docker run --rm --platform "${DOCKER_PLATFORM}" \
   -v "${REPO_ROOT}:/workspace" -w /workspace \
-  "soft-bmc-builder:${ARCH}" \
-  mtype -i "build/${ARCH}/disk-bootloader.raw@@1M" ::/soft-bmc/boot-config.json)"
+  "liferaft-builder:${ARCH}" \
+  mtype -i "build/${ARCH}/disk-bootloader.raw@@1M" ::/liferaft/boot-config.json)"
 python3 - "${ESP_JSON}" <<'PY'
 import json, sys
 cfg = json.loads(sys.argv[1])
 assert cfg["defaultTarget"]["mode"] == "none", cfg
 assert cfg.get("nextBoot") is None, f"nextBoot was not cleared on ESP: {cfg}"
-print("  [OK] Confirmed nextBoot cleared atomically on ESP /soft-bmc/boot-config.json")
+print("  [OK] Confirmed nextBoot cleared atomically on ESP /liferaft/boot-config.json")
 PY
 
 echo ""

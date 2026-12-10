@@ -5,16 +5,16 @@ set -euo pipefail
 # environment variables. Wraps scripts/build-usb-image.sh (and optionally
 # scripts/build-uki.sh when --rebuild-uki is passed or the UKI is missing).
 #
-# Defaults (all overridable via CLI flags or SOFT_BMC_* environment variables):
+# Defaults (all overridable via CLI flags or LIFERAFT_* environment variables):
 #   - ARCH=x86_64
 #   - PROFILE=dev
-#   - SOFT_BMC_WAIT=1 (stay in BMC mode on internal ESP boot unless boot-config.json overrides)
-#   - SOFT_BMC_USB_INSTALL_GUARD=1 (require Enter on console before wiping internal drive)
-#   - SOFT_BMC_ALLOW_INSECURE_DEV_API=1 when PROFILE=dev (0 when PROFILE=prod)
-#   - SOFT_BMC_SSH_AUTHORIZED_KEYS (dev only): auto-detects first existing file among
+#   - LIFERAFT_WAIT=1 (stay in BMC mode on internal ESP boot unless boot-config.json overrides)
+#   - LIFERAFT_USB_INSTALL_GUARD=1 (require Enter on console before wiping internal drive)
+#   - LIFERAFT_ALLOW_INSECURE_DEV_API=1 when PROFILE=dev (0 when PROFILE=prod)
+#   - LIFERAFT_SSH_AUTHORIZED_KEYS (dev only): auto-detects first existing file among
 #       .secret/authorized_keys, ~/.ssh/id_ed25519.pub, ~/.ssh/id_ecdsa.pub, ~/.ssh/id_rsa.pub
-#   - SOFT_BMC_WIFI_FILE: auto-detects .secret/wifi if readable (never printed)
-#   - SOFT_BMC_PKI_DIR (prod only): auto-detects .secret/pki if ca.{crt,pem}+node.crt+node.key exist
+#   - LIFERAFT_WIFI_FILE: auto-detects .secret/wifi if readable (never printed)
+#   - LIFERAFT_PKI_DIR (prod only): auto-detects .secret/pki if ca.{crt,pem}+node.crt+node.key exist
 #
 # Usage:
 #   scripts/build-usb.sh [options]
@@ -29,13 +29,13 @@ set -euo pipefail
 #   --wpa-conf <path>             Path to raw wpa_supplicant.conf
 #   --no-wifi                     Disable .secret/wifi auto-detection
 #   --pki-dir <path>              Directory containing ca.crt (or ca.pem), node.crt, node.key
-#   --embed-pki                   Embed SOFT_BMC_PKI_DIR into UKI initramfs instead of USB ESP
+#   --embed-pki                   Embed LIFERAFT_PKI_DIR into UKI initramfs instead of USB ESP
 #   --allow-no-pki                Allow building a prod image without PKI (fail-closed testing)
-#   --ipxe-url <url>              Optional default SOFTBMC_IPXE_URL in /soft-bmc/config.env
-#   --wait <0|1>                  SOFTBMC_WAIT value in config.env (default: 1)
-#   --static-ip <cidr>            Optional SOFTBMC_STATIC_IP (e.g. 192.0.2.50/24)
-#   --gateway <ip>                Optional SOFTBMC_GATEWAY
-#   --dns <ip>                    Optional SOFTBMC_DNS
+#   --ipxe-url <url>              Optional default LIFERAFT_IPXE_URL in /liferaft/config.env
+#   --wait <0|1>                  LIFERAFT_WAIT value in config.env (default: 1)
+#   --static-ip <cidr>            Optional LIFERAFT_STATIC_IP (e.g. 192.0.2.50/24)
+#   --gateway <ip>                Optional LIFERAFT_GATEWAY
+#   --dns <ip>                    Optional LIFERAFT_DNS
 #   --guard <0|1>                 Destructive installer guard (1=Enter prompt, 0=unattended)
 #   --unattended                  Shorthand for --guard 0
 #   --countdown <secs>            Unattended installer countdown seconds (default: 5)
@@ -50,29 +50,29 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 ARCH="${ARCH:-x86_64}"
-PROFILE="${SOFT_BMC_PROFILE:-${PROFILE:-dev}}"
-REBUILD_UKI="${SOFT_BMC_REBUILD_UKI:-0}"
-WAIT_MODE="${SOFT_BMC_WAIT:-1}"
-IPXE_URL="${SOFT_BMC_IPXE_URL:-}"
-STATIC_IP="${SOFT_BMC_STATIC_IP:-}"
-GATEWAY="${SOFT_BMC_GATEWAY:-}"
-DNS="${SOFT_BMC_DNS:-}"
-USB_SIZE_MIB="${SOFT_BMC_USB_SIZE_MIB:-520}"
-ESP_SIZE_MIB="${SOFT_BMC_ESP_SIZE_MIB:-512}"
-USB_INSTALL_GUARD="${SOFT_BMC_USB_INSTALL_GUARD:-1}"
-USB_INSTALL_COUNTDOWN_SECS="${SOFT_BMC_USB_INSTALL_COUNTDOWN_SECS:-5}"
-USB_INSTALL_DISK="${SOFT_BMC_USB_INSTALL_DISK:-}"
-USB_INSTALL_ESP_MIB="${SOFT_BMC_USB_INSTALL_ESP_MIB:-}"
+PROFILE="${LIFERAFT_PROFILE:-${PROFILE:-dev}}"
+REBUILD_UKI="${LIFERAFT_REBUILD_UKI:-0}"
+WAIT_MODE="${LIFERAFT_WAIT:-1}"
+IPXE_URL="${LIFERAFT_IPXE_URL:-}"
+STATIC_IP="${LIFERAFT_STATIC_IP:-}"
+GATEWAY="${LIFERAFT_GATEWAY:-}"
+DNS="${LIFERAFT_DNS:-}"
+USB_SIZE_MIB="${LIFERAFT_USB_SIZE_MIB:-520}"
+ESP_SIZE_MIB="${LIFERAFT_ESP_SIZE_MIB:-512}"
+USB_INSTALL_GUARD="${LIFERAFT_USB_INSTALL_GUARD:-1}"
+USB_INSTALL_COUNTDOWN_SECS="${LIFERAFT_USB_INSTALL_COUNTDOWN_SECS:-5}"
+USB_INSTALL_DISK="${LIFERAFT_USB_INSTALL_DISK:-}"
+USB_INSTALL_ESP_MIB="${LIFERAFT_USB_INSTALL_ESP_MIB:-}"
 
-SSH_KEYS_FILE="${SOFT_BMC_SSH_AUTHORIZED_KEYS:-}"
+SSH_KEYS_FILE="${LIFERAFT_SSH_AUTHORIZED_KEYS:-}"
 DISABLE_SSH_KEYS=0
-WIFI_FILE="${SOFT_BMC_WIFI_FILE:-}"
-WPA_CONF_FILE="${SOFT_BMC_WPA_SUPPLICANT_CONF:-}"
+WIFI_FILE="${LIFERAFT_WIFI_FILE:-}"
+WPA_CONF_FILE="${LIFERAFT_WPA_SUPPLICANT_CONF:-}"
 DISABLE_WIFI=0
-PKI_DIR="${SOFT_BMC_PKI_DIR:-}"
-EMBED_PKI="${SOFT_BMC_EMBED_PKI:-0}"
-ALLOW_NO_PKI="${SOFT_BMC_ALLOW_NO_PKI_IMAGE:-0}"
-ALLOW_INSECURE_DEV_API="${SOFT_BMC_ALLOW_INSECURE_DEV_API:-auto}"
+PKI_DIR="${LIFERAFT_PKI_DIR:-}"
+EMBED_PKI="${LIFERAFT_EMBED_PKI:-0}"
+ALLOW_NO_PKI="${LIFERAFT_ALLOW_NO_PKI_IMAGE:-0}"
+ALLOW_INSECURE_DEV_API="${LIFERAFT_ALLOW_INSECURE_DEV_API:-auto}"
 DRY_RUN=0
 
 usage() {
@@ -245,7 +245,7 @@ if [ "${ALLOW_INSECURE_DEV_API}" = "auto" ]; then
 fi
 
 if [ "${PROFILE}" = "prod" ] && [ "${ALLOW_INSECURE_DEV_API}" = "1" ]; then
-  echo "ERROR: SOFT_BMC_ALLOW_INSECURE_DEV_API=1 is only permitted for --profile dev" >&2
+  echo "ERROR: LIFERAFT_ALLOW_INSECURE_DEV_API=1 is only permitted for --profile dev" >&2
   exit 1
 fi
 
@@ -299,8 +299,8 @@ sha256_file() {
   fi
 }
 
-UKI_PATH="${REPO_ROOT}/build/${ARCH}/soft-bmc-baremetal-${PROFILE}.efi"
-USB_IMG="${REPO_ROOT}/build/${ARCH}/soft-bmc-usb-${PROFILE}.img"
+UKI_PATH="${REPO_ROOT}/build/${ARCH}/liferaft-baremetal-${PROFILE}.efi"
+USB_IMG="${REPO_ROOT}/build/${ARCH}/liferaft-usb-${PROFILE}.img"
 UKI_ACTION="reuse existing"
 if [ "${REBUILD_UKI}" = "1" ]; then
   UKI_ACTION="force rebuild"
@@ -308,7 +308,7 @@ elif [ ! -f "${UKI_PATH}" ]; then
   UKI_ACTION="build (not present)"
 fi
 
-echo "==> soft-bmc USB image build plan"
+echo "==> liferaft USB image build plan"
 echo "    Arch:                ${ARCH}"
 echo "    Profile:             ${PROFILE}"
 echo "    UKI:                 ${UKI_PATH} (${UKI_ACTION})"
@@ -331,26 +331,26 @@ if [ "${DRY_RUN}" = "1" ]; then
   exit 0
 fi
 
-SOFT_BMC_PROFILE="${PROFILE}" \
-SOFT_BMC_REBUILD_UKI="${REBUILD_UKI}" \
-SOFT_BMC_WAIT="${WAIT_MODE}" \
-SOFT_BMC_IPXE_URL="${IPXE_URL}" \
-SOFT_BMC_STATIC_IP="${STATIC_IP}" \
-SOFT_BMC_GATEWAY="${GATEWAY}" \
-SOFT_BMC_DNS="${DNS}" \
-SOFT_BMC_USB_SIZE_MIB="${USB_SIZE_MIB}" \
-SOFT_BMC_ESP_SIZE_MIB="${ESP_SIZE_MIB}" \
-SOFT_BMC_USB_INSTALL_GUARD="${USB_INSTALL_GUARD}" \
-SOFT_BMC_USB_INSTALL_COUNTDOWN_SECS="${USB_INSTALL_COUNTDOWN_SECS}" \
-SOFT_BMC_USB_INSTALL_DISK="${USB_INSTALL_DISK}" \
-SOFT_BMC_USB_INSTALL_ESP_MIB="${USB_INSTALL_ESP_MIB}" \
-SOFT_BMC_SSH_AUTHORIZED_KEYS="${SSH_KEYS_FILE}" \
-SOFT_BMC_WIFI_FILE="${WIFI_FILE}" \
-SOFT_BMC_WPA_SUPPLICANT_CONF="${WPA_CONF_FILE}" \
-SOFT_BMC_PKI_DIR="${PKI_DIR}" \
-SOFT_BMC_EMBED_PKI="${EMBED_PKI}" \
-SOFT_BMC_ALLOW_NO_PKI_IMAGE="${ALLOW_NO_PKI}" \
-SOFT_BMC_ALLOW_INSECURE_DEV_API="${ALLOW_INSECURE_DEV_API}" \
+LIFERAFT_PROFILE="${PROFILE}" \
+LIFERAFT_REBUILD_UKI="${REBUILD_UKI}" \
+LIFERAFT_WAIT="${WAIT_MODE}" \
+LIFERAFT_IPXE_URL="${IPXE_URL}" \
+LIFERAFT_STATIC_IP="${STATIC_IP}" \
+LIFERAFT_GATEWAY="${GATEWAY}" \
+LIFERAFT_DNS="${DNS}" \
+LIFERAFT_USB_SIZE_MIB="${USB_SIZE_MIB}" \
+LIFERAFT_ESP_SIZE_MIB="${ESP_SIZE_MIB}" \
+LIFERAFT_USB_INSTALL_GUARD="${USB_INSTALL_GUARD}" \
+LIFERAFT_USB_INSTALL_COUNTDOWN_SECS="${USB_INSTALL_COUNTDOWN_SECS}" \
+LIFERAFT_USB_INSTALL_DISK="${USB_INSTALL_DISK}" \
+LIFERAFT_USB_INSTALL_ESP_MIB="${USB_INSTALL_ESP_MIB}" \
+LIFERAFT_SSH_AUTHORIZED_KEYS="${SSH_KEYS_FILE}" \
+LIFERAFT_WIFI_FILE="${WIFI_FILE}" \
+LIFERAFT_WPA_SUPPLICANT_CONF="${WPA_CONF_FILE}" \
+LIFERAFT_PKI_DIR="${PKI_DIR}" \
+LIFERAFT_EMBED_PKI="${EMBED_PKI}" \
+LIFERAFT_ALLOW_NO_PKI_IMAGE="${ALLOW_NO_PKI}" \
+LIFERAFT_ALLOW_INSECURE_DEV_API="${ALLOW_INSECURE_DEV_API}" \
   "${REPO_ROOT}/scripts/build-usb-image.sh" "${ARCH}"
 
 UKI_SHA="$(sha256_file "${UKI_PATH}")"

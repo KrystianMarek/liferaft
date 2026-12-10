@@ -2,13 +2,13 @@
 set -euo pipefail
 
 # End-to-end QEMU UEFI verification of guarded bare-metal USB installer (guard=1, dev):
-#   1. Inject SOFTBMC_USB_INSTALL_GUARD=1, config.env, wifi.env, and ephemeral authorized_keys onto dev USB.
+#   1. Inject LIFERAFT_USB_INSTALL_GUARD=1, config.env, wifi.env, and ephemeral authorized_keys onto dev USB.
 #   2. Phase 1: Boot QEMU UEFI from virtual USB + blank 2 GiB NVMe with interactive serial pipe.
-#      Verify distinct SOFT-BMC USB INSTALLER [DESTRUCTIVE] screen and Press ENTER guard
+#      Verify distinct LIFERAFT USB INSTALLER [DESTRUCTIVE] screen and Press ENTER guard
 #      (confirm it does NOT start wiping before Enter is pressed).
 #   3. Send Enter over serial -> verify USB_INSTALL_CONFIRMED -> USB_INSTALL_COMPLETE -> USB_INSTALL_REBOOTING.
 #   4. Phase 2: Detach USB, cold-boot from installed NVMe alone.
-#   5. Verify distinct SOFT-BMC READY [INTERNAL ESP — PROTECTED] screen, dev API, key-only SSH,
+#   5. Verify distinct LIFERAFT READY [INTERNAL ESP — PROTECTED] screen, dev API, key-only SSH,
 #      Wi-Fi stack (wpa_supplicant + crypto modules + zero PSK leakage), and mock-Smee iPXE -> kexec.
 #
 # Usage:
@@ -26,7 +26,7 @@ BUILD_DIR="${REPO_ROOT}/build/${ARCH}"
 LOG_DIR="${BUILD_DIR}/test-logs"
 mkdir -p "${LOG_DIR}"
 
-SRC_USB="${BUILD_DIR}/soft-bmc-usb-dev.img"
+SRC_USB="${BUILD_DIR}/liferaft-usb-dev.img"
 if [ ! -f "${SRC_USB}" ]; then
   echo "Missing ${SRC_USB} — run scripts/build-usb-image.sh ${ARCH} first" >&2
   exit 1
@@ -59,8 +59,8 @@ SERIAL_PHASE1="${LOG_DIR}/usb-guarded-phase1.serial.log"
 SERIAL_LOG="${LOG_DIR}/usb-bootstrap.serial.log"
 SMEE_LOG="${LOG_DIR}/usb-bootstrap.smee.log"
 SSH_KEY="${LOG_DIR}/usb-test-id_ed25519"
-VARS_TMP1="$(mktemp -t soft-bmc-usb-efivars1.XXXXXX.fd)"
-VARS_TMP2="$(mktemp -t soft-bmc-usb-efivars2.XXXXXX.fd)"
+VARS_TMP1="$(mktemp -t liferaft-usb-efivars1.XXXXXX.fd)"
+VARS_TMP2="$(mktemp -t liferaft-usb-efivars2.XXXXXX.fd)"
 SERIAL_IN_FIFO="${LOG_DIR}/usb-guarded-serial.in"
 CFG_TMP="${LOG_DIR}/usb-test-config.env"
 WIFI_TMP="${LOG_DIR}/usb-test-wifi.env"
@@ -112,10 +112,10 @@ ssh-keygen -t ed25519 -N "" -q -f "${SSH_KEY}"
 
 cat > "${CFG_TMP}" <<CFG
 # Edited post-flash without rebuilding UKI
-SOFTBMC_WAIT=1
-SOFTBMC_IPXE_URL="http://10.0.2.2:${PORT}/auto.ipxe"
-SOFTBMC_ALLOW_INSECURE_DEV_API=1
-SOFTBMC_USB_INSTALL_GUARD=1
+LIFERAFT_WAIT=1
+LIFERAFT_IPXE_URL="http://10.0.2.2:${PORT}/auto.ipxe"
+LIFERAFT_ALLOW_INSECURE_DEV_API=1
+LIFERAFT_USB_INSTALL_GUARD=1
 CFG
 
 cat > "${WIFI_TMP}" <<WIFI
@@ -132,11 +132,11 @@ docker run --rm \
   --platform "${DOCKER_PLATFORM}" \
   -v "${REPO_ROOT}:/workspace" \
   -w /workspace \
-  "soft-bmc-builder:${ARCH}" \
+  "liferaft-builder:${ARCH}" \
   bash -euo pipefail -c "
-    mcopy -o -i '${WORK_USB_REL}@@1M' '${CFG_REL}' ::/soft-bmc/config.env
-    mcopy -o -i '${WORK_USB_REL}@@1M' '${WIFI_REL}' ::/soft-bmc/wifi.env
-    mcopy -o -i '${WORK_USB_REL}@@1M' '${PUB_REL}' ::/soft-bmc/authorized_keys
+    mcopy -o -i '${WORK_USB_REL}@@1M' '${CFG_REL}' ::/liferaft/config.env
+    mcopy -o -i '${WORK_USB_REL}@@1M' '${WIFI_REL}' ::/liferaft/wifi.env
+    mcopy -o -i '${WORK_USB_REL}@@1M' '${PUB_REL}' ::/liferaft/authorized_keys
   "
 
 echo "==> Starting mock Smee server (generic/${ARCH}, port=${PORT})..."
@@ -201,7 +201,7 @@ FEEDER_PID=$!
   -drive "if=none,id=usbstick,format=raw,file=${WORK_USB}" \
   -device "usb-storage,bus=xhci.0,drive=usbstick,removable=on,bootindex=1" \
   -drive "if=none,id=nvme0,format=raw,file=${WORK_NVME}" \
-  -device "nvme,drive=nvme0,serial=SOFTBMCNVME01,bootindex=2" \
+  -device "nvme,drive=nvme0,serial=LIFERAFTNVME01,bootindex=2" \
   -netdev "user,id=net0" \
   -device "virtio-rng-pci" \
   -device "${NIC_DEVICE}" \
@@ -222,7 +222,7 @@ while true; do
   sleep 1
 done
 
-grep -Fq "SOFT-BMC USB INSTALLER  [DESTRUCTIVE]" "${SERIAL_PHASE1}"
+grep -Fq "LIFERAFT USB INSTALLER  [DESTRUCTIVE]" "${SERIAL_PHASE1}"
 grep -Fq "Press ENTER to proceed" "${SERIAL_PHASE1}"
 
 # Confirm the guard actually blocks before Enter is sent
@@ -265,32 +265,32 @@ echo "==> Phase 2: Cold-booting QEMU UEFI (${ARCH}) from installed NVMe ALONE (U
   -drive "if=pflash,format=raw,readonly=on,file=${FW_CODE}" \
   -drive "if=pflash,format=raw,file=${VARS_TMP2}" \
   -drive "if=none,id=nvme0,format=raw,file=${WORK_NVME}" \
-  -device "nvme,drive=nvme0,serial=SOFTBMCNVME01,bootindex=1" \
+  -device "nvme,drive=nvme0,serial=LIFERAFTNVME01,bootindex=1" \
   -netdev "user,id=net0,hostfwd=tcp:127.0.0.1:${SSH_PORT}-:22,hostfwd=tcp:127.0.0.1:${API_PORT}-:8443" \
   -device "virtio-rng-pci" \
   -device "${NIC_DEVICE}" \
   -serial "file:${SERIAL_LOG}" >/dev/null 2>&1 &
 QEMU_PID=$!
 
-# 1) Wait for soft-bmc HTTP API
+# 1) Wait for liferaft HTTP API
 START_TS="$(date +%s)"
 while true; do
   if curl -fsS --max-time 3 "http://127.0.0.1:${API_PORT}/v1/healthz" >/dev/null 2>&1; then
     break
   fi
   if [ $(( $(date +%s) - START_TS )) -ge "${TIMEOUT_SECS}" ]; then
-    echo "ERROR: timed out waiting for soft-bmc HTTP API on :${API_PORT}" >&2
+    echo "ERROR: timed out waiting for liferaft HTTP API on :${API_PORT}" >&2
     tail -n 60 "${SERIAL_LOG}" >&2 || true
     exit 1
   fi
   if ! kill -0 "${QEMU_PID}" 2>/dev/null; then
-    echo "ERROR: QEMU exited before soft-bmc API came up" >&2
+    echo "ERROR: QEMU exited before liferaft API came up" >&2
     tail -n 60 "${SERIAL_LOG}" >&2 || true
     exit 1
   fi
   sleep 1
 done
-echo "  [OK] soft-bmc HTTP API reachable from NVMe in $(( $(date +%s) - START_TS ))s"
+echo "  [OK] liferaft HTTP API reachable from NVMe in $(( $(date +%s) - START_TS ))s"
 
 # 2) Verify GET /v1/status reflects normal internal NVMe boot, config.env, key-only SSH, DHCP
 STATUS_JSON="$(curl -fsS "http://127.0.0.1:${API_PORT}/v1/status")"
@@ -385,7 +385,7 @@ while true; do
 done
 
 # 5) Verify distinct internal-ESP console banner & LoaderDevicePartUUID match
-grep -Fq "SOFT-BMC READY  [INTERNAL ESP — PROTECTED]" "${SERIAL_LOG}"
+grep -Fq "LIFERAFT READY  [INTERNAL ESP — PROTECTED]" "${SERIAL_LOG}"
 grep -Fq "ESP_CONFIG_LOADED" "${SERIAL_LOG}"
 grep -Fq "matched_by=LoaderDevicePartUUID" "${SERIAL_LOG}"
 echo "  [OK] Distinct internal-ESP banner and LoaderDevicePartUUID match verified"

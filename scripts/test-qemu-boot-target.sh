@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# End-to-end QEMU UEFI verification of Stage 1 (soft-bmc-boot-target):
+# End-to-end QEMU UEFI verification of Stage 1 (liferaft-boot-target):
 #   1. Malformed JSON, empty body, empty object, and unknown fields on
 #      POST /v1/boot/kexec all return HTTP 400 (no silent default ipxeUrl fallback).
 #   2. Unreachable iPXE attempt transitions GET /v1/boot/status to phase="failed"
 #      with an observed error message.
-#   3. Provision Partition 2 (SOFTBMC-BOOT, ext4) while preserving Partition 1 ESP.
-#   4. Stage generic Linux kernel+initrd+cmdline onto SOFTBMC-BOOT via
+#   3. Provision Partition 2 (LIFERAFT-BOOT, ext4) while preserving Partition 1 ESP.
+#   4. Stage generic Linux kernel+initrd+cmdline onto LIFERAFT-BOOT via
 #      POST /v1/boot/target/stage (preview -> confirm=true + state_digest)
 #      while verifying Partition 1 ESP raw SHA-256 is bit-for-bit unchanged.
 #   5. Shut down mock iPXE server completely (offline / allowPXE=false).
@@ -94,26 +94,26 @@ wait_for_marker() {
 }
 
 echo "==> Building dev UKI & GPT ESP disk for boot-target E2E (${ARCH})..."
-SOFT_BMC_TARGET=qemu SOFT_BMC_PROFILE=dev SOFT_BMC_WAIT=1 \
+LIFERAFT_TARGET=qemu LIFERAFT_PROFILE=dev LIFERAFT_WAIT=1 \
   "${REPO_ROOT}/scripts/build-uki.sh" "${ARCH}"
-SOFT_BMC_PROFILE=dev SOFT_BMC_DISK_OUT="build/${ARCH}/disk-boot-target.raw" \
+LIFERAFT_PROFILE=dev LIFERAFT_DISK_OUT="build/${ARCH}/disk-boot-target.raw" \
   "${REPO_ROOT}/scripts/build-esp-disk.sh" "${ARCH}"
 
-# Configure ESP /soft-bmc/config.env with default iPXE URL + insecure dev API opt-in
+# Configure ESP /liferaft/config.env with default iPXE URL + insecure dev API opt-in
 CFG_TMP="$(mktemp "${LOG_DIR}/boot-target-cfg.XXXXXX")"
 cat > "${CFG_TMP}" <<CFG
-SOFTBMC_WAIT=1
-SOFTBMC_ALLOW_INSECURE_DEV_API=1
-SOFTBMC_IPXE_URL="http://10.0.2.2:${SMEE_PORT}/52:54:00:12:34:56/hook.ipxe"
+LIFERAFT_WAIT=1
+LIFERAFT_ALLOW_INSECURE_DEV_API=1
+LIFERAFT_IPXE_URL="http://10.0.2.2:${SMEE_PORT}/52:54:00:12:34:56/hook.ipxe"
 CFG
 docker run --rm --platform "${DOCKER_PLATFORM}" \
   -v "${REPO_ROOT}:/workspace" -w /workspace \
-  "soft-bmc-builder:${ARCH}" \
+  "liferaft-builder:${ARCH}" \
   bash -euo pipefail -c "
     DISK_REL='build/${ARCH}/disk-boot-target.raw'
     CFG_REL='${CFG_TMP#"${REPO_ROOT}/"}'
-    mmd -i \"\${DISK_REL}@@1M\" ::/soft-bmc 2>/dev/null || true
-    mcopy -o -i \"\${DISK_REL}@@1M\" \"\${CFG_REL}\" ::/soft-bmc/config.env
+    mmd -i \"\${DISK_REL}@@1M\" ::/liferaft 2>/dev/null || true
+    mcopy -o -i \"\${DISK_REL}@@1M\" \"\${CFG_REL}\" ::/liferaft/config.env
   "
 rm -f "${CFG_TMP}"
 
@@ -128,7 +128,7 @@ echo "==> Booting QEMU UEFI (${ARCH})..."
   --mem 2048 >/dev/null 2>&1 &
 QEMU_PID=$!
 
-wait_for_marker "${SERIAL_LOG}" "CONTROL_LOOP_ACTIVE" "soft-bmc control loop"
+wait_for_marker "${SERIAL_LOG}" "CONTROL_LOOP_ACTIVE" "liferaft control loop"
 
 # 1) Strict POST /v1/boot/kexec validation (all must return 400, never silent default fallback)
 echo "==> 1) Verifying strict POST /v1/boot/kexec HTTP 400 validation..."
@@ -167,8 +167,8 @@ if [ "${FAILED_OK}" != "1" ]; then
 fi
 echo "  [OK] Observed boot failure state in GET /v1/boot/status"
 
-# 3) Inspect initial ESP SHA-256 and provision Partition 2 SOFTBMC-BOOT (ext4)
-echo "==> 3) Provisioning Partition 2 SOFTBMC-BOOT (ext4) while preserving Partition 1 ESP..."
+# 3) Inspect initial ESP SHA-256 and provision Partition 2 LIFERAFT-BOOT (ext4)
+echo "==> 3) Provisioning Partition 2 LIFERAFT-BOOT (ext4) while preserving Partition 1 ESP..."
 curl -fsS --max-time 15 "http://127.0.0.1:${API_PORT}/v1/storage/inspect" > "${RESP_FILE}"
 ESP_SHA_BEFORE="$(python3 -c "import json,sys; d=json.load(open(sys.argv[1])); print(d['disks'][0]['espAttestation']['rawSha256'])" "${RESP_FILE}")"
 DISK_PATH="$(python3 -c "import json,sys; d=json.load(open(sys.argv[1])); print(d['disks'][0]['path'])" "${RESP_FILE}")"
@@ -176,14 +176,14 @@ echo "  [INFO] disk=${DISK_PATH} esp_sha_before=${ESP_SHA_BEFORE}"
 
 TPL_JSON="$(cat <<JSON
 {
-  "apiVersion": "soft-bmc.io/v1alpha1",
+  "apiVersion": "liferaft.io/v1alpha1",
   "kind": "StorageTemplate",
   "metadata": { "name": "boot-target-layout" },
   "spec": {
     "disk": { "byPath": "${DISK_PATH}" },
     "esp": { "preserve": true, "minSizeMiB": 256 },
     "gptPartitions": [
-      { "name": "SOFTBMC-BOOT", "sizeMiB": 256, "filesystem": "ext4", "label": "SOFTBMC-BOOT" }
+      { "name": "LIFERAFT-BOOT", "sizeMiB": 256, "filesystem": "ext4", "label": "LIFERAFT-BOOT" }
     ]
   }
 }
@@ -196,8 +196,8 @@ curl -fsS --max-time 30 -X POST -H "Content-Type: application/json" -d "${TPL_JS
   "http://127.0.0.1:${API_PORT}/v1/storage/apply?confirm=true&plan_digest=${PLAN_DIGEST}" > "${RESP_FILE}"
 python3 -c "import json,sys; d=json.load(open(sys.argv[1])); assert d['outcome']=='committed' and d['report']['espVerifiedUnchanged'] is True" "${RESP_FILE}"
 
-# 4) Start mock-smee briefly and stage verified workload onto SOFTBMC-BOOT
-echo "==> 4) Staging verified workload onto SOFTBMC-BOOT via POST /v1/boot/target/stage..."
+# 4) Start mock-smee briefly and stage verified workload onto LIFERAFT-BOOT
+echo "==> 4) Staging verified workload onto LIFERAFT-BOOT via POST /v1/boot/target/stage..."
 python3 "${REPO_ROOT}/tools/qemu/mock-smee.py" \
   --port "${SMEE_PORT}" \
   --target generic \
@@ -208,7 +208,7 @@ sleep 1
 
 STAGE_BODY="$(cat <<JSON
 {
-  "source": { "partLabel": "SOFTBMC-BOOT" },
+  "source": { "partLabel": "LIFERAFT-BOOT" },
   "name": "generic-linux-offline",
   "ipxeUrl": "http://10.0.2.2:${SMEE_PORT}/52:54:00:12:34:56/hook.ipxe"
 }
@@ -244,7 +244,7 @@ BAD_LOCAL="$(cat <<JSON
 {
   "mode": "local",
   "local": {
-    "source": { "partLabel": "SOFTBMC-BOOT" },
+    "source": { "partLabel": "LIFERAFT-BOOT" },
     "expectedManifestSha256": "0000000000000000000000000000000000000000000000000000000000000000"
   }
 }
@@ -277,7 +277,7 @@ GOOD_LOCAL="$(cat <<JSON
 {
   "mode": "local",
   "local": {
-    "source": { "partLabel": "SOFTBMC-BOOT" },
+    "source": { "partLabel": "LIFERAFT-BOOT" },
     "expectedManifestSha256": "${MANIFEST_SHA}"
   }
 }

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# End-to-end QEMU UEFI virtual target smoke test for soft-bmc-arch-kexec.
+# End-to-end QEMU UEFI virtual target smoke test for liferaft-arch-kexec.
 #
 # Usage:
 #   scripts/test-qemu-kexec.sh <generic|talos> [aarch64|x86_64]
@@ -91,8 +91,8 @@ while true; do
     break
   fi
 
-  if [ -f "${SERIAL_LOG}" ] && grep -Fq "[SOFT-BMC] ERROR" "${SERIAL_LOG}"; then
-    echo "==> FAIL: soft-bmc reported error after ${ELAPSED}s" >&2
+  if [ -f "${SERIAL_LOG}" ] && grep -Fq "[LIFERAFT] ERROR" "${SERIAL_LOG}"; then
+    echo "==> FAIL: liferaft reported error after ${ELAPSED}s" >&2
     break
   fi
 
@@ -116,7 +116,7 @@ while true; do
 done
 
 echo "--- Key Serial Markers (${SERIAL_LOG}) ---"
-grep -E "\[SOFT-BMC\]|\[GENERIC-LINUX\]|Linux version|talos|machined|maintenance" "${SERIAL_LOG}" | head -n 40 || true
+grep -E "\[LIFERAFT\]|\[GENERIC-LINUX\]|Linux version|talos|machined|maintenance" "${SERIAL_LOG}" | head -n 40 || true
 echo "--- Mock Smee Log (${SMEE_LOG}) ---"
 cat "${SMEE_LOG}" || true
 

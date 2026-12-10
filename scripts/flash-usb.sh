@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Safely detect an external physical USB flash drive, optionally rebuild the
-# latest soft-bmc bare-metal USB bootstrap image, write it with dd, verify the
+# latest liferaft bare-metal USB bootstrap image, write it with dd, verify the
 # flashed bytes via SHA-256 read-back, and eject the drive.
 #
 # Supports macOS (diskutil) and Linux (lsblk). Never targets internal, virtual,
@@ -14,7 +14,7 @@ set -euo pipefail
 # Options:
 #   --arch <x86_64|aarch64>   Target architecture (default: x86_64)
 #   --profile <dev|prod>      Build profile (default: dev)
-#   --image <path>            Explicit USB image path (default: build/<arch>/soft-bmc-usb-<profile>.img)
+#   --image <path>            Explicit USB image path (default: build/<arch>/liferaft-usb-<profile>.img)
 #   --device <path>           Explicit whole-disk USB device (still verified as external removable USB)
 #   --build                   Rebuild UKI + USB image via scripts/build-usb-image.sh before flashing
 #   --list, --dry-run         List detected USB drives and resolved image without writing
@@ -27,7 +27,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 ARCH="${ARCH:-x86_64}"
-PROFILE="${SOFT_BMC_PROFILE:-${PROFILE:-dev}}"
+PROFILE="${LIFERAFT_PROFILE:-${PROFILE:-dev}}"
 IMAGE_PATH=""
 TARGET_DEVICE=""
 DO_BUILD=0
@@ -325,18 +325,18 @@ print_usb_candidates() {
 # 1) Optional build step
 if [ "${DO_BUILD}" -eq 1 ]; then
   if [ "${DRY_RUN}" -eq 1 ]; then
-    echo "[dry-run] Would run: SOFT_BMC_REBUILD_UKI=1 SOFT_BMC_PROFILE=${PROFILE} ${REPO_ROOT}/scripts/build-usb-image.sh ${ARCH}"
+    echo "[dry-run] Would run: LIFERAFT_REBUILD_UKI=1 LIFERAFT_PROFILE=${PROFILE} ${REPO_ROOT}/scripts/build-usb-image.sh ${ARCH}"
   else
-    echo "==> Building latest soft-bmc bare-metal USB image (arch=${ARCH}, profile=${PROFILE})..."
-    SOFT_BMC_REBUILD_UKI="${SOFT_BMC_REBUILD_UKI:-1}" \
-    SOFT_BMC_PROFILE="${PROFILE}" \
+    echo "==> Building latest liferaft bare-metal USB image (arch=${ARCH}, profile=${PROFILE})..."
+    LIFERAFT_REBUILD_UKI="${LIFERAFT_REBUILD_UKI:-1}" \
+    LIFERAFT_PROFILE="${PROFILE}" \
       "${REPO_ROOT}/scripts/build-usb-image.sh" "${ARCH}"
   fi
 fi
 
 # 2) Resolve image path
 if [ -z "${IMAGE_PATH}" ]; then
-  IMAGE_PATH="${REPO_ROOT}/build/${ARCH}/soft-bmc-usb-${PROFILE}.img"
+  IMAGE_PATH="${REPO_ROOT}/build/${ARCH}/liferaft-usb-${PROFILE}.img"
 fi
 
 # 3) Discover USB drives

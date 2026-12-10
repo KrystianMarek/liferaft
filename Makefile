@@ -4,9 +4,9 @@ PROFILE ?= dev
 .PHONY: help lint test-unit build-uki build-disk build-usb build-usb-img flash-usb qemu-boot test-qemu-generic test-qemu-talos test-qemu-crash-generic test-qemu-crash-talos test-qemu-lvm test-qemu-usb test-qemu-usb-install test-qemu-prod-mtls test-qemu-boot-target test-qemu-bootloader clean
 
 help:
-	@echo "soft-bmc development & QEMU virtual target pipeline"
+	@echo "liferaft development & QEMU virtual target pipeline"
 	@echo "  make test-unit                     Run Rust workspace unit tests"
-	@echo "  make build-uki ARCH=aarch64|x86_64 Build soft-bmc UKI via Docker builder"
+	@echo "  make build-uki ARCH=aarch64|x86_64 Build liferaft UKI via Docker builder"
 	@echo "  make build-disk ARCH=aarch64|x86_64 Build EFI-only GRUB-less GPT ESP disk"
 	@echo "  make build-usb ARCH=x86_64|aarch64 Build hermetic bare-metal UKI + USB image (CI/QEMU)"
 	@echo "  make build-usb-img ARCH=x86_64     Build operator USB .img with defaults (.secret/wifi, SSH key)"
@@ -14,8 +14,8 @@ help:
 	@echo "  make qemu-boot ARCH=aarch64|x86_64 Boot QEMU UEFI virtual target interactively"
 	@echo "  make test-qemu-generic ARCH=...    E2E QEMU test: UKI -> iPXE -> kexec generic Linux"
 	@echo "  make test-qemu-talos ARCH=...      E2E QEMU test: UKI -> iPXE -> kexec Talos Linux"
-	@echo "  make test-qemu-crash-generic ...   E2E QEMU test: Generic Linux panic -> soft-bmc crash UKI"
-	@echo "  make test-qemu-crash-talos ...     E2E QEMU test: Talos Linux panic -> soft-bmc crash UKI"
+	@echo "  make test-qemu-crash-generic ...   E2E QEMU test: Generic Linux panic -> liferaft crash UKI"
+	@echo "  make test-qemu-crash-talos ...     E2E QEMU test: Talos Linux panic -> liferaft crash UKI"
 	@echo "  make test-qemu-lvm ARCH=...        E2E QEMU test: LVM partitioning, OS positioning, resize & Talos hybrid"
 	@echo "  make test-qemu-usb ARCH=x86_64     E2E QEMU test: USB bootstrap image + NVMe + e1000e + key-only SSH"
 	@echo "  make test-qemu-prod-mtls ARCH=...  E2E QEMU test: prod fail-closed (no PKI) + HTTPS mTLS + OU RBAC"
@@ -35,7 +35,7 @@ build-disk: build-uki
 	./scripts/build-esp-disk.sh $(ARCH)
 
 build-usb:
-	SOFT_BMC_TARGET=baremetal ./scripts/build-uki.sh $(ARCH)
+	LIFERAFT_TARGET=baremetal ./scripts/build-uki.sh $(ARCH)
 	./scripts/build-usb-image.sh $(ARCH)
 
 build-usb-img:

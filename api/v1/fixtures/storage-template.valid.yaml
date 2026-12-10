@@ -1,4 +1,4 @@
-apiVersion: soft-bmc.io/v1alpha1
+apiVersion: liferaft.io/v1alpha1
 kind: StorageTemplate
 metadata:
   name: yaml-nvme-layout

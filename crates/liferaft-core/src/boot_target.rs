@@ -8,12 +8,12 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 
-pub const BOOT_TARGET_API_VERSION: &str = "soft-bmc.io/v1alpha1";
+pub const BOOT_TARGET_API_VERSION: &str = "liferaft.io/v1alpha1";
 pub const BOOT_TARGET_KIND: &str = "BootTarget";
-pub const BOOT_TARGET_DIR: &str = "soft-bmc-boot";
-pub const BOOT_TARGET_MANIFEST_REL: &str = "soft-bmc-boot/manifest.json";
-pub const BOOT_TARGET_SIG_REL: &str = "soft-bmc-boot/manifest.sig";
-pub const DEFAULT_LOCAL_BOOT_PART_LABEL: &str = "SOFTBMC-BOOT";
+pub const BOOT_TARGET_DIR: &str = "liferaft-boot";
+pub const BOOT_TARGET_MANIFEST_REL: &str = "liferaft-boot/manifest.json";
+pub const BOOT_TARGET_SIG_REL: &str = "liferaft-boot/manifest.sig";
+pub const DEFAULT_LOCAL_BOOT_PART_LABEL: &str = "LIFERAFT-BOOT";
 pub const DEFAULT_MAX_BOOT_ARTIFACT_BYTES: usize = 512 * 1024 * 1024;
 pub const MAX_MANIFEST_BYTES: usize = 256 * 1024;
 
@@ -453,7 +453,7 @@ pub fn resolve_local_boot_source(
 
 pub type ManifestSignatureVerifier<'a> = &'a dyn Fn(&[u8], &[u8]) -> Result<(), String>;
 
-/// Trust anchor policy used to authenticate `soft-bmc-boot/manifest.json`
+/// Trust anchor policy used to authenticate `liferaft-boot/manifest.json`
 /// before reading or kexec'ing artifacts from a local boot partition/LV.
 pub enum LocalBootTrustAnchor<'a> {
     /// Require the exact 64-char SHA-256 hex digest of `manifest.json`.
@@ -461,7 +461,7 @@ pub enum LocalBootTrustAnchor<'a> {
     /// Verify `manifest.json` against `manifest.sig` using an external
     /// signature verifier (e.g. Ed25519 via `ring::signature`).
     SignatureVerifier(ManifestSignatureVerifier<'a>),
-    /// Dev-mode explicit opt-in (`SOFTBMC_LOCAL_BOOT_ALLOW_UNSIGNED=1`).
+    /// Dev-mode explicit opt-in (`LIFERAFT_LOCAL_BOOT_ALLOW_UNSIGNED=1`).
     /// Never permitted in `prod` profile.
     AllowUnsignedDev,
 }
@@ -697,7 +697,7 @@ pub struct InspectedBootTarget {
     pub verification_detail: Option<String>,
 }
 
-/// Inspect a mounted directory for `soft-bmc-boot/manifest.json` without reading
+/// Inspect a mounted directory for `liferaft-boot/manifest.json` without reading
 /// large kernel/initrd payloads into memory. Checks manifest schema, referenced
 /// file presence (no symlinks), and trust anchor status.
 #[allow(clippy::too_many_arguments)]
@@ -809,7 +809,7 @@ pub fn inspect_boot_target_from_dir(
                 },
                 None => (
                     "untrusted".to_string(),
-                    Some("missing soft-bmc-boot/manifest.sig".to_string()),
+                    Some("missing liferaft-boot/manifest.sig".to_string()),
                 ),
             }
         } else if allow_unsigned_dev {
@@ -911,7 +911,7 @@ fn write_confined_file(root: &Path, rel: &str, data: &[u8]) -> Result<(), BootTa
 }
 
 /// Atomically stage verified boot artifacts + `manifest.json` (and optional
-/// `manifest.sig`) under `<mount_root>/soft-bmc-boot/`, then read back and
+/// `manifest.sig`) under `<mount_root>/liferaft-boot/`, then read back and
 /// verify every written SHA-256 digest. Returns the manifest SHA-256.
 pub fn write_staged_local_boot_to_dir(
     mount_root: &Path,
@@ -1097,7 +1097,7 @@ mod tests {
                             size_bytes: 512 * 1024 * 1024,
                             type_guid: "0FC63DAF-8483-4772-8E79-3D69D8477DE4".to_string(),
                             part_uuid: "33333333-3333-3333-3333-333333333333".to_string(),
-                            name: "SOFTBMC-BOOT".to_string(),
+                            name: "LIFERAFT-BOOT".to_string(),
                             is_esp: false,
                             detected_fs: Some("ext4".to_string()),
                             fs_probe_status: crate::storage::FsProbeStatus::Probed,
@@ -1177,14 +1177,14 @@ mod tests {
     }
 
     #[test]
-    fn resolves_softbmc_boot_partition_and_lv_and_refuses_esp_and_usb() {
+    fn resolves_liferaft_boot_partition_and_lv_and_refuses_esp_and_usb() {
         let state = sample_storage_state();
         let boot_media = sample_proven_nvme_boot_media();
         let policy = StoragePolicy::default();
 
         let resolved_part = resolve_local_boot_source(
             &BootTargetSource {
-                part_label: Some("SOFTBMC-BOOT".to_string()),
+                part_label: Some("LIFERAFT-BOOT".to_string()),
                 ..Default::default()
             },
             &state,
@@ -1237,7 +1237,7 @@ mod tests {
         // Must fail closed on unknown boot media
         let unknown_err = resolve_local_boot_source(
             &BootTargetSource {
-                part_label: Some("SOFTBMC-BOOT".to_string()),
+                part_label: Some("LIFERAFT-BOOT".to_string()),
                 ..Default::default()
             },
             &state,
@@ -1253,7 +1253,7 @@ mod tests {
     #[test]
     fn stage_and_verify_local_boot_detects_tampering_and_symlinks() {
         let dir =
-            std::env::temp_dir().join(format!("soft-bmc-boot-target-test-{}", std::process::id()));
+            std::env::temp_dir().join(format!("liferaft-boot-target-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
 
@@ -1327,7 +1327,7 @@ mod tests {
         assert!(matches!(pin_err, BootTargetError::VerificationFailed(_)));
 
         // Tampering with kernel bytes is caught by artifact SHA-256
-        fs::write(dir.join("soft-bmc-boot/vmlinuz"), b"TAMPERED_KERNEL").unwrap();
+        fs::write(dir.join("liferaft-boot/vmlinuz"), b"TAMPERED_KERNEL").unwrap();
         let tamper_err = load_verified_local_boot_from_dir(
             &dir,
             "x86_64",
@@ -1340,8 +1340,8 @@ mod tests {
         // Symlink replacement is refused
         #[cfg(unix)]
         {
-            fs::remove_file(dir.join("soft-bmc-boot/vmlinuz")).unwrap();
-            std::os::unix::fs::symlink("/etc/hosts", dir.join("soft-bmc-boot/vmlinuz")).unwrap();
+            fs::remove_file(dir.join("liferaft-boot/vmlinuz")).unwrap();
+            std::os::unix::fs::symlink("/etc/hosts", dir.join("liferaft-boot/vmlinuz")).unwrap();
             let sym_err = load_verified_local_boot_from_dir(
                 &dir,
                 "x86_64",

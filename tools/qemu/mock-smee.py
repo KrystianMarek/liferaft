@@ -35,12 +35,12 @@ def make_handler(
     if crashkernel:
         extra_args.append(f"crashkernel={crashkernel}")
     if lvm_root and target == "generic":
-        extra_args.append(f"softbmc.lvm_root={lvm_root}")
+        extra_args.append(f"liferaft.lvm_root={lvm_root}")
     if crash_test and target == "generic":
-        extra_args.append("softbmc.crash_test=1")
+        extra_args.append("liferaft.crash_test=1")
     if crash_test and target == "talos":
         extra_args.append("sysrq_always_enabled=1")
-        extra_args.append("softbmc.crash_test=1")
+        extra_args.append("liferaft.crash_test=1")
     extra_str = (" " + " ".join(extra_args)) if extra_args else ""
 
     class SmeeHandler(http.server.SimpleHTTPRequestHandler):
@@ -58,7 +58,7 @@ def make_handler(
 
             if clean == "/auto.ipxe":
                 if hold:
-                    body = "#!ipxe\necho Holding in soft-bmc management mode...\nexit\n"
+                    body = "#!ipxe\necho Holding in liferaft management mode...\nexit\n"
                 else:
                     body = (
                         "#!ipxe\n"
@@ -81,7 +81,7 @@ def make_handler(
                         "set idx:int32 0\n"
                         ":retry_kernel\n"
                         "kernel ${download-url}/${kernel} \\\n"
-                        f"console={console} softbmc.target=generic-linux{extra_str} \\\n"
+                        f"console={console} liferaft.target=generic-linux{extra_str} \\\n"
                         "loglevel=4 && goto load_initrd || iseq ${idx} ${retries} && goto err || inc idx ; goto retry_kernel\n"
                         ":load_initrd\n"
                         "initrd ${download-url}/${initrd} && goto do_boot || goto err\n"

@@ -9,11 +9,11 @@ change in [log.md](log.md).
 - **Uniform Rust software-BMC UKI on EFI-only, GRUB-less bare-metal hardware:**
   Any supported `amd64` (`x86_64`) or `arm64` (`aarch64`) UEFI node
   (with Raspberry Pi 5 actively optimized as an initial `arm64` test platform)
-  boots directly into the `soft-bmc` UKI (SSH in dev mode by default;
+  boots directly into the `liferaft` UKI (SSH in dev mode by default;
   authenticated REST API + dedicated CLI client in production by default),
   fronts iPXE to `kexec` into any compatible Linux, manages LVM drive
   partitioning/positioning/resizing via a generic template, and returns to
-  `soft-bmc` automatically on main-OS kernel panics.
+  `liferaft` automatically on main-OS kernel panics.
 - **Self-managing bare-metal Kubernetes:** Full Cluster API (CAPI) +
   Tinkerbell (`CAPT`) lifecycle with first-class support for declarative
   Kubernetes node OSes such as **Talos Linux**, where CAPI resources reside on
@@ -21,40 +21,40 @@ change in [log.md](log.md).
 
 ## Current Cycle (Phase 0 — Architecture Spikes & Core ADRs)
 
-Epic: `soft-bmc-arch`
+Epic: `liferaft-arch`
 
 - [x] Stand up the **QEMU UEFI virtual target** as our first test target in
   the development/test pipeline and prove EFI-only, GRUB-less UKI initial
   boot, OS-agnostic iPXE fronting, and `kexec` into any compatible Linux
-  (validated with Talos + a generic Linux) (`soft-bmc-arch-kexec` — results:
+  (validated with Talos + a generic Linux) (`liferaft-arch-kexec` — results:
   [2026-12-06-qemu-kexec-spike.md](development/2026-12-06-qemu-kexec-spike.md)).
-- [x] Prove loading the `soft-bmc` UKI (or Rust-extracted `.linux`, `.initrd`,
+- [x] Prove loading the `liferaft` UKI (or Rust-extracted `.linux`, `.initrd`,
   and `.cmdline`) as the Linux crash kernel (`crashkernel=` + `kexec_file_load`) from
-  Talos and generic Linux, returning to `soft-bmc` on panic
-  (`soft-bmc-arch-crashkernel` — results:
+  Talos and generic Linux, returning to `liferaft` on panic
+  (`liferaft-arch-crashkernel` — results:
   [2026-12-07-crashkernel-spike.md](development/2026-12-07-crashkernel-spike.md)).
 - [x] Design and spike the generic LVM partitioning template, ESP preservation,
   main-OS positioning, partition/LV resizing, and Talos GPT-vs-LVM
-  compatibility (`soft-bmc-arch-lvm` — results:
+  compatibility (`liferaft-arch-lvm` — results:
   [2026-12-07-lvm-storage-spike.md](development/2026-12-07-lvm-storage-spike.md)).
 - [x] Design the Rust UKI control plane, workspace/build profiles (dev SSH vs
   no-SSH production REST API + dedicated CLI client), authentication/TLS model,
-  and initramfs size budget (`soft-bmc-arch-control` — see
+  and initramfs size budget (`liferaft-arch-control` — see
   [control-plane.md](architecture/control-plane.md) and
   [system-overview.md](architecture/system-overview.md)).
 - [ ] Assess `arm64` UEFI platforms — including Raspberry Pi 5 as our initial
   `arm64` SBC test target (active EDK2 `rpi5-uefi` forks vs U-Boot UEFI) — for
-  EFI-only UKI + `kexec`/crash-kernel feasibility (`soft-bmc-arch-arm64`).
+  EFI-only UKI + `kexec`/crash-kernel feasibility (`liferaft-arch-arm64`).
 - [ ] Design the CAPI + Tinkerbell (`CAPT`) + Talos (`CABPT`/`CACPPT`)
   self-management architecture, Rufio BMC bridge (Redfish shim vs native Rufio
-  `rpc` webhook), and cold-start recovery story (`soft-bmc-arch-capi`).
+  `rpc` webhook), and cold-start recovery story (`liferaft-arch-capi`).
 - [ ] Promote proposed ADRs ([ADR-0001](decisions/ADR-0001-rust-implementation-and-access-profiles.md),
   [ADR-0002](decisions/ADR-0002-efi-only-grubless-os-agnostic-boot-and-lvm.md))
   and draft the Phase 1 implementation plan in [plans/](plans/README.md).
 
 ## Achieved
 
-- **2026-12-06:** Bootstrapped the `soft-bmc` repository (`pre-commit`,
+- **2026-12-06:** Bootstrapped the `liferaft` repository (`pre-commit`,
   `bd`/Dolt, LLM Wiki) and captured the founding vision.
 - **2026-12-06:** Cloned and `codegraph`-indexed 10 related open-source
   projects in `external/`, published

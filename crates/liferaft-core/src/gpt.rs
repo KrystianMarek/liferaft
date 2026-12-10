@@ -562,7 +562,7 @@ mod tests {
 
     fn write_temp_image(name: &str, data: &[u8]) -> std::path::PathBuf {
         let p = std::env::temp_dir().join(format!(
-            "soft-bmc-gpt-test-{}-{}-{name}.img",
+            "liferaft-gpt-test-{}-{}-{name}.img",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -582,7 +582,7 @@ mod tests {
             let total_sectors = 256;
             let start_lba = 40;
             let end_lba = 100;
-            let payload = b"SOFT-BMC-ESP-TEST-PAYLOAD".to_vec();
+            let payload = b"LIFERAFT-ESP-TEST-PAYLOAD".to_vec();
             let img = build_gpt_image(
                 sector_size,
                 total_sectors,

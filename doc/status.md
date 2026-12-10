@@ -8,20 +8,20 @@ _Last updated: 2026-12-10_
 
 ## In Progress
 
-- `soft-bmc-arch` (P1 epic) — Phase 0 architecture design & spikes active (4/6 child tasks complete).
+- `liferaft-arch` (P1 epic) — Phase 0 architecture design & spikes active (4/6 child tasks complete).
 
 ## Done Recently
 
-- Completed `soft-bmc-crash-net-esp` (verified live on bare-metal ThinkPad T490s `x86_64`):
-  - In `softbmc.mode=crash`, kept `boot_media = BootMediaStatus::CrashRecovery` (hard-blocking all storage and ESP writes) while resolving the ESP read-only via `resolve_readonly_config_esp()` / `detect_booted_esp_with_retry(20, 250)` so Wi-Fi credentials, SSH `authorized_keys`, mTLS PKI, and `config.env` still load in crash recovery.
+- Completed `liferaft-crash-net-esp` (verified live on bare-metal ThinkPad T490s `x86_64`):
+  - In `liferaft.mode=crash`, kept `boot_media = BootMediaStatus::CrashRecovery` (hard-blocking all storage and ESP writes) while resolving the ESP read-only via `resolve_readonly_config_esp()` / `detect_booted_esp_with_retry(20, 250)` so Wi-Fi credentials, SSH `authorized_keys`, mTLS PKI, and `config.env` still load in crash recovery.
   - Added `discover_wired_ifaces_with_carrier()` so `configure_network()` re-scans `list_wired_ifaces()` on every carrier-wait tick and brings up late-arriving USB Ethernet NICs (e.g. RTL8153 after `reset_devices`), enabled `5s` background network retry in crash mode, and stopped falling back to QEMU SLIRP `10.0.2.15/24` when no wired NIC has carrier.
   - Added unit tests (`78/78` passing), verified `make test-qemu-crash-generic ARCH=x86_64 CRASHKERNEL=192M` (`ESP_CONFIG_LOADED` + `mode=crash booted_disk=unknown`), and proved full bare-metal Gate 3 panic recovery on ThinkPad T490s with `crashkernel=384M` (`12s` panic -> `GET :8443/v1/status` `boot_mode=crash`, `ssh_mode=key-only`, USB-C RTL8153 `192.168.10.28`, Intel AX200 initialized, `16.6 GB` valid ELF `/proc/vmcore`, `45s` hold without auto-boot, clean `POST /v1/power/reset` recovery).
   - Documented the empirical bare-metal `crashkernel=384M` sizing requirement for `TARGET=baremetal` UKIs (`37.8 MiB`, `74.54 MiB` unpacked initrd vs Linux 50% tmpfs rootfs cap) in [doc/development/2026-12-07-crashkernel-spike.md](development/2026-12-07-crashkernel-spike.md).
 
-- Completed `soft-bmc-bootloader` (see
+- Completed `liferaft-bootloader` (see
   [doc/plans/2026-12-09-bootloader-smee-pull-and-countdown.md](plans/2026-12-09-bootloader-smee-pull-and-countdown.md)):
-  - Added atomic persistent ESP boot config (`/soft-bmc/boot-config.json`,
-    `soft-bmc-core::boot_config`) storing `defaultTarget`, optional one-shot
+  - Added atomic persistent ESP boot config (`/liferaft/boot-config.json`,
+    `liferaft-core::boot_config`) storing `defaultTarget`, optional one-shot
     `nextBoot`, and `autoBootTimeoutSecs` (default `30`, `0` = immediate,
     `null` = hold indefinitely, max `3600`), plus `${mac}` and `${arch}`
     URL template expansion.
@@ -29,7 +29,7 @@ _Last updated: 2026-12-10_
     instant 0-retry on HTTP `403`/`404` and `#!ipxe exit`) separate from
     the `600s` kernel/initrd downloader, implementing the Phase 1.1 decision
     matrix: HTTP `200` -> immediate `0s` iPXE `kexec`; HTTP `403`/`404`
-    or `#!ipxe exit` -> immediate `0s` verified local `SOFTBMC-BOOT`
+    or `#!ipxe exit` -> immediate `0s` verified local `LIFERAFT-BOOT`
     `kexec`; Smee unreachable or standalone local -> non-blocking countdown
     (interruptible via `POST /v1/boot/hold`) with live `GET /v1/boot/status`
     and `/dev/tty0` updates; crash recovery -> always hold.
@@ -43,22 +43,22 @@ _Last updated: 2026-12-10_
     unit tests, live QEMU UEFI E2E (`scripts/test-qemu-bootloader.sh`) on
     both `aarch64` and `x86_64`, and rebuilt `x86_64` bare-metal dev UKI.
 
-- Completed `soft-bmc-usb-autoflash` (see
+- Completed `liferaft-usb-autoflash` (see
   [doc/plans/2026-12-09-usb-auto-installer-and-distinct-consoles.md](plans/2026-12-09-usb-auto-installer-and-distinct-consoles.md)):
   - Made USB boot a destructive self-installer by design: immediately detects
     the internal target drive (auto-selecting a single internal non-USB disk or
-    honoring `SOFTBMC_INSTALL_DISK`, failing closed on 0 or >1 ambiguous
+    honoring `LIFERAFT_INSTALL_DISK`, failing closed on 0 or >1 ambiguous
     disks), zaps existing partition headers/GPT, creates Partition 1 FAT32 ESP,
     copies & SHA-256-verifies `systemd-boot`, UKI, runtime `config.env`,
     `authorized_keys`, `wifi.env`, and `pki/*`, and auto-reboots into the
     installed internal NVMe ESP.
-  - Added build-time feature gate `SOFT_BMC_USB_INSTALL_GUARD` (`1` default =
+  - Added build-time feature gate `LIFERAFT_USB_INSTALL_GUARD` (`1` default =
     destructive warning screen waiting for Enter on `tty0` or serial; `0` =
     unattended auto-flash after countdown).
   - Separated console screens across `/dev/tty0` + serial:
-    `SOFT-BMC USB INSTALLER [DESTRUCTIVE]` vs
-    `SOFT-BMC READY [INTERNAL ESP — PROTECTED]` vs
-    `SOFT-BMC CRASH RECOVERY`, and switched banner disk enumeration to fast
+    `LIFERAFT USB INSTALLER [DESTRUCTIVE]` vs
+    `LIFERAFT READY [INTERNAL ESP — PROTECTED]` vs
+    `LIFERAFT CRASH RECOVERY`, and switched banner disk enumeration to fast
     `/sys/block` reads before serving HTTP.
   - Removed redundant `POST /v1/bootstrap/install` endpoint, capability flag,
     and OpenAPI/fixture entries.
@@ -75,19 +75,19 @@ _Last updated: 2026-12-10_
 
 - Completed all three stages of
   [doc/plans/2026-12-08-boot-target-usb-install-and-api-contract.md](plans/2026-12-08-boot-target-usb-install-and-api-contract.md)
-  (`soft-bmc-boot-target`, `soft-bmc-usb-install`, and `soft-bmc-api-contract`):
-  - **Verified local boot target & strict `kexec` (`soft-bmc-boot-target`, `e43818b`):**
+  (`liferaft-boot-target`, `liferaft-usb-install`, and `liferaft-api-contract`):
+  - **Verified local boot target & strict `kexec` (`liferaft-boot-target`, `e43818b`):**
     strict `POST /v1/boot/kexec` JSON validation (`deny_unknown_fields`,
     explicit `{"useDefaultIpxeUrl": true}`, HTTP `409 Conflict` guard for
     concurrent boots), streaming HTTP downloads (15s connect, 60s stall,
     configurable overall deadline, 512 MiB cap) with live byte progress on
     `GET /v1/boot/status` and `GET /v1/status`, ESP-immutable verified local
-    boot target (`soft-bmc-core::boot_target`), `POST /v1/boot/target/stage`
+    boot target (`liferaft-core::boot_target`), `POST /v1/boot/target/stage`
     (preview -> `confirm=true` + `state_digest`), and offline local-boot
     fallback. Verified E2E via `make test-qemu-boot-target ARCH=aarch64`.
-  - **Prod USB PKI staging & USB-to-NVMe self-install (`soft-bmc-usb-install`, `033a810`):**
-    bundled `/sbin/mkfs.vfat`, added `SOFT_BMC_PKI_DIR` staging
-    (`::/soft-bmc/pki/{ca.crt,node.crt,node.key}`) and prod missing-PKI
+  - **Prod USB PKI staging & USB-to-NVMe self-install (`liferaft-usb-install`, `033a810`):**
+    bundled `/sbin/mkfs.vfat`, added `LIFERAFT_PKI_DIR` staging
+    (`::/liferaft/pki/{ca.crt,node.crt,node.key}`) and prod missing-PKI
     fail-fast to `scripts/build-usb-image.sh`, and implemented
     `POST /v1/bootstrap/install` (preview `readonly`, confirm `admin` +
     digest binding + booted-USB/non-empty-disk/protected-VG guards + raw
@@ -95,7 +95,7 @@ _Last updated: 2026-12-10_
     OVMF QEMU UEFI via `make test-qemu-usb-install ARCH=x86_64` (including
     USB-detached cold boot from NVMe alone into `api_mode=https-mtls`) and
     `make test-qemu-usb ARCH=x86_64`.
-  - **API concurrency, strict limits, typed errors & `v1` contract (`soft-bmc-api-contract`, `6c15a44`):**
+  - **API concurrency, strict limits, typed errors & `v1` contract (`liferaft-api-contract`, `6c15a44`):**
     bounded concurrent worker threads (`MAX_CONCURRENT_API_CONNS=16`, HTTP
     `503 overloaded`), strict HTTP framing limits (64 KiB headers `431
     headers_too_large`, 256 KiB body `413 payload_too_large`, `400
@@ -107,9 +107,9 @@ _Last updated: 2026-12-10_
     passing plus live `make test-qemu-prod-mtls ARCH=aarch64`).
 
 - Completed all five P1 storage safety & API mTLS hardening tickets
-  (`soft-bmc-storage-passive`, `soft-bmc-storage-attest`,
-  `soft-bmc-storage-ownership`, `soft-bmc-storage-write-intent`, and
-  `soft-bmc-api-mtls`; see
+  (`liferaft-storage-passive`, `liferaft-storage-attest`,
+  `liferaft-storage-ownership`, `liferaft-storage-write-intent`, and
+  `liferaft-api-mtls`; see
   [doc/plans/2026-12-08-p1-storage-and-api-mtls-hardening.md](plans/2026-12-08-p1-storage-and-api-mtls-hardening.md)):
   pure-Rust `512e`/`4Kn` GPT + CRC32 validation, strictly passive `lvm --readonly`
   storage inspection, fail-closed `BootMediaIdentity` (`Proven`/`Ambiguous`/
@@ -126,29 +126,29 @@ _Last updated: 2026-12-10_
   across `make test-qemu-prod-mtls`, `make test-qemu-lvm`, and
   `make test-qemu-usb` (`aarch64`).
 
-- Completed `soft-bmc-usb-wifi`: added optional bare-metal Wi-Fi bootstrap
+- Completed `liferaft-usb-wifi`: added optional bare-metal Wi-Fi bootstrap
   stack (`wpa_supplicant v2.10`, `rfkill`, `wireless-regdb`, Wi-Fi kernel
   modules including `iwlwifi`/`iwlmvm`, and latest modern Intel/Broadcom
   Wi-Fi firmware) to `TARGET=baremetal` UKIs (`37.4 MiB` `x86_64`, leaving
-  `TARGET=qemu` lean), gitignored `.secret/` + `SOFT_BMC_WIFI_FILE`
-  injection into `/soft-bmc/wifi.env`, wired-first Wi-Fi fallback with 15s
+  `TARGET=qemu` lean), gitignored `.secret/` + `LIFERAFT_WIFI_FILE`
+  injection into `/liferaft/wifi.env`, wired-first Wi-Fi fallback with 15s
   background retry, and live QEMU UKI Wi-Fi payload + zero-PSK-leakage
   verification in `make test-qemu-usb ARCH=x86_64`.
 
-- Completed `soft-bmc-usb-bootstrap`: built the `dd`-able bare-metal USB
+- Completed `liferaft-usb-bootstrap`: built the `dd`-able bare-metal USB
   bootstrap image pipeline (`make build-usb ARCH=x86_64`, 520 MiB raw GPT with a
-  512 MiB 4 KiB-cluster FAT32 ESP `SOFTBMC-USB`), bare-metal `TARGET=baremetal`
+  512 MiB 4 KiB-cluster FAT32 ESP `LIFERAFT-USB`), bare-metal `TARGET=baremetal`
   UKI (`26.8 MiB` `x86_64` with `linux-image-amd64`, NVMe/SATA/USB storage,
   wired/USB-C NICs, `simpledrm`/`fbcon`, keyboard, GPU blacklist),
-  `LoaderDevicePartUUID`-aware runtime `/soft-bmc/config.env` and key-only SSH
-  `/soft-bmc/authorized_keys`, multi-NIC carrier-aware DHCP with background
+  `LoaderDevicePartUUID`-aware runtime `/liferaft/config.env` and key-only SSH
+  `/liferaft/authorized_keys`, multi-NIC carrier-aware DHCP with background
   retry, `tty0` status banner, and HTTP `422` booted-USB wipe protection.
   Passed full automated QEMU UEFI E2E (`make test-qemu-usb ARCH=x86_64`) with
   virtual xHCI USB storage, blank 2 GiB NVMe, and Intel `e1000e` NIC (see
   [doc/runbooks/usb-bootstrap.md](runbooks/usb-bootstrap.md)).
 
-- Completed `soft-bmc-arch-lvm`: implemented declarative YAML/JSON
-  `StorageTemplate` engine (`soft-bmc-core::storage`), live GPT/LVM/FS
+- Completed `liferaft-arch-lvm`: implemented declarative YAML/JSON
+  `StorageTemplate` engine (`liferaft-core::storage`), live GPT/LVM/FS
   inspector, pure reconciliation planner (ESP preservation, idempotency,
   shrink-before-extend ordering, XFS shrink rejection), and REST endpoints
   (`GET /v1/storage/inspect`, `POST /v1/storage/{plan,apply}`,
@@ -159,31 +159,31 @@ _Last updated: 2026-12-10_
   crash-kernel RAM regression (see
   [doc/development/2026-12-07-lvm-storage-spike.md](development/2026-12-07-lvm-storage-spike.md)).
 
-- Completed `soft-bmc-arch-crashkernel`: built pure-Rust UKI PE/COFF extractor,
-  `newc` `cpio` overlay builder, GPT ESP discovery, `soft-bmc-crashloader`
-  (including OS-agnostic PID 1 `rdinit=/soft-bmc-preinit` arming that works
+- Completed `liferaft-arch-crashkernel`: built pure-Rust UKI PE/COFF extractor,
+  `newc` `cpio` overlay builder, GPT ESP discovery, `liferaft-crashloader`
+  (including OS-agnostic PID 1 `rdinit=/liferaft-preinit` arming that works
   with unmodified upstream Talos despite `machined` dropping `CAP_SYS_BOOT`),
-  and crash-aware `soft-bmc-agent` (`/v1/diagnostics/crash`). Passed full E2E
-  panic-to-`soft-bmc` recovery on both generic Linux and Talos Linux v1.9.5
+  and crash-aware `liferaft-agent` (`/v1/diagnostics/crash`). Passed full E2E
+  panic-to-`liferaft` recovery on both generic Linux and Talos Linux v1.9.5
   across `aarch64` (`256M`/`192M`, 15-17s) and `x86_64` OVMF (`256M`/`128M`,
   20-43s) with valid ELF `/proc/vmcore`, live API, and dev SSH (see
   [doc/development/2026-12-07-crashkernel-spike.md](development/2026-12-07-crashkernel-spike.md)).
 
-- Completed `soft-bmc-arch-kexec`: built Rust workspace (`soft-bmc-core` +
-  `soft-bmc-agent`), containerized `ukify` + GPT ESP builder, and reusable
+- Completed `liferaft-arch-kexec`: built Rust workspace (`liferaft-core` +
+  `liferaft-agent`), containerized `ukify` + GPT ESP builder, and reusable
   **QEMU UEFI virtual target** (`aarch64` AAVMF + `x86_64` OVMF), passing E2E
   iPXE + `kexec_file_load` into both generic Linux and Talos Linux v1.9.5 on
   both architectures (see
   [doc/development/2026-12-06-qemu-kexec-spike.md](development/2026-12-06-qemu-kexec-spike.md)).
 
-- Completed `soft-bmc-arch-control`: authored detailed architecture docs and
+- Completed `liferaft-arch-control`: authored detailed architecture docs and
   Mermaid diagrams in [doc/architecture/system-overview.md](architecture/system-overview.md)
   and [doc/architecture/control-plane.md](architecture/control-plane.md) covering
   fleet topology, node lifecycle, provisioning/crash-recovery flows, Rust crate
-  workspace, dev SSH vs prod REST API + `soft-bmc-ctl`, zero-dependency mTLS,
+  workspace, dev SSH vs prod REST API + `liferaft-ctl`, zero-dependency mTLS,
   UKI build pipeline, and crash-kernel RAM budget.
 
-- Bootstrapped the `soft-bmc` repository (pre-commit hooks, `bd` issue
+- Bootstrapped the `liferaft` repository (pre-commit hooks, `bd` issue
   tracking, LLM Wiki).
 - Captured the founding vision in
   [doc/sources/2026-12-06-initial-vision.md](sources/2026-12-06-initial-vision.md)
@@ -197,7 +197,7 @@ _Last updated: 2026-12-10_
   (Rust + dev SSH / prod REST API & CLI client) and
   [ADR-0002](decisions/ADR-0002-efi-only-grubless-os-agnostic-boot-and-lvm.md)
   (EFI-only GRUB-less, OS-agnostic iPXE fronting, generic LVM partitioning).
-- Updated Phase 0 epic `soft-bmc-arch` with six unblocked spike/design tasks.
+- Updated Phase 0 epic `liferaft-arch` with six unblocked spike/design tasks.
 
 ## Blocked / Waiting
 
@@ -205,8 +205,8 @@ _Last updated: 2026-12-10_
 
 ## Next Up
 
-1. `soft-bmc-arch-arm64` (P2) — Research generic `arm64` UEFI UKI + `kexec`/crashkernel feasibility, optimizing for Raspberry Pi 5 (active EDK2 `rpi5-uefi` forks vs U-Boot UEFI) as the initial `arm64` SBC test target.
-2. `soft-bmc-arch-capi` (P2) — Design CAPI + Tinkerbell (`CAPT`) + Talos self-management and Rufio BMC bridge (Redfish shim vs native Rufio `rpc`).
+1. `liferaft-arch-arm64` (P2) — Research generic `arm64` UEFI UKI + `kexec`/crashkernel feasibility, optimizing for Raspberry Pi 5 (active EDK2 `rpi5-uefi` forks vs U-Boot UEFI) as the initial `arm64` SBC test target.
+2. `liferaft-arch-capi` (P2) — Design CAPI + Tinkerbell (`CAPT`) + Talos self-management and Rufio BMC bridge (Redfish shim vs native Rufio `rpc`).
 
 ## Related
 

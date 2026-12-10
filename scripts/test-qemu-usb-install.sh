@@ -2,14 +2,14 @@
 set -euo pipefail
 
 # End-to-end QEMU UEFI verification of unattended USB auto-installer (guard=0, prod mTLS):
-#   1. Prod USB build fails fast without SOFT_BMC_PKI_DIR.
-#   2. Ephemeral mTLS PKI staged onto prod bare-metal USB image with SOFT_BMC_USB_INSTALL_GUARD=0.
+#   1. Prod USB build fails fast without LIFERAFT_PKI_DIR.
+#   2. Ephemeral mTLS PKI staged onto prod bare-metal USB image with LIFERAFT_USB_INSTALL_GUARD=0.
 #   3. Pre-populate a 2 GiB virtual NVMe with an existing GPT partition (proving destructive flush).
 #   4. Phase 1: Boot QEMU UEFI (OVMF on x86_64, AAVMF on aarch64) with virtual USB + NVMe (-no-reboot).
 #      Verify distinct USB INSTALLER [DESTRUCTIVE] screen, AUTO-FLASH countdown, SHA-256 verification,
 #      USB_INSTALL_COMPLETE, and USB_INSTALL_REBOOTING (clean QEMU exit on reboot).
 #   5. Phase 2: DETACH the USB stick completely, cold-boot from NVMe alone.
-#   6. Verify distinct SOFT-BMC READY [INTERNAL ESP — PROTECTED] screen, boot_mode=normal,
+#   6. Verify distinct LIFERAFT READY [INTERNAL ESP — PROTECTED] screen, boot_mode=normal,
 #      HTTPS mTLS active from /dev/nvme0n1p1, POST /v1/bootstrap/install returns HTTP 404,
 #      and Partition 1 ESP raw SHA-256 matches the USB installer attestation bit-for-bit.
 #
@@ -44,8 +44,8 @@ LOG_DIR="${BUILD_DIR}/test-logs"
 mkdir -p "${LOG_DIR}"
 
 PKI_TMP="$(mktemp -d "${LOG_DIR}/usb-install-pki.XXXXXX")"
-VARS_USB="$(mktemp -t soft-bmc-usb-inst-vars1.XXXXXX.fd)"
-VARS_NVME="$(mktemp -t soft-bmc-usb-inst-vars2.XXXXXX.fd)"
+VARS_USB="$(mktemp -t liferaft-usb-inst-vars1.XXXXXX.fd)"
+VARS_NVME="$(mktemp -t liferaft-usb-inst-vars2.XXXXXX.fd)"
 WORK_NVME="${LOG_DIR}/usb-install-nvme-${ARCH}.raw"
 SERIAL_USB="${LOG_DIR}/usb-install-phase1-${ARCH}.log"
 SERIAL_NVME="${LOG_DIR}/usb-install-phase2-${ARCH}.log"
@@ -114,7 +114,7 @@ distinguished_name = dn
 prompt = no
 
 [dn]
-CN = soft-bmc-usb-install-ca
+CN = liferaft-usb-install-ca
 
 [v3_ca]
 basicConstraints = critical,CA:TRUE
@@ -139,7 +139,7 @@ CNF
 
   openssl req -newkey rsa:2048 -nodes \
     -keyout "${dir}/node/node.key" -out "${dir}/node.csr" \
-    -subj "/CN=soft-bmc-node" >/dev/null 2>&1
+    -subj "/CN=liferaft-node" >/dev/null 2>&1
   openssl x509 -req -in "${dir}/node.csr" \
     -CA "${dir}/node/ca.crt" -CAkey "${dir}/ca.key" -CAcreateserial \
     -out "${dir}/node/node.crt" -days 2 \
@@ -157,8 +157,8 @@ CNF
 }
 
 # 1) Verify prod USB build fails fast without PKI
-echo "==> 1) Verifying prod USB build fails fast without SOFT_BMC_PKI_DIR..."
-if SOFT_BMC_PROFILE=prod SOFT_BMC_PKI_DIR="" SOFT_BMC_EMBED_PKI=0 SOFT_BMC_ALLOW_NO_PKI_IMAGE=0 \
+echo "==> 1) Verifying prod USB build fails fast without LIFERAFT_PKI_DIR..."
+if LIFERAFT_PROFILE=prod LIFERAFT_PKI_DIR="" LIFERAFT_EMBED_PKI=0 LIFERAFT_ALLOW_NO_PKI_IMAGE=0 \
   "${REPO_ROOT}/scripts/build-usb-image.sh" "${ARCH}" >/dev/null 2>&1; then
   echo "ERROR: build-usb-image.sh succeeded for prod without PKI!" >&2
   exit 1
@@ -168,15 +168,15 @@ echo "  [OK] build-usb-image.sh refused prod build without PKI"
 # 2) Generate ephemeral mTLS PKI and build unattended (guard=0) prod USB installer image
 echo "==> 2) Generating ephemeral PKI and building unattended prod USB installer (${ARCH}, guard=0)..."
 generate_ephemeral_pki "${PKI_TMP}"
-SOFT_BMC_PROFILE=prod \
-SOFT_BMC_WAIT=1 \
-SOFT_BMC_USB_INSTALL_GUARD=0 \
-SOFT_BMC_USB_INSTALL_COUNTDOWN_SECS=2 \
-SOFT_BMC_REBUILD_UKI="${SOFT_BMC_REBUILD_UKI:-0}" \
-SOFT_BMC_PKI_DIR="${PKI_TMP}/node" \
+LIFERAFT_PROFILE=prod \
+LIFERAFT_WAIT=1 \
+LIFERAFT_USB_INSTALL_GUARD=0 \
+LIFERAFT_USB_INSTALL_COUNTDOWN_SECS=2 \
+LIFERAFT_REBUILD_UKI="${LIFERAFT_REBUILD_UKI:-0}" \
+LIFERAFT_PKI_DIR="${PKI_TMP}/node" \
   "${REPO_ROOT}/scripts/build-usb-image.sh" "${ARCH}"
 
-USB_IMG="${BUILD_DIR}/soft-bmc-usb-prod.img"
+USB_IMG="${BUILD_DIR}/liferaft-usb-prod.img"
 rm -f "${WORK_NVME}" "${SERIAL_USB}" "${SERIAL_NVME}" "${RESP_FILE}"
 truncate -s 2G "${WORK_NVME}"
 
@@ -184,7 +184,7 @@ truncate -s 2G "${WORK_NVME}"
 echo "==> 3) Pre-populating virtual NVMe with stale GPT partition..."
 WORK_NVME_REL="${WORK_NVME#"${REPO_ROOT}/"}"
 docker run --rm --platform "${DOCKER_PLATFORM}" -v "${REPO_ROOT}:/workspace" -w /workspace \
-  "soft-bmc-builder:${ARCH}" \
+  "liferaft-builder:${ARCH}" \
   sgdisk --clear --new=1:2048:+256M --typecode=1:8300 --change-name=1:OLD_OS "${WORK_NVME_REL}" >/dev/null
 
 HOST_OS="$(uname -s)"
@@ -230,7 +230,7 @@ echo "==> 4) Phase 1: Booting QEMU UEFI (${ARCH}) from unattended prod USB insta
   -drive "if=none,id=usbstick,format=raw,file=${USB_IMG}" \
   -device usb-storage,bus=xhci.0,drive=usbstick,bootindex=1 \
   -drive "if=none,id=nvme0,format=raw,file=${WORK_NVME}" \
-  -device nvme,serial=SOFTBMC0002,drive=nvme0,bootindex=2 \
+  -device nvme,serial=LIFERAFT0002,drive=nvme0,bootindex=2 \
   -netdev "user,id=net0,hostfwd=tcp:127.0.0.1:${API_PORT}-:8443" \
   -device "${NIC_DEVICE}" \
   -device virtio-rng-pci \
@@ -241,10 +241,10 @@ wait_for_marker "${SERIAL_USB}" "USB_INSTALL_REBOOTING" "Phase 1 auto-flash comp
 wait "${QEMU_PID}" 2>/dev/null || true
 QEMU_PID=""
 
-grep -Fq "SOFT-BMC USB INSTALLER  [DESTRUCTIVE]" "${SERIAL_USB}"
+grep -Fq "LIFERAFT USB INSTALLER  [DESTRUCTIVE]" "${SERIAL_USB}"
 grep -Fq "OLD_OS" "${SERIAL_USB}"
 grep -Fq "AUTO-FLASH" "${SERIAL_USB}"
-grep -Fq "SOFT-BMC USB INSTALL COMPLETE  [VERIFIED]" "${SERIAL_USB}"
+grep -Fq "LIFERAFT USB INSTALL COMPLETE  [VERIFIED]" "${SERIAL_USB}"
 
 INSTALLED_ESP_SHA="$(grep -E "USB_INSTALL_COMPLETE " "${SERIAL_USB}" | sed -n 's/.*esp_sha256=\([0-9a-f]\{64\}\).*/\1/p' | tail -n 1)"
 if [ -z "${INSTALLED_ESP_SHA}" ]; then
@@ -265,7 +265,7 @@ echo "==> 5) Phase 2: Cold-booting from internal NVMe ALONE (USB detached)..."
   -drive "if=pflash,format=raw,readonly=on,file=${FW_CODE}" \
   -drive "if=pflash,format=raw,file=${VARS_NVME}" \
   -drive "if=none,id=nvme0,format=raw,file=${WORK_NVME}" \
-  -device nvme,serial=SOFTBMC0002,drive=nvme0,bootindex=1 \
+  -device nvme,serial=LIFERAFT0002,drive=nvme0,bootindex=1 \
   -netdev "user,id=net0,hostfwd=tcp:127.0.0.1:${API_PORT}-:8443" \
   -device "${NIC_DEVICE}" \
   -device virtio-rng-pci \
@@ -274,7 +274,7 @@ QEMU_PID=$!
 
 wait_for_marker "${SERIAL_NVME}" "CONTROL_LOOP_ACTIVE" "Phase 2 NVMe-only prod control loop"
 
-grep -Fq "SOFT-BMC READY  [INTERNAL ESP — PROTECTED]" "${SERIAL_NVME}"
+grep -Fq "LIFERAFT READY  [INTERNAL ESP — PROTECTED]" "${SERIAL_NVME}"
 if grep -Fq "USB INSTALLER" "${SERIAL_NVME}"; then
   echo "ERROR: internal NVMe boot unexpectedly showed USB INSTALLER banner!" >&2
   exit 1

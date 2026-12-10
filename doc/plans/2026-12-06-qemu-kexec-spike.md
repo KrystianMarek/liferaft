@@ -1,10 +1,10 @@
-# Plan: QEMU Virtual Target & EFI-Only iPXE/`kexec` Spike (`soft-bmc-arch-kexec`)
+# Plan: QEMU Virtual Target & EFI-Only iPXE/`kexec` Spike (`liferaft-arch-kexec`)
 
 ## Objective
 
-Establish the **QEMU UEFI virtual target** as `soft-bmc`'s first-class
-development and automated test target, and complete `soft-bmc-arch-kexec` by
-proving a minimal **Rust** `soft-bmc` UKI:
+Establish the **QEMU UEFI virtual target** as `liferaft`'s first-class
+development and automated test target, and complete `liferaft-arch-kexec` by
+proving a minimal **Rust** `liferaft` UKI:
 
 1. Boots EFI-only and GRUB-less (`UEFI -> systemd-boot -> Type #2 UKI`) from a
    GPT FAT32 ESP virtual disk in QEMU (`aarch64` HVF/KVM and `x86_64`
@@ -22,7 +22,7 @@ proving a minimal **Rust** `soft-bmc` UKI:
 ```mermaid
 flowchart LR
     subgraph BUILD["Containerized Linux Builder (Docker)"]
-        CARGO["Cargo static musl\n(soft-bmc-agent)"]
+        CARGO["Cargo static musl\n(liferaft-agent)"]
         INITRD["Initramfs\n(agent + dev dropbear\n+ virtio modules)"]
         UKIFY["ukify\n(.linux + .initrd + .cmdline)"]
         ESP["GPT Disk Builder\n(1 GiB FAT32 ESP +\nsystemd-boot + UKI)"]
@@ -37,7 +37,7 @@ flowchart LR
     subgraph QEMU["QEMU UEFI Virtual Target (First Test Target)"]
         FW["EDK2 UEFI\n(AAVMF aarch64 / OVMF x86_64)"]
         DISK["virtio-blk GPT Disk\n(ESP + free space for LVM)"]
-        VM["soft-bmc UKI -> kexec -> Target OS"]
+        VM["liferaft UKI -> kexec -> Target OS"]
         FW --> DISK --> VM
     end
 
@@ -51,13 +51,13 @@ flowchart LR
 ### Included
 
 - **Initial Rust workspace (`Cargo.toml`):**
-  - `crates/soft-bmc-core`:
+  - `crates/liferaft-core`:
     - Pure-Rust Smee-compatible iPXE subset parser & evaluator with unit tests
       covering real Tinkerbell Smee `HookScript` fixtures.
     - Pure-Rust `kexec_file_load` module (`memfd_create`, multi-`initrd`
       concatenation, `SYS_kexec_file_load`, `LINUX_REBOOT_CMD_KEXEC`, and
       `x86_64` 5-level paging / `no5lvl` pre-flight check).
-  - `crates/soft-bmc-agent`:
+  - `crates/liferaft-agent`:
     - Minimal PID 1 spike daemon: mounts virtual filesystems (`/proc`, `/sys`,
       `/dev`, `/dev/pts`, `/run`), configures `virtio-net` via DHCP/static
       fallback, optionally starts `dropbear` SSH (`dev` profile), emits
@@ -68,11 +68,11 @@ flowchart LR
   - Reproducible Linux Docker image with `systemd-ukify` (`ukify`),
     `systemd-boot` EFI binaries, `dosfstools`, `mtools`, `sgdisk`, `cpio`,
     `zstd`, `dropbear`, and `musl` cross-toolchains (`x86_64` + `aarch64`).
-  - `scripts/build-uki.sh`: builds static `musl` `soft-bmc-agent`, packages
+  - `scripts/build-uki.sh`: builds static `musl` `liferaft-agent`, packages
     initramfs + pinned kernel (`no5lvl` on `x86_64`), outputs
-    `build/<arch>/soft-bmc-dev.efi`.
+    `build/<arch>/liferaft-dev.efi`.
   - `scripts/build-esp-disk.sh`: creates a GPT virtual disk (`raw`/`qcow2`)
-    with a 1 GiB FAT32 ESP (`systemd-boot` + `EFI/Linux/soft-bmc-dev.efi` +
+    with a 1 GiB FAT32 ESP (`systemd-boot` + `EFI/Linux/liferaft-dev.efi` +
     empty space reserved for future LVM tests) — **zero GRUB**.
 - **Reusable QEMU Virtual Target harness (`tools/qemu/` + `scripts/`):**
   - `scripts/qemu-run.sh`: launches QEMU UEFI (`--arch aarch64|x86_64`, auto
@@ -92,57 +92,57 @@ flowchart LR
 
 ### Excluded (Follow-up Tickets Reusing This QEMU Target)
 
-- Crash-kernel `kexec -p` panic loop (`soft-bmc-arch-crashkernel`).
+- Crash-kernel `kexec -p` panic loop (`liferaft-arch-crashkernel`).
 - Generic LVM partitioning, OS positioning, and LV resizing
-  (`soft-bmc-arch-lvm`).
-- Full production mTLS REST API, `soft-bmc-proto`, and `soft-bmc-ctl` CLI
+  (`liferaft-arch-lvm`).
+- Full production mTLS REST API, `liferaft-proto`, and `liferaft-ctl` CLI
   (Phase 1 implementation plan).
-- `qemu-bmc` Redfish/Rufio CAPI integration (`soft-bmc-arch-capi`).
+- `qemu-bmc` Redfish/Rufio CAPI integration (`liferaft-arch-capi`).
 
 ## Tasks
 
-- [x] **M1 — Workspace & Core Logic (`soft-bmc-core`):**
-  - Scaffold Cargo workspace (`Cargo.toml`, `crates/soft-bmc-core`,
-    `crates/soft-bmc-agent`) and add Rust checks to `.pre-commit-config.yaml` /
+- [x] **M1 — Workspace & Core Logic (`liferaft-core`):**
+  - Scaffold Cargo workspace (`Cargo.toml`, `crates/liferaft-core`,
+    `crates/liferaft-agent`) and add Rust checks to `.pre-commit-config.yaml` /
     `Makefile`.
   - Implement and unit-test Smee-compatible iPXE parser/evaluator (`set`,
     `${var}`, `\`, `:label`, `goto`, `&&`/`||`, `iseq`, `kernel`, multi-`initrd`,
     `imgargs`, `chain`, `boot`).
   - Implement `kexec_file_load` wrapper (`memfd_create`, multi-`initrd`
     concatenation, `SYS_kexec_file_load`, `reboot(KEXEC)`, `no5lvl` check).
-- [x] **M2 — Minimal PID 1 Agent (`soft-bmc-agent`):**
+- [x] **M2 — Minimal PID 1 Agent (`liferaft-agent`):**
   - Implement minimal Linux init (virtual FS mounts, loopback + virtio NIC
     bring-up, `dev` `dropbear` launch, serial banner, minimal HTTP status,
     iPXE fetch + `kexec` trigger).
 - [x] **M3 — Containerized UKI & GPT ESP Disk Builder:**
   - Create `tools/builder/Dockerfile` (multi-arch `aarch64` + `x86_64` support)
     and `scripts/build-uki.sh` + `scripts/build-esp-disk.sh`.
-  - Verify `soft-bmc-dev.efi` and GPT ESP image build cleanly with `systemd-boot`
+  - Verify `liferaft-dev.efi` and GPT ESP image build cleanly with `systemd-boot`
     and zero GRUB.
 - [x] **M4 — QEMU Virtual Target Harness & Mock Smee Server:**
   - Implement `scripts/qemu-run.sh` (supporting `aarch64` HVF/KVM and `x86_64`
     OVMF/KVM/TCG) and `tools/qemu/mock-smee.py`.
-  - Verify UEFI -> `systemd-boot` -> `soft-bmc` UKI boot and dev SSH access in
+  - Verify UEFI -> `systemd-boot` -> `liferaft` UKI boot and dev SSH access in
     QEMU.
 - [x] **M5 — End-to-End `kexec` Validation (Generic Linux + Talos Linux):**
   - Implement `scripts/test-qemu-kexec.sh`.
   - Run and record passing E2E logs for:
-    1. `aarch64` UEFI -> `soft-bmc` UKI -> mock Smee iPXE -> `kexec` ->
+    1. `aarch64` UEFI -> `liferaft` UKI -> mock Smee iPXE -> `kexec` ->
        Generic Linux (Alpine/Debian kernel+initrd).
-    2. `aarch64` UEFI -> `soft-bmc` UKI -> mock Smee iPXE -> `kexec` -> Talos
+    2. `aarch64` UEFI -> `liferaft` UKI -> mock Smee iPXE -> `kexec` -> Talos
        Linux (`arm64` kernel+initramfs).
-    3. `x86_64` OVMF (`no5lvl`) -> `soft-bmc` UKI -> mock Smee iPXE -> `kexec`
+    3. `x86_64` OVMF (`no5lvl`) -> `liferaft` UKI -> mock Smee iPXE -> `kexec`
        -> Talos Linux (`amd64` kernel+initramfs) confirming no LA57 triple-fault.
 - [x] **M6 — Spike Findings & Wiki/ADR Update:**
   - Document observed timings, UKI/initramfs sizes, kernel flags, and any
     edge cases in `doc/development/2026-12-06-qemu-kexec-spike.md` and close
-    `soft-bmc-arch-kexec`.
+    `liferaft-arch-kexec`.
 
 ## Milestones
 
-1. **M1–M2:** Pure-Rust `soft-bmc-core` (iPXE + `kexec`) unit-tested;
-   `soft-bmc-agent` compiles to static `musl` for `aarch64` and `x86_64`.
-2. **M3–M4:** QEMU UEFI virtual target boots `soft-bmc` UKI via `systemd-boot`
+1. **M1–M2:** Pure-Rust `liferaft-core` (iPXE + `kexec`) unit-tested;
+   `liferaft-agent` compiles to static `musl` for `aarch64` and `x86_64`.
+2. **M3–M4:** QEMU UEFI virtual target boots `liferaft` UKI via `systemd-boot`
    with working networking and dev SSH.
 3. **M5–M6:** Automated `scripts/test-qemu-kexec.sh` passes end-to-end against
    both generic Linux and Talos Linux on `aarch64` and `x86_64` OVMF.
@@ -159,7 +159,7 @@ flowchart LR
 
 - `cargo test` passes all unit tests (including real Tinkerbell Smee iPXE
   script fixtures).
-- `make test-qemu-generic` boots QEMU UEFI (`systemd-boot` -> `soft-bmc` UKI,
+- `make test-qemu-generic` boots QEMU UEFI (`systemd-boot` -> `liferaft` UKI,
   no GRUB), fetches iPXE from mock Smee, `kexec_file_load`s into generic Linux,
   and prints target kernel boot marker on serial console.
 - `make test-qemu-talos` boots QEMU UEFI (`aarch64` and `x86_64` OVMF with
@@ -167,8 +167,8 @@ flowchart LR
   Linux, and reaches Talos userspace (`machined` / maintenance mode) without
   triple-faulting.
 - All scripts pass `shellcheck` and all docs pass `pre-commit run --all-files`.
-- QEMU virtual target is documented and reusable for `soft-bmc-arch-crashkernel`
-  and `soft-bmc-arch-lvm`.
+- QEMU virtual target is documented and reusable for `liferaft-arch-crashkernel`
+  and `liferaft-arch-lvm`.
 
 ## Related
 
@@ -176,4 +176,4 @@ flowchart LR
 - [Control Plane Architecture](../architecture/control-plane.md)
 - [ADR-0002: EFI-Only GRUB-less OS-Agnostic Boot and LVM Storage](../decisions/ADR-0002-efi-only-grubless-os-agnostic-boot-and-lvm.md)
 - [Ecosystem Analysis](../development/2026-12-06-ecosystem-analysis.md)
-- `bd` task: `soft-bmc-arch-kexec`
+- `bd` task: `liferaft-arch-kexec`

@@ -1,17 +1,17 @@
-# soft-bmc
+# liferaft
 
 A **Rust**-implemented, Unified Kernel Image (UKI) based software BMC subsystem
 targeting **consumer-grade UEFI hardware without a built-in BMC or BIOS/UEFI
 iPXE support**. Supporting
 both **`amd64` (`x86_64`)** and **`arm64` (`aarch64`)** architectures (with
 Raspberry Pi 5 currently optimized as an initial `arm64` test platform),
-`soft-bmc` delivers a modern **EFI + iPXE only** (GRUB-less) boot solution:
+`liferaft` delivers a modern **EFI + iPXE only** (GRUB-less) boot solution:
 it acts as the uniform initial boot target, handles **LVM drive partitioning,
 OS positioning, and resizing** via a generic template, fronts iPXE to `kexec`
 into **any compatible Linux** served by an iPXE server (with **Talos Linux**
 targeted as a first-class example Kubernetes node OS), and registers itself as
 the Linux **crash kernel** (`kexec -p`) so that a main-OS kernel panic returns
-control directly to `soft-bmc`.
+control directly to `liferaft`.
 
 We use **SSH** in dev mode by default and an authenticated **REST API** (with a
 dedicated CLI client) in production by default, following the Talos pattern.
@@ -28,7 +28,7 @@ and `arm64` UEFI hardware.
 Power-on / Reboot (UEFI, GRUB-less: amd64 / arm64)
        │
        ▼
- soft-bmc UKI (Rust) ◄──────────────────────────┐
+ liferaft UKI (Rust) ◄──────────────────────────┐
  (REST API + CLI in prod · SSH in dev)          │
    │                                            │
    ├─► generic LVM template                     │ crash kernel (kexec -p)
@@ -52,7 +52,7 @@ make lint
 make test-qemu-generic ARCH=aarch64
 make test-qemu-talos   ARCH=aarch64
 
-# E2E panic-to-soft-bmc crash-kernel recovery (aarch64 or x86_64)
+# E2E panic-to-liferaft crash-kernel recovery (aarch64 or x86_64)
 make test-qemu-crash-generic ARCH=aarch64 CRASHKERNEL=256M
 make test-qemu-crash-talos   ARCH=x86_64  CRASHKERNEL=128M
 
@@ -75,7 +75,7 @@ LLM Wiki under [`doc/`](doc/index.md):
 - [Status](doc/status.md) — current snapshot (cross-linked with `bd`)
 - [Decisions](doc/decisions/README.md) — ADRs (`ADR-0001`, `ADR-0002`)
 - [Considerations](doc/considerations/boot-crash-and-capi-risks.md) — open architectural risks and Phase 0 spikes
-- [System Architecture](doc/architecture/system-overview.md) & [Control Plane](doc/architecture/control-plane.md) — topology, Rust crates, dev/prod profiles, REST API + `soft-bmc-ctl`
+- [System Architecture](doc/architecture/system-overview.md) & [Control Plane](doc/architecture/control-plane.md) — topology, Rust crates, dev/prod profiles, REST API + `liferaft-ctl`
 - [QEMU UEFI & `kexec` Spike](doc/development/2026-12-06-qemu-kexec-spike.md) — E2E EFI-only iPXE/`kexec` results (`aarch64` & `x86_64`)
 - [Crash-Kernel Recovery Spike](doc/development/2026-12-07-crashkernel-spike.md) — `rdinit` pre-init `KEXEC_FILE_ON_CRASH` and `crashkernel=` RAM sweep
 - [LVM Storage Template Spike](doc/development/2026-12-07-lvm-storage-spike.md) — declarative LVM engine, OS positioning, safe resize & Talos hybrid GPT+LVM

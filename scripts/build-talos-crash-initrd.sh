@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Layer soft-bmc-crashloader into a Talos Linux initramfs as a Talos
-# ExtensionService (/usr/local/etc/containers/soft-bmc-crashloader.yaml)
+# Layer liferaft-crashloader into a Talos Linux initramfs as a Talos
+# ExtensionService (/usr/local/etc/containers/liferaft-crashloader.yaml)
 # for end-to-end crash-kernel verification in QEMU UEFI.
 #
 # Usage:
@@ -19,12 +19,12 @@ case "${ARCH}" in
   aarch64)
     TALOS_ARCH="arm64"
     DOCKER_PLATFORM="linux/arm64"
-    BUILDER_IMAGE="soft-bmc-builder:aarch64"
+    BUILDER_IMAGE="liferaft-builder:aarch64"
     ;;
   x86_64)
     TALOS_ARCH="amd64"
     DOCKER_PLATFORM="linux/amd64"
-    BUILDER_IMAGE="soft-bmc-builder:x86_64"
+    BUILDER_IMAGE="liferaft-builder:x86_64"
     ;;
   *)
     echo "Unsupported ARCH: ${ARCH} (expected aarch64 or x86_64)" >&2
@@ -32,8 +32,8 @@ case "${ARCH}" in
     ;;
 esac
 
-if [ ! -f "${BUILD_DIR}/soft-bmc-crashloader" ]; then
-  echo "Missing ${BUILD_DIR}/soft-bmc-crashloader — run ./scripts/build-uki.sh ${ARCH} first" >&2
+if [ ! -f "${BUILD_DIR}/liferaft-crashloader" ]; then
+  echo "Missing ${BUILD_DIR}/liferaft-crashloader — run ./scripts/build-uki.sh ${ARCH} first" >&2
   exit 1
 fi
 
@@ -50,7 +50,7 @@ done
 
 cp -f "${CACHE_DIR}/vmlinuz-${TALOS_ARCH}" "${OUT_DIR}/vmlinuz-${TALOS_ARCH}"
 
-echo "==> Layering soft-bmc-crashloader ExtensionService into Talos ${TALOS_VERSION} (${TALOS_ARCH})..."
+echo "==> Layering liferaft-crashloader ExtensionService into Talos ${TALOS_VERSION} (${TALOS_ARCH})..."
 docker run --rm --platform "${DOCKER_PLATFORM}" \
   -v "${REPO_ROOT}:/workspace" \
   -e "ARCH=${ARCH}" \
@@ -68,16 +68,16 @@ docker run --rm --platform "${DOCKER_PLATFORM}" \
     unsquashfs -no-xattrs -q -d "${WORK}/rootfs" rootfs.sqsh
     rm -f rootfs.sqsh
 
-    EXT_ROOT="${WORK}/rootfs/usr/local/lib/containers/soft-bmc-crashloader"
+    EXT_ROOT="${WORK}/rootfs/usr/local/lib/containers/liferaft-crashloader"
     EXT_CFG_DIR="${WORK}/rootfs/usr/local/etc/containers"
     mkdir -p "${EXT_ROOT}" "${EXT_ROOT}/dev" "${EXT_ROOT}/proc" "${EXT_ROOT}/sys" "${EXT_ROOT}/run" "${EXT_CFG_DIR}"
 
-    install -m 0755 "/workspace/build/${ARCH}/soft-bmc-crashloader" "${EXT_ROOT}/soft-bmc-crashloader"
+    install -m 0755 "/workspace/build/${ARCH}/liferaft-crashloader" "${EXT_ROOT}/liferaft-crashloader"
 
-    cat > "${EXT_CFG_DIR}/soft-bmc-crashloader.yaml" <<YAML
-name: soft-bmc-crashloader
+    cat > "${EXT_CFG_DIR}/liferaft-crashloader.yaml" <<YAML
+name: liferaft-crashloader
 container:
-  entrypoint: ./soft-bmc-crashloader
+  entrypoint: ./liferaft-crashloader
   args:
     - --verify-and-crash-test
   security:

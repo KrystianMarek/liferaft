@@ -3,8 +3,8 @@
 ## Purpose
 
 Build, customize, and flash a `dd`-able, EFI-only, GRUB-less USB installer
-image (`build/<arch>/soft-bmc-usb-<profile>.img`) that destructively flushes
-the target machine's internal drive, installs `soft-bmc` onto a protected
+image (`build/<arch>/liferaft-usb-<profile>.img`) that destructively flushes
+the target machine's internal drive, installs `liferaft` onto a protected
 Partition 1 FAT32 ESP with SHA-256 verification, and auto-reboots into the
 newly installed internal ESP.
 
@@ -34,34 +34,34 @@ command: `./scripts/build-usb.sh`).
 
 ```bash
 # Optional: stage production mTLS PKI (ca.crt, node.crt, node.key) onto the USB ESP
-# Required when building PROFILE=prod unless SOFT_BMC_ALLOW_NO_PKI_IMAGE=1
-# export SOFT_BMC_PKI_DIR=".secret/pki/node-01"
-# export SOFT_BMC_EMBED_PKI=0   # set 1 to embed into initramfs instead of USB ESP
+# Required when building PROFILE=prod unless LIFERAFT_ALLOW_NO_PKI_IMAGE=1
+# export LIFERAFT_PKI_DIR=".secret/pki/node-01"
+# export LIFERAFT_EMBED_PKI=0   # set 1 to embed into initramfs instead of USB ESP
 
 # Optional: embed an SSH public key for key-only Dropbear SSH in dev mode
-export SOFT_BMC_SSH_AUTHORIZED_KEYS="$HOME/.ssh/id_ed25519.pub"
+export LIFERAFT_SSH_AUTHORIZED_KEYS="$HOME/.ssh/id_ed25519.pub"
 
 # Optional: inject gitignored Wi-Fi credentials (NETWORK=... / NETWORK_KEY=...)
-# export SOFT_BMC_WIFI_FILE=".secret/wifi"
+# export LIFERAFT_WIFI_FILE=".secret/wifi"
 
 # Destructive USB auto-installer guard (build-time gate):
 #   1 (default) = show destructive warning screen and wait for Enter (tty0 or serial)
-#   0           = unattended auto-flash after SOFT_BMC_USB_INSTALL_COUNTDOWN_SECS (default 5s)
-export SOFT_BMC_USB_INSTALL_GUARD=1
+#   0           = unattended auto-flash after LIFERAFT_USB_INSTALL_COUNTDOWN_SECS (default 5s)
+export LIFERAFT_USB_INSTALL_GUARD=1
 # Optional multi-disk target pin (auto-selects when exactly one internal disk exists):
-# export SOFT_BMC_USB_INSTALL_DISK="/dev/nvme0n1"
-# export SOFT_BMC_USB_INSTALL_ESP_MIB=512
+# export LIFERAFT_USB_INSTALL_DISK="/dev/nvme0n1"
+# export LIFERAFT_USB_INSTALL_ESP_MIB=512
 
-# Optional: pre-populate an iPXE URL (defaults to wait mode SOFTBMC_WAIT=1)
-# export SOFT_BMC_IPXE_URL="http://192.0.2.10:8080/auto.ipxe"
+# Optional: pre-populate an iPXE URL (defaults to wait mode LIFERAFT_WAIT=1)
+# export LIFERAFT_IPXE_URL="http://192.0.2.10:8080/auto.ipxe"
 
 make build-usb ARCH=x86_64
 # Production mTLS unattended auto-flash USB image:
-# PROFILE=prod SOFT_BMC_USB_INSTALL_GUARD=0 SOFT_BMC_PKI_DIR=".secret/pki/node-01" make build-usb ARCH=x86_64
+# PROFILE=prod LIFERAFT_USB_INSTALL_GUARD=0 LIFERAFT_PKI_DIR=".secret/pki/node-01" make build-usb ARCH=x86_64
 ```
 
-Output: `build/x86_64/soft-bmc-usb-dev.img` (~520 MiB raw GPT image with a
-single `512 MiB` 4 KiB-cluster FAT32 ESP labeled `SOFTBMC-USB` / `SOFTBMCUSB`).
+Output: `build/x86_64/liferaft-usb-dev.img` (~520 MiB raw GPT image with a
+single `512 MiB` 4 KiB-cluster FAT32 ESP labeled `LIFERAFT-USB` / `LIFERAFTUSB`).
 
 ### Step 2 — Verify in QEMU UEFI (Recommended Before Flashing)
 
@@ -87,9 +87,9 @@ read-back, and ejects cleanly):
 ./scripts/flash-usb.sh --arch x86_64 --profile dev
 
 # Or rebuild the latest bare-metal image and flash in one command
-SOFT_BMC_SSH_AUTHORIZED_KEYS="$HOME/.ssh/id_ed25519.pub" \
-SOFT_BMC_WIFI_FILE=".secret/wifi" \
-SOFT_BMC_ALLOW_INSECURE_DEV_API=1 \
+LIFERAFT_SSH_AUTHORIZED_KEYS="$HOME/.ssh/id_ed25519.pub" \
+LIFERAFT_WIFI_FILE=".secret/wifi" \
+LIFERAFT_ALLOW_INSECURE_DEV_API=1 \
   ./scripts/flash-usb.sh --arch x86_64 --profile dev --build
 ```
 
@@ -99,30 +99,30 @@ least as large as the image before writing.
 
 ### Step 4 — Customize Runtime Config Without Rebuilding (Optional)
 
-Re-mount the `SOFTBMCUSB` FAT32 partition on macOS or Linux and edit:
+Re-mount the `LIFERAFTUSB` FAT32 partition on macOS or Linux and edit:
 
-- `/soft-bmc/config.env`:
-  - `SOFTBMC_USB_INSTALL_GUARD=1` (require Enter before wiping) or `0`
-    (unattended auto-flash after `SOFTBMC_USB_INSTALL_COUNTDOWN_SECS`)
-  - Optional `SOFTBMC_INSTALL_DISK=/dev/nvme0n1` (required only when a host has
-    multiple internal non-USB disks) and `SOFTBMC_INSTALL_ESP_MIB=512`
-  - `SOFTBMC_WAIT=1` (stay in BMC control mode after internal NVMe boot) or
-    `SOFTBMC_WAIT=0` (auto-chain iPXE immediately on internal boot)
-  - `SOFTBMC_IPXE_URL="http://<smee-host>:8080/auto.ipxe"`
-  - Optional static networking: `SOFTBMC_STATIC_IP`, `SOFTBMC_GATEWAY`,
-    `SOFTBMC_DNS`
-- `/soft-bmc/authorized_keys`:
+- `/liferaft/config.env`:
+  - `LIFERAFT_USB_INSTALL_GUARD=1` (require Enter before wiping) or `0`
+    (unattended auto-flash after `LIFERAFT_USB_INSTALL_COUNTDOWN_SECS`)
+  - Optional `LIFERAFT_INSTALL_DISK=/dev/nvme0n1` (required only when a host has
+    multiple internal non-USB disks) and `LIFERAFT_INSTALL_ESP_MIB=512`
+  - `LIFERAFT_WAIT=1` (stay in BMC control mode after internal NVMe boot) or
+    `LIFERAFT_WAIT=0` (auto-chain iPXE immediately on internal boot)
+  - `LIFERAFT_IPXE_URL="http://<smee-host>:8080/auto.ipxe"`
+  - Optional static networking: `LIFERAFT_STATIC_IP`, `LIFERAFT_GATEWAY`,
+    `LIFERAFT_DNS`
+- `/liferaft/authorized_keys`:
   - One or more OpenSSH public keys. When present in the `dev` profile,
     Dropbear enforces key-only authentication (`-s -g`) and rejects password
     logins.
-- `/soft-bmc/wifi.env` (optional, for Wi-Fi-only hosts):
+- `/liferaft/wifi.env` (optional, for Wi-Fi-only hosts):
   - Key-value Wi-Fi credentials (`NETWORK=<ssid>` / `NETWORK_KEY=<psk>` or
-    `SOFTBMC_WIFI_SSID=<ssid>` / `SOFTBMC_WIFI_PSK=<psk>`, plus optional
-    `SOFTBMC_WIFI_COUNTRY=<CC>`). Wired Ethernet is always preferred when
-    link carrier is present; when no wired link is available, `soft-bmc`
+    `LIFERAFT_WIFI_SSID=<ssid>` / `LIFERAFT_WIFI_PSK=<psk>`, plus optional
+    `LIFERAFT_WIFI_COUNTRY=<CC>`). Wired Ethernet is always preferred when
+    link carrier is present; when no wired link is available, `liferaft`
     automatically unblocks `rfkill`, associates via `wpa_supplicant`, and runs
     DHCP (or applies static IP overrides). You may also place a raw
-    `/soft-bmc/wpa_supplicant.conf` for custom networks.
+    `/liferaft/wpa_supplicant.conf` for custom networks.
 
 Eject cleanly (`diskutil eject /dev/diskN` on macOS or `sudo sync && sudo
 umount` on Linux).
@@ -135,31 +135,31 @@ umount` on Linux).
    stick.
 3. Open the UEFI boot menu (for example `F12`, `F11`, or `Esc` depending on
    vendor) and select the USB drive.
-4. `soft-bmc` immediately enters the **`SOFT-BMC USB INSTALLER [DESTRUCTIVE]`**
+4. `liferaft` immediately enters the **`LIFERAFT USB INSTALLER [DESTRUCTIVE]`**
    screen on `tty0` and serial, listing the source USB stick, selected internal
    target drive, and any existing partitions/VGs that will be erased:
-   - With `SOFT_BMC_USB_INSTALL_GUARD=1` (default): review the target drive
+   - With `LIFERAFT_USB_INSTALL_GUARD=1` (default): review the target drive
      and press **Enter** on the local keyboard or serial console to erase and
      install (or power off to abort without writing anything).
-   - With `SOFT_BMC_USB_INSTALL_GUARD=0`: unattended mode counts down
-     `SOFT_BMC_USB_INSTALL_COUNTDOWN_SECS` (default 5s) and proceeds
+   - With `LIFERAFT_USB_INSTALL_GUARD=0`: unattended mode counts down
+     `LIFERAFT_USB_INSTALL_COUNTDOWN_SECS` (default 5s) and proceeds
      automatically.
 5. The installer zaps existing partition headers/GPT, creates Partition 1 FAT32
-   ESP (`512 MiB`), copies `systemd-boot`, the `soft-bmc` UKI, runtime
+   ESP (`512 MiB`), copies `systemd-boot`, the `liferaft` UKI, runtime
    `config.env`, and staged `authorized_keys` / `wifi.env` / `pki/*`, verifies
    every file and the raw ESP SHA-256, displays
-   **`SOFT-BMC USB INSTALL COMPLETE [VERIFIED]`**, and **auto-reboots** in 5s.
+   **`LIFERAFT USB INSTALL COMPLETE [VERIFIED]`**, and **auto-reboots** in 5s.
    Unplug the USB stick during reboot if firmware prefers USB over internal
    NVMe.
 6. If zero internal disks or multiple ambiguous internal disks exist (without
-   `SOFTBMC_INSTALL_DISK`), the installer fails closed without writing to any
-   disk, displays **`SOFT-BMC USB INSTALLER [BLOCKED / DIAGNOSTICS]`**, and
+   `LIFERAFT_INSTALL_DISK`), the installer fails closed without writing to any
+   disk, displays **`LIFERAFT USB INSTALLER [BLOCKED / DIAGNOSTICS]`**, and
    brings up network + dev SSH for inspection.
 
 ## Verification (After Rebooting into Internal ESP)
 
 1. Confirm the local display (`tty0`) / serial console now shows the distinct
-   **`SOFT-BMC READY [INTERNAL ESP — PROTECTED]`** banner with
+   **`LIFERAFT READY [INTERNAL ESP — PROTECTED]`** banner with
    `booted_disk=/dev/nvme0n1`, IPv4 address, MAC address, and API/SSH status.
 2. Query the status and storage API from an operator workstation:
 
@@ -180,13 +180,13 @@ umount` on Linux).
 
 ## In-Place Partition 1 ESP UKI Upgrade (Preserve Workload Partitions)
 
-Once a host is already running `soft-bmc` from its internal Partition 1 ESP and
-holds provisioned workload partitions (`SOFTBMC-BOOT`, `META`, `STATE`,
+Once a host is already running `liferaft` from its internal Partition 1 ESP and
+holds provisioned workload partitions (`LIFERAFT-BOOT`, `META`, `STATE`,
 `EPHEMERAL`, or LVM PVs), **do not** boot the destructive USB installer to
 upgrade the UKI. Instead, replace only the UKI file on Partition 1 ESP in place:
 
 1. Build or obtain the target UKI (for example
-   `build/x86_64/soft-bmc-baremetal-dev.efi`) and record its SHA-256 checksum.
+   `build/x86_64/liferaft-baremetal-dev.efi`) and record its SHA-256 checksum.
 2. From a `dev` SSH session on the host (or a rescue shell), mount Partition 1
    ESP read-write (example assumes `/dev/nvme0n1p1`):
 
@@ -196,31 +196,31 @@ upgrade the UKI. Instead, replace only the UKI file on Partition 1 ESP in place:
    ```
 
 3. Back up the existing UKI **outside** `EFI/Linux/` (so `systemd-boot`'s
-   `default soft-bmc-*.efi` glob does not match the backup), copy the new UKI
+   `default liferaft-*.efi` glob does not match the backup), copy the new UKI
    to a temporary name, verify its SHA-256, and atomically move it into place:
 
    ```bash
-   cp -f /mnt/esp/EFI/Linux/soft-bmc-baremetal-dev.efi /mnt/esp/soft-bmc/soft-bmc-baremetal-dev.efi.bak
-   # Transfer new UKI to /mnt/esp/EFI/Linux/soft-bmc-baremetal-dev.efi.new (e.g. via scp/curl)
-   sha256sum /mnt/esp/EFI/Linux/soft-bmc-baremetal-dev.efi.new
-   mv -f /mnt/esp/EFI/Linux/soft-bmc-baremetal-dev.efi.new /mnt/esp/EFI/Linux/soft-bmc-baremetal-dev.efi
+   cp -f /mnt/esp/EFI/Linux/liferaft-baremetal-dev.efi /mnt/esp/liferaft/liferaft-baremetal-dev.efi.bak
+   # Transfer new UKI to /mnt/esp/EFI/Linux/liferaft-baremetal-dev.efi.new (e.g. via scp/curl)
+   sha256sum /mnt/esp/EFI/Linux/liferaft-baremetal-dev.efi.new
+   mv -f /mnt/esp/EFI/Linux/liferaft-baremetal-dev.efi.new /mnt/esp/EFI/Linux/liferaft-baremetal-dev.efi
    sync
    umount /mnt/esp
    ```
 
 4. Reboot cleanly via `POST /v1/power/reset` (`{"action":"reboot"}`) or
-   `reboot -f`. Existing `/soft-bmc/config.env`, `/soft-bmc/boot-config.json`,
-   `/soft-bmc/authorized_keys`, `/soft-bmc/wifi.env`, `/soft-bmc/pki/*`, and
-   all non-ESP partitions (`SOFTBMC-BOOT`, `META`, `STATE`, `EPHEMERAL`)
+   `reboot -f`. Existing `/liferaft/config.env`, `/liferaft/boot-config.json`,
+   `/liferaft/authorized_keys`, `/liferaft/wifi.env`, `/liferaft/pki/*`, and
+   all non-ESP partitions (`LIFERAFT-BOOT`, `META`, `STATE`, `EPHEMERAL`)
    remain untouched.
 
 ## Rollback
 
-With `SOFT_BMC_USB_INSTALL_GUARD=1`, powering off or unplugging the USB stick
+With `LIFERAFT_USB_INSTALL_GUARD=1`, powering off or unplugging the USB stick
 **before pressing Enter** leaves the internal drive completely untouched. Once
-Enter is pressed (or with `SOFT_BMC_USB_INSTALL_GUARD=0` after the countdown),
+Enter is pressed (or with `LIFERAFT_USB_INSTALL_GUARD=0` after the countdown),
 the internal drive is intentionally wiped and replaced with the clean
-`soft-bmc` Partition 1 ESP.
+`liferaft` Partition 1 ESP.
 
 ## Gotchas
 
@@ -228,7 +228,7 @@ the internal drive is intentionally wiped and replaced with the clean
   implementations silently skip small (~100 MiB) 512-byte-cluster FAT32 ESPs on
   large USB drives. The `512 MiB` 4 KiB-cluster ESP layout avoids this quirk.
 - **No physical serial port:** The bare-metal UKI passes both `console=tty0`
-  and `console=ttyS0,115200` (or `ttyAMA0` on `aarch64`), and `soft-bmc-agent`
+  and `console=ttyS0,115200` (or `ttyAMA0` on `aarch64`), and `liferaft-agent`
   writes its status banner directly to `/dev/tty0` as well as stdout so
   laptops and desktops without RS-232 always display the node IP and MAC on
   screen.
@@ -236,7 +236,7 @@ the internal drive is intentionally wiped and replaced with the clean
   `amdgpu` by default and relies on UEFI `simpledrm`/`efifb` for console output
   so discrete GPUs remain clean for VFIO passthrough.
 - **Cable plugged in late:** If DHCP does not obtain a lease during initial
-  boot, `soft-bmc-agent` continues retrying DHCP in the background every 15
+  boot, `liferaft-agent` continues retrying DHCP in the background every 15
   seconds across all carrier-up wired interfaces and refreshes the `tty0`
   banner once a lease arrives.
 

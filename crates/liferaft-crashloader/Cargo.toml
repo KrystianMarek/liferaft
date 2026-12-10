@@ -1,5 +1,5 @@
 [package]
-name = "soft-bmc-crashloader"
+name = "liferaft-crashloader"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -7,7 +7,7 @@ license.workspace = true
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-soft-bmc-core = { path = "../soft-bmc-core" }
+liferaft-core = { path = "../liferaft-core" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"

@@ -1,17 +1,17 @@
-use serde::Serialize;
-use soft_bmc_core::cpio::{build_newc_archive, CpioFile};
-use soft_bmc_core::esp::{
+use liferaft_core::cpio::{build_newc_archive, CpioFile};
+use liferaft_core::esp::{
     discover_esp_device_with_retry, find_uki_in_esp, find_uki_in_existing_mounts, mount_vfat_ro,
     unmount_path,
 };
-use soft_bmc_core::kexec::{
+use liferaft_core::kexec::{
     build_crash_cmdline, crash_reserved_bytes, is_crash_kernel_loaded, kexec_file_load_crash,
 };
-use soft_bmc_core::uki::extract_uki;
+use liferaft_core::uki::extract_uki;
+use serde::Serialize;
 use std::path::{Path, PathBuf};
 
 #[cfg(target_os = "linux")]
-const PREINIT_EMBEDDED_UKI: &str = "/soft-bmc-crash.efi";
+const PREINIT_EMBEDDED_UKI: &str = "/liferaft-crash.efi";
 
 #[derive(Debug, Default)]
 struct Args {
@@ -37,7 +37,7 @@ struct DefaultCrashContext {
 
 fn parse_args() -> Result<Args, String> {
     let mut args = Args {
-        esp_mount: PathBuf::from("/run/soft-bmc-esp"),
+        esp_mount: PathBuf::from("/run/liferaft-esp"),
         ..Args::default()
     };
     let mut it = std::env::args().skip(1);
@@ -74,7 +74,7 @@ fn parse_args() -> Result<Args, String> {
             }
             "--help" | "-h" => {
                 println!(
-                    "Usage: soft-bmc-crashloader [--uki-path PATH] [--esp-device DEV] [--esp-mount DIR] [--context-json JSON] [--extra-cmdline ARGS] [--keep-mounted] [--allow-crash-test] [--verify-and-crash-test]"
+                    "Usage: liferaft-crashloader [--uki-path PATH] [--esp-device DEV] [--esp-mount DIR] [--context-json JSON] [--extra-cmdline ARGS] [--keep-mounted] [--allow-crash-test] [--verify-and-crash-test]"
                 );
                 std::process::exit(0);
             }
@@ -91,18 +91,18 @@ fn main() {
     }
 
     if let Err(err) = run() {
-        eprintln!("[SOFT-BMC-CRASHLOADER] ERROR {err}");
+        eprintln!("[LIFERAFT-CRASHLOADER] ERROR {err}");
         std::process::exit(1);
     }
 }
 
 fn is_preinit_invocation() -> bool {
     let argv0 = std::env::args().next().unwrap_or_default();
-    argv0.ends_with("soft-bmc-preinit")
+    argv0.ends_with("liferaft-preinit")
 }
 
-/// PID 1 pre-init entrypoint (`rdinit=/soft-bmc-preinit`) injected by
-/// `soft-bmc-agent` at kexec time. Arms `KEXEC_FILE_ON_CRASH` before the target
+/// PID 1 pre-init entrypoint (`rdinit=/liferaft-preinit`) injected by
+/// `liferaft-agent` at kexec time. Arms `KEXEC_FILE_ON_CRASH` before the target
 /// OS init drops `CAP_SYS_BOOT`, cleans up all temporary files/mounts, and
 /// hands PID 1 seamlessly to `/init`.
 #[cfg(target_os = "linux")]
@@ -115,7 +115,7 @@ fn run_preinit() {
     let _ = mount_pseudo("proc", "/proc", "proc");
     let _ = mount_pseudo("sysfs", "/sys", "sysfs");
 
-    println!("[SOFT-BMC-CRASHLOADER] PREINIT pid=1 arming crash kernel before /init");
+    println!("[LIFERAFT-CRASHLOADER] PREINIT pid=1 arming crash kernel before /init");
 
     let uki_override = if Path::new(PREINIT_EMBEDDED_UKI).exists() {
         Some(PathBuf::from(PREINIT_EMBEDDED_UKI))
@@ -125,19 +125,19 @@ fn run_preinit() {
 
     let args = Args {
         uki_path: uki_override,
-        esp_mount: PathBuf::from("/run/soft-bmc-esp"),
+        esp_mount: PathBuf::from("/run/liferaft-esp"),
         ..Args::default()
     };
 
     if let Err(err) = run_with_args(&args) {
         eprintln!(
-            "[SOFT-BMC-CRASHLOADER] WARN preinit arm failed (continuing boot to /init): {err}"
+            "[LIFERAFT-CRASHLOADER] WARN preinit arm failed (continuing boot to /init): {err}"
         );
     }
 
     // Reclaim initramfs RAM immediately before the target OS /init starts.
     let _ = std::fs::remove_file(PREINIT_EMBEDDED_UKI);
-    let _ = std::fs::remove_file("/soft-bmc-preinit");
+    let _ = std::fs::remove_file("/liferaft-preinit");
 
     let _ = std::io::stdout().flush();
     let _ = std::io::stderr().flush();
@@ -157,13 +157,13 @@ fn run_preinit() {
         libc::execv(init_path.as_ptr(), argv.as_ptr());
     }
     let err = std::io::Error::last_os_error();
-    eprintln!("[SOFT-BMC-CRASHLOADER] ERROR execv(/init) failed: {err}");
+    eprintln!("[LIFERAFT-CRASHLOADER] ERROR execv(/init) failed: {err}");
     std::process::exit(1);
 }
 
 #[cfg(not(target_os = "linux"))]
 fn run_preinit() {
-    eprintln!("[SOFT-BMC-CRASHLOADER] ERROR preinit mode is only supported on Linux");
+    eprintln!("[LIFERAFT-CRASHLOADER] ERROR preinit mode is only supported on Linux");
     std::process::exit(1);
 }
 
@@ -202,9 +202,9 @@ fn run() -> Result<(), String> {
         }
         let reserved = crash_reserved_bytes().unwrap_or(0);
         println!(
-            "[SOFT-BMC-CRASHLOADER] VERIFIED_ARMED_IN_USERSPACE kexec_crash_loaded=1 crash_reserved_bytes={reserved}"
+            "[LIFERAFT-CRASHLOADER] VERIFIED_ARMED_IN_USERSPACE kexec_crash_loaded=1 crash_reserved_bytes={reserved}"
         );
-        if cmdline_has_flag("softbmc.crash_test=1") {
+        if cmdline_has_flag("liferaft.crash_test=1") {
             trigger_sysrq_crash()?;
         }
         return Ok(());
@@ -212,7 +212,7 @@ fn run() -> Result<(), String> {
 
     run_with_args(&args)?;
 
-    if args.allow_crash_test && cmdline_has_flag("softbmc.crash_test=1") {
+    if args.allow_crash_test && cmdline_has_flag("liferaft.crash_test=1") {
         trigger_sysrq_crash()?;
     }
 
@@ -228,7 +228,7 @@ fn run_with_args(args: &Args) -> Result<(), String> {
                 .to_string(),
         );
     }
-    println!("[SOFT-BMC-CRASHLOADER] RESERVED crash_reserved_bytes={reserved}");
+    println!("[LIFERAFT-CRASHLOADER] RESERVED crash_reserved_bytes={reserved}");
 
     let mut mounted_here: Option<PathBuf> = None;
     let uki_path = if let Some(p) = args.uki_path.clone() {
@@ -242,7 +242,7 @@ fn run_with_args(args: &Args) -> Result<(), String> {
                 .ok_or_else(|| "could not locate GPT EFI System Partition device".to_string())?,
         };
         println!(
-            "[SOFT-BMC-CRASHLOADER] MOUNT_ESP dev={} mount={}",
+            "[LIFERAFT-CRASHLOADER] MOUNT_ESP dev={} mount={}",
             dev.display(),
             args.esp_mount.display()
         );
@@ -250,7 +250,7 @@ fn run_with_args(args: &Args) -> Result<(), String> {
         mounted_here = Some(args.esp_mount.clone());
         find_uki_in_esp(&args.esp_mount).ok_or_else(|| {
             format!(
-                "no soft-bmc UKI found under {}/EFI/Linux",
+                "no liferaft UKI found under {}/EFI/Linux",
                 args.esp_mount.display()
             )
         })?
@@ -275,7 +275,7 @@ fn cmdline_has_flag(flag: &str) -> bool {
 
 fn trigger_sysrq_crash() -> Result<(), String> {
     use std::io::Write;
-    println!("[SOFT-BMC-CRASHLOADER] TRIGGERING_KERNEL_PANIC (sysrq c)");
+    println!("[LIFERAFT-CRASHLOADER] TRIGGERING_KERNEL_PANIC (sysrq c)");
     let _ = std::io::stdout().flush();
     std::thread::sleep(std::time::Duration::from_secs(1));
     let _ = std::fs::write("/proc/sys/kernel/sysrq", b"1");
@@ -296,7 +296,7 @@ fn arm_from_uki(uki_path: &Path, reserved: u64, args: &Args) -> Result<(), Strin
         Some(raw) => raw.as_bytes().to_vec(),
         None => {
             let ctx = DefaultCrashContext {
-                armed_by: "soft-bmc-crashloader",
+                armed_by: "liferaft-crashloader",
                 arch: std::env::consts::ARCH,
                 uki_path: uki_path.display().to_string(),
                 source_os: detect_source_os(),
@@ -311,7 +311,7 @@ fn arm_from_uki(uki_path: &Path, reserved: u64, args: &Args) -> Result<(), Strin
     };
 
     let overlay_cpio = build_newc_archive(&[CpioFile {
-        path: "etc/soft-bmc/crash-context.json",
+        path: "etc/liferaft/crash-context.json",
         mode: 0o644,
         data: &context_bytes,
     }]);
@@ -329,7 +329,7 @@ fn arm_from_uki(uki_path: &Path, reserved: u64, args: &Args) -> Result<(), Strin
     }
 
     println!(
-        "[SOFT-BMC-CRASHLOADER] ARMED uki={} normalized_kernel_bytes={} initrd_bytes={} overlay_bytes={} crash_reserved_bytes={} kexec_crash_loaded=1 cmdline={}",
+        "[LIFERAFT-CRASHLOADER] ARMED uki={} normalized_kernel_bytes={} initrd_bytes={} overlay_bytes={} crash_reserved_bytes={} kexec_crash_loaded=1 cmdline={}",
         uki_path.display(),
         normalized_kernel_len,
         initrd_len,

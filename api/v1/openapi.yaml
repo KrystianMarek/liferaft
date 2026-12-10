@@ -1,10 +1,10 @@
 openapi: 3.1.0
 info:
-  title: soft-bmc Control Plane API
+  title: liferaft Control Plane API
   version: 1.0.0
   description: >
     Versioned HTTP/HTTPS-mTLS control plane API served on port 8443 by
-    soft-bmc-agent inside the EFI-only soft-bmc Unified Kernel Image (UKI).
+    liferaft-agent inside the EFI-only liferaft Unified Kernel Image (UKI).
     Production deployments require HTTPS with mutual TLS and X.509 subject OU
     role-based access control (readonly, bmc-automation, admin).
 servers:
@@ -19,8 +19,8 @@ components:
     mtlsClientCert:
       type: mutualTLS
       description: >
-        Client X.509 certificate signed by the node trust anchor (/soft-bmc/pki/ca.crt
-        or embedded /etc/soft-bmc/pki/ca.crt) carrying exactly one recognized role OU:
+        Client X.509 certificate signed by the node trust anchor (/liferaft/pki/ca.crt
+        or embedded /etc/liferaft/pki/ca.crt) carrying exactly one recognized role OU:
         readonly, bmc-automation, or admin.
   parameters:
     ConfirmQuery:
@@ -30,7 +30,7 @@ components:
       schema:
         type: boolean
         default: false
-      description: "Set true (or header X-Soft-BMC-Confirm: true) to execute live mutations."
+      description: "Set true (or header X-Liferaft-Confirm: true) to execute live mutations."
     StateDigestQuery:
       name: state_digest
       in: query
@@ -273,7 +273,7 @@ paths:
   /v1/healthz:
     get:
       summary: Fast non-blocking liveness probe
-      x-soft-bmc-role: readonly
+      x-liferaft-role: readonly
       responses:
         '200':
           description: Agent listener is alive
@@ -290,7 +290,7 @@ paths:
   /v1/capabilities:
     get:
       summary: Machine-readable API contract, limits, roles, and feature discovery
-      x-soft-bmc-role: readonly
+      x-liferaft-role: readonly
       responses:
         '200':
           description: Capabilities document
@@ -301,7 +301,7 @@ paths:
   /v1/status:
     get:
       summary: Observed agent, boot-media, network, and boot lifecycle status
-      x-soft-bmc-role: readonly
+      x-liferaft-role: readonly
       responses:
         '200':
           description: AgentStatus JSON
@@ -312,7 +312,7 @@ paths:
   /v1/boot/status:
     get:
       summary: Observed boot, Smee probe, countdown, and kexec transition state
-      x-soft-bmc-role: readonly
+      x-liferaft-role: readonly
       responses:
         '200':
           description: BootStatus JSON
@@ -322,14 +322,14 @@ paths:
                 $ref: '#/components/schemas/BootStatus'
   /v1/boot/config:
     get:
-      summary: Read active persistent boot configuration (/soft-bmc/boot-config.json)
-      x-soft-bmc-role: readonly
+      summary: Read active persistent boot configuration (/liferaft/boot-config.json)
+      x-liferaft-role: readonly
       responses:
         '200':
           description: Active BootConfig JSON and persistence status
     put:
-      summary: Atomically persist boot configuration to ESP /soft-bmc/boot-config.json
-      x-soft-bmc-role: admin
+      summary: Atomically persist boot configuration to ESP /liferaft/boot-config.json
+      x-liferaft-role: admin
       requestBody:
         required: true
         content:
@@ -366,7 +366,7 @@ paths:
   /v1/boot/targets:
     get:
       summary: Passively inspect staged local BootTarget manifests and verification status
-      x-soft-bmc-role: readonly
+      x-liferaft-role: readonly
       responses:
         '200':
           description: List of discovered local BootTarget manifests
@@ -378,11 +378,11 @@ paths:
                 $ref: '#/components/schemas/ApiErrorResponse'
   /v1/boot/hold:
     post:
-      summary: Pause/abort an active auto-boot countdown and hold node in soft-bmc
-      x-soft-bmc-role: bmc-automation
+      summary: Pause/abort an active auto-boot countdown and hold node in liferaft
+      x-liferaft-role: bmc-automation
       responses:
         '200':
-          description: Countdown cancelled and node held in soft-bmc
+          description: Countdown cancelled and node held in liferaft
         '403':
           description: Insufficient role (bmc-automation or admin required)
           content:
@@ -392,7 +392,7 @@ paths:
   /v1/diagnostics/crash:
     get:
       summary: Crash-kernel diagnostic report when booted in crash-recovery mode
-      x-soft-bmc-role: readonly
+      x-liferaft-role: readonly
       responses:
         '200':
           description: CrashReport JSON
@@ -409,7 +409,7 @@ paths:
   /v1/storage/inspect:
     get:
       summary: Strictly passive storage inventory with ESP raw SHA-256 attestation and stateDigest
-      x-soft-bmc-role: readonly
+      x-liferaft-role: readonly
       responses:
         '200':
           description: StorageInspectResponse JSON
@@ -426,7 +426,7 @@ paths:
   /v1/storage/plan:
     post:
       summary: Side-effect-free StorageTemplate dry-run planner
-      x-soft-bmc-role: readonly
+      x-liferaft-role: readonly
       requestBody:
         required: true
         content:
@@ -460,7 +460,7 @@ paths:
   /v1/storage/apply:
     post:
       summary: Preview (default) or digest-bound commit of a StorageTemplate
-      x-soft-bmc-role: readonly (preview) / admin (confirm=true)
+      x-liferaft-role: readonly (preview) / admin (confirm=true)
       parameters:
         - $ref: '#/components/parameters/ConfirmQuery'
         - $ref: '#/components/parameters/StateDigestQuery'
@@ -501,7 +501,7 @@ paths:
   /v1/boot/target/stage:
     post:
       summary: Preview (default) or confirmed ESP-immutable local boot target staging
-      x-soft-bmc-role: readonly (preview) / admin (confirm=true)
+      x-liferaft-role: readonly (preview) / admin (confirm=true)
       parameters:
         - $ref: '#/components/parameters/ConfirmQuery'
         - $ref: '#/components/parameters/StateDigestQuery'
@@ -541,7 +541,7 @@ paths:
   /v1/boot/kexec:
     post:
       summary: Schedule strict iPXE or verified local kexec transition
-      x-soft-bmc-role: bmc-automation
+      x-liferaft-role: bmc-automation
       requestBody:
         required: true
         content:
@@ -572,7 +572,7 @@ paths:
   /v1/power/reset:
     post:
       summary: Sync filesystems and cleanly reboot or power off the host
-      x-soft-bmc-role: bmc-automation
+      x-liferaft-role: bmc-automation
       requestBody:
         required: false
         content:

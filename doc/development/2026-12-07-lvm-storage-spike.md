@@ -1,12 +1,12 @@
-# LVM Storage Template, OS Positioning & Resizing Spike (`soft-bmc-arch-lvm`)
+# LVM Storage Template, OS Positioning & Resizing Spike (`liferaft-arch-lvm`)
 
-_Date: 2026-12-07 · Ticket: `soft-bmc-arch-lvm` · Plan: [doc/plans/2026-12-07-lvm-storage-spike.md](../plans/2026-12-07-lvm-storage-spike.md)_
+_Date: 2026-12-07 · Ticket: `liferaft-arch-lvm` · Plan: [doc/plans/2026-12-07-lvm-storage-spike.md](../plans/2026-12-07-lvm-storage-spike.md)_
 
 ## Summary
 
-Completed Phase 0 task `soft-bmc-arch-lvm`, delivering a declarative **generic
+Completed Phase 0 task `liferaft-arch-lvm`, delivering a declarative **generic
 LVM partitioning, OS positioning, and safe resizing engine** inside
-`soft-bmc-core::storage` and exposing it over the `soft-bmc-agent` REST API
+`liferaft-core::storage` and exposing it over the `liferaft-agent` REST API
 (`GET /v1/storage/inspect`, `POST /v1/storage/plan`, `POST /v1/storage/apply`,
 and `POST /v1/boot/kexec`).
 
@@ -17,7 +17,7 @@ All three QEMU UEFI verification scenarios passed end-to-end on both `aarch64`
    with bit-for-bit UEFI ESP SHA-256 preservation across every mutation.
 2. **Talos Linux v1.9.5 Hybrid GPT + LVM Compatibility** (`ESP` + `META` +
    `STATE` + `EPHEMERAL` + `talos-lvm` -> `vg_data/k8s_pvs`), proving Talos
-   boots cleanly without disturbing either `SOFTBMCESP` or `vg_data`.
+   boots cleanly without disturbing either `LIFERAFTESP` or `vg_data`.
 3. **Crash-Kernel Regression Check**, proving the updated LVM-enabled UKI still
    recovers cleanly within existing `crashkernel=` RAM budgets (`128M`/`192M` on
    `x86_64`, `256M` on `aarch64`).
@@ -25,8 +25,8 @@ All three QEMU UEFI verification scenarios passed end-to-end on both `aarch64`
 ## Architecture Implemented
 
 - **Pure-Rust Schema, Live Inspector, Reconciliation Planner & Executor**
-  (`crates/soft-bmc-core/src/storage/`):
-  - `schema.rs`: Parses YAML/JSON `StorageTemplate` (`soft-bmc.io/v1alpha1`),
+  (`crates/liferaft-core/src/storage/`):
+  - `schema.rs`: Parses YAML/JSON `StorageTemplate` (`liferaft.io/v1alpha1`),
     supports fixed sizes (`512MiB`, `10GiB`), `%VG`, `%FREE`, `remaining` PV
     sizing, `ext4`/`xfs`/`raw` filesystems, `grow-only`/`grow-and-shrink`/`fixed`
     resize policies, and unconditionally rejects any template with
@@ -48,13 +48,13 @@ All three QEMU UEFI verification scenarios passed end-to-end on both `aarch64`
     `mke2fs`, `e2fsck -f -p`, `resize2fs -P` (enforcing >= 16 MiB headroom
     before shrink), `resize2fs`, `mkfs.xfs`, and `xfs_growfs`, plus optional
     `osPositioning` file staging on the target root LV.
-- **`soft-bmc-agent` REST API (`crates/soft-bmc-agent/src/main.rs`):**
+- **`liferaft-agent` REST API (`crates/liferaft-agent/src/main.rs`):**
   - `GET /v1/storage/inspect`
   - `POST /v1/storage/plan`
   - `POST /v1/storage/apply` (supports `?dry_run=1`)
   - `POST /v1/boot/kexec` (accepts optional `{"ipxeUrl": "..."}` to hand off
     after storage provisioning)
-  - Clean iPXE `exit` handling (`[SOFT-BMC] IPXE_HOLD`) so the same UKI serves
+  - Clean iPXE `exit` handling (`[LIFERAFT] IPXE_HOLD`) so the same UKI serves
     both auto-provision and interactive BMC storage workflows without rebuilds.
 
 ## Measured UKI Size Delta & Crash-Kernel Impact
@@ -66,8 +66,8 @@ produced the following UKI footprint:
 
 | Architecture | UKI Before LVM | UKI After LVM | Delta | `crashkernel=` Regression |
 |---|---:|---:|---:|---|
-| `aarch64` (`soft-bmc-dev.efi`) | `28.0 MiB` | `31.6 MiB` (`33,083,392 B`) | `+3.6 MiB` | PASS: generic `256M`, Talos `256M` |
-| `x86_64` (`soft-bmc-dev.efi`) | `17.0 MiB` | `22.1 MiB` (`23,178,752 B`) | `+5.1 MiB` | PASS: generic `128M` & `256M`, Talos `192M` |
+| `aarch64` (`liferaft-dev.efi`) | `28.0 MiB` | `31.6 MiB` (`33,083,392 B`) | `+3.6 MiB` | PASS: generic `256M`, Talos `256M` |
+| `x86_64` (`liferaft-dev.efi`) | `17.0 MiB` | `22.1 MiB` (`23,178,752 B`) | `+5.1 MiB` | PASS: generic `128M` & `256M`, Talos `192M` |
 
 ## End-to-End QEMU Verification Results
 
@@ -114,8 +114,8 @@ All 5 runs against the new LVM-bundled UKIs passed with valid ELF `/proc/vmcore`
 1. **Linux PID 1 has no `PATH` environment variable:** Linux's `init/main.c`
    only populates `HOME=/` and `TERM=linux` in `envp_init`, causing `musl`
    `execvp` to omit `/sbin` and `/usr/sbin`. Fixed via both PID 1 default
-   `PATH=/sbin:/usr/sbin:/bin:/usr/bin` in `soft-bmc-agent` and `resolve_bin()`
-   in `soft-bmc-core::storage`.
+   `PATH=/sbin:/usr/sbin:/bin:/usr/bin` in `liferaft-agent` and `resolve_bin()`
+   in `liferaft-core::storage`.
 2. **Non-udev initramfs `lvm2` configuration:** Debian Trixie `lvm2` 2.03.x
    requires `udev_sync = 0`, `udev_rules = 0`, `obtain_device_list_from_udev = 0`,
    and `use_devicesfile = 0` in `/etc/lvm/lvm.conf`, plus `/etc/mtab -> /proc/mounts`

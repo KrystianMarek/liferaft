@@ -8,7 +8,7 @@ This file provides guidance to any agent working in this repository — Claude C
 
 ## Project Overview
 
-**soft-bmc** builds a **Rust**-implemented, Unified Kernel Image (UKI) based
+**liferaft** builds a **Rust**-implemented, Unified Kernel Image (UKI) based
 software BMC subsystem for bare-metal `amd64` (`x86_64`) and `arm64`
 (`aarch64`) UEFI hosts on **EFI-only, GRUB-less** boot paths (currently
 optimized and tested on Raspberry Pi 5 as an initial `arm64` reference board
@@ -294,7 +294,7 @@ This project **embraces git worktrees** to enable parallel agent work on indepen
 
 - **Commits:** Conventional Commits (`feat:`, `fix:`, `docs:`, `chore:`, `spike:`), optional scope.
 - **Git workflow:** Main-first workflow; use `bd worktree create` for parallel agent sessions on independent tickets.
-- **Issue tracker (`bd`):** Prefix `soft-bmc-` (e.g., `soft-bmc-arch-kexec`). Run `bd dolt push` after every write when a Dolt remote is configured.
+- **Issue tracker (`bd`):** Prefix `liferaft-` (e.g., `liferaft-arch-kexec`). Run `bd dolt push` after every write when a Dolt remote is configured.
 - **Quality gates:** Pre-commit hooks (`.pre-commit-config.yaml`) enforce whitespace, EOF, merge conflicts, YAML, `markdownlint`, and `shellcheck`. Add language-specific linters once the implementation stack is decided in Phase 0.
 - **Shell scripts:** `#!/usr/bin/env bash`, `set -euo pipefail`, non-interactive flags.
 - **Documentation & plans:** All docs live under `doc/` and follow the LLM Wiki rules above. Save implementation plans to `doc/plans/YYYY-MM-DD-<feature>.md` and get user approval before writing implementation code.

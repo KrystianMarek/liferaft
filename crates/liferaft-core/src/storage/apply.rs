@@ -130,7 +130,7 @@ pub fn apply_plan_detailed(plan: &StoragePlan, dry_run: bool) -> ApplyReport {
     for (idx, action) in plan.actions.iter().enumerate() {
         match execute_action(plan, action, &mut shrunk_fs_devices) {
             Ok(msg) => {
-                println!("[SOFT-BMC-STORAGE] {msg}");
+                println!("[LIFERAFT-STORAGE] {msg}");
                 log.push(msg);
                 actions_executed += 1;
             }
@@ -574,7 +574,7 @@ fn execute_action(
                     run_cmd("resize2fs", &[device])?;
                 }
                 FsType::Xfs => {
-                    let mp = Path::new("/run/soft-bmc-xfs-grow");
+                    let mp = Path::new("/run/liferaft-xfs-grow");
                     mount_rw(device, mp, "xfs")?;
                     let res = run_cmd("xfs_growfs", &[mp.to_string_lossy().as_ref()]);
                     let _ = unmount_path(mp);
@@ -607,7 +607,7 @@ fn execute_action(
                 ));
             }
             wait_for_device(lv_path)?;
-            let mp = Path::new("/run/soft-bmc-os-root");
+            let mp = Path::new("/run/liferaft-os-root");
             mount_rw(lv_path, mp, filesystem.as_str())?;
             let write_res = write_confined_marker_files(mp, files);
             #[cfg(target_os = "linux")]
@@ -1032,7 +1032,7 @@ mod tests {
     #[test]
     fn confined_marker_writer_blocks_symlink_and_traversal_escape() {
         let base =
-            std::env::temp_dir().join(format!("soft-bmc-confined-test-{}", std::process::id()));
+            std::env::temp_dir().join(format!("liferaft-confined-test-{}", std::process::id()));
         let root = base.join("root");
         let outside = base.join("outside");
         let _ = std::fs::remove_dir_all(&base);
@@ -1042,14 +1042,14 @@ mod tests {
         // Valid write succeeds inside root.
         let mut ok_files = BTreeMap::new();
         ok_files.insert(
-            "/etc/soft-bmc/marker".to_string(),
+            "/etc/liferaft/marker".to_string(),
             "ok
 "
             .to_string(),
         );
         write_confined_marker_files(&root, &ok_files).unwrap();
         assert_eq!(
-            std::fs::read_to_string(root.join("etc/soft-bmc/marker")).unwrap(),
+            std::fs::read_to_string(root.join("etc/liferaft/marker")).unwrap(),
             "ok
 "
         );

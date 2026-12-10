@@ -8,25 +8,25 @@ use boot::{
     BootInFlightGuard, BootRuntimeConfig, BootStatus, CountdownControl, IpxeProbeOutcome,
     IpxeRunOutcome, ResolvedKexecPlan, ResolvedLocalKexec, StageBootTargetRequest,
 };
-use rustls::{ServerConfig, ServerConnection, StreamOwned};
-use serde::{Deserialize, Serialize};
-use soft_bmc_core::boot_config::{
+use liferaft_core::boot_config::{
     expand_boot_url, BootConfig, BootTargetEntry, BootTargetMode, DEFAULT_AUTO_BOOT_TIMEOUT_SECS,
 };
-use soft_bmc_core::bootstrap::{
+use liferaft_core::bootstrap::{
     collect_source_assets_from_dir, execute_bootstrap_install_live, plan_bootstrap_install,
     probe_raw_disk_signature, select_install_target_disk, BootstrapConfigOverrides,
     BootstrapInstallError, BootstrapInstallRequest, CollectedBootstrapAssets, DEFAULT_ESP_SIZE_MIB,
 };
-use soft_bmc_core::esp::{
+use liferaft_core::esp::{
     detect_boot_media_status_with_retry, detect_booted_esp_with_retry, esp_for_readonly_config,
     read_esp_bootstrap_config, render_wpa_supplicant_conf, write_esp_boot_config, BootMediaStatus,
     BootedEsp, EspBootstrapConfig,
 };
-use soft_bmc_core::storage::{
+use liferaft_core::storage::{
     apply_plan_detailed, inspect_storage, plan_storage_with_policy, ApplyOutcome, ApplyReport,
     StoragePlan, StoragePolicy, StorageState, StorageTemplate,
 };
+use rustls::{ServerConfig, ServerConnection, StreamOwned};
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -203,7 +203,7 @@ fn trigger_power_reset(action: &str) {
 
 #[cfg(not(target_os = "linux"))]
 fn trigger_power_reset(action: &str) {
-    println!("[SOFT-BMC] POWER_RESET_SIMULATED action={action}");
+    println!("[LIFERAFT] POWER_RESET_SIMULATED action={action}");
 }
 
 fn persist_boot_config_live(
@@ -234,11 +234,11 @@ fn persist_boot_config_live(
             ),
         ));
     }
-    write_esp_boot_config(&esp.part_path, Path::new("/run/soft-bmc-esp-rw"), cfg).map_err(|e| {
+    write_esp_boot_config(&esp.part_path, Path::new("/run/liferaft-esp-rw"), cfg).map_err(|e| {
         (
             "HTTP/1.1 500 Internal Server Error",
             "internal_error",
-            format!("failed to persist /soft-bmc/boot-config.json to ESP: {e}"),
+            format!("failed to persist /liferaft/boot-config.json to ESP: {e}"),
         )
     })
 }
@@ -248,13 +248,13 @@ fn main() {
 
     let params = parse_proc_cmdline();
     let profile = params
-        .get("softbmc.profile")
+        .get("liferaft.profile")
         .cloned()
         .unwrap_or_else(|| "dev".to_string());
 
     let crash_mode = Path::new("/proc/vmcore").exists()
         || params
-            .get("softbmc.mode")
+            .get("liferaft.mode")
             .map(|v| v == "crash")
             .unwrap_or(false);
 
@@ -275,7 +275,7 @@ fn main() {
     let esp_cfg: EspBootstrapConfig = config_esp
         .as_ref()
         .and_then(|esp| {
-            match read_esp_bootstrap_config(&esp.part_path, Path::new("/run/soft-bmc-esp")) {
+            match read_esp_bootstrap_config(&esp.part_path, Path::new("/run/liferaft-esp")) {
                 Ok(cfg) => {
                     let wifi_label = cfg
                         .wifi
@@ -283,7 +283,7 @@ fn main() {
                         .map(|w| w.ssid.as_str())
                         .or_else(|| cfg.raw_wpa_supplicant_conf.as_ref().map(|_| "custom-wpa"));
                     println!(
-                        "[SOFT-BMC] ESP_CONFIG_LOADED part={} matched_by={} transport={} sector_size={} usb={} ipxe_override={} wait_override={} keys={} wifi_ssid={}",
+                        "[LIFERAFT] ESP_CONFIG_LOADED part={} matched_by={} transport={} sector_size={} usb={} ipxe_override={} wait_override={} keys={} wifi_ssid={}",
                         esp.part_path.display(),
                         esp.matched_by,
                         esp.transport.as_str(),
@@ -298,7 +298,7 @@ fn main() {
                 }
                 Err(e) => {
                     eprintln!(
-                        "[SOFT-BMC] WARN could not read ESP config from {}: {e}",
+                        "[LIFERAFT] WARN could not read ESP config from {}: {e}",
                         esp.part_path.display()
                     );
                     None
@@ -315,30 +315,30 @@ fn main() {
     let ipxe_url = esp_cfg
         .ipxe_url
         .clone()
-        .or_else(|| params.get("softbmc.ipxe_url").cloned());
+        .or_else(|| params.get("liferaft.ipxe_url").cloned());
     let ip_cfg = esp_cfg
         .static_ip
         .clone()
-        .or_else(|| params.get("softbmc.ip").cloned());
+        .or_else(|| params.get("liferaft.ip").cloned());
     let gw_cfg = esp_cfg
         .gateway
         .clone()
-        .or_else(|| params.get("softbmc.gw").cloned());
+        .or_else(|| params.get("liferaft.gw").cloned());
     let dns_cfg = esp_cfg
         .dns
         .clone()
-        .or_else(|| params.get("softbmc.dns").cloned());
+        .or_else(|| params.get("liferaft.dns").cloned());
 
     let storage_policy = build_storage_policy(&boot_media, &esp_cfg, &params);
     if is_usb_bootstrap && !crash_mode {
         let guard_enabled = esp_cfg.usb_install_guard.unwrap_or_else(|| {
             params
-                .get("softbmc.usb_install_guard")
+                .get("liferaft.usb_install_guard")
                 .map(|v| v != "0" && !v.eq_ignore_ascii_case("false"))
                 .unwrap_or(true)
         });
         let countdown_secs = esp_cfg.usb_install_countdown_secs.unwrap_or(5);
-        // Destructive USB installer: flushes the internal drive, installs soft-bmc to
+        // Destructive USB installer: flushes the internal drive, installs liferaft to
         // Partition 1 ESP, verifies SHA-256, and auto-reboots into the internal drive.
         // Only returns if installation could not proceed (e.g. 0 or >1 ambiguous disks).
         run_usb_installer(
@@ -364,13 +364,13 @@ fn main() {
         || is_usb_bootstrap
         || esp_cfg.wait.unwrap_or_else(|| {
             params
-                .get("softbmc.wait")
+                .get("liferaft.wait")
                 .map(|v| v == "1")
                 .unwrap_or(false)
         });
 
     println!(
-        "[SOFT-BMC] READY arch={} profile={} mode={} booted_disk={} ipxe_url={}",
+        "[LIFERAFT] READY arch={} profile={} mode={} booted_disk={} ipxe_url={}",
         std::env::consts::ARCH,
         profile,
         boot_mode,
@@ -397,7 +397,7 @@ fn main() {
     let crash_report = if crash_mode {
         let report = collect_crash_report();
         println!(
-            "[SOFT-BMC] CRASH_MODE_DETECTED vmcore_present={} vmcore_bytes={} vmcore_elf_valid={} pstore_count={} context_present={}",
+            "[LIFERAFT] CRASH_MODE_DETECTED vmcore_present={} vmcore_bytes={} vmcore_elf_valid={} pstore_count={} context_present={}",
             report.vmcore_present,
             report.vmcore_bytes,
             report.vmcore_elf_valid,
@@ -410,10 +410,10 @@ fn main() {
     };
 
     let api_auth =
-        resolve_api_auth_mode(&profile, &esp_cfg, &params, Path::new("/etc/soft-bmc/pki"));
+        resolve_api_auth_mode(&profile, &esp_cfg, &params, Path::new("/etc/liferaft/pki"));
     let api_mode = api_auth.mode_label().to_string();
     let initial_state = if let ApiAuthMode::DisabledMissingPki { ref reason } = api_auth {
-        eprintln!("[SOFT-BMC] ERROR {reason}");
+        eprintln!("[LIFERAFT] ERROR {reason}");
         "error:missing-pki".to_string()
     } else if crash_mode {
         "crash-recovery".to_string()
@@ -422,7 +422,7 @@ fn main() {
     };
 
     let status = Arc::new(Mutex::new(AgentStatus {
-        name: "soft-bmc-agent",
+        name: "liferaft-agent",
         version: env!("CARGO_PKG_VERSION"),
         arch: std::env::consts::ARCH,
         profile: profile.clone(),
@@ -440,7 +440,7 @@ fn main() {
     }));
 
     let boot_cfg =
-        BootRuntimeConfig::from_env(&profile, &esp_cfg, &params, Path::new("/etc/soft-bmc/pki"));
+        BootRuntimeConfig::from_env(&profile, &esp_cfg, &params, Path::new("/etc/liferaft/pki"));
     let (initial_boot_config, boot_config_persisted) =
         synthesize_initial_boot_config(&esp_cfg, ipxe_url.as_deref(), wait_only, &boot_cfg);
     if initial_boot_config.default_target.mode == BootTargetMode::Ipxe {
@@ -479,7 +479,7 @@ fn main() {
     }
 
     if crash_mode {
-        println!("[SOFT-BMC] CRASH_RECOVERY_READY addr=0.0.0.0:8443");
+        println!("[LIFERAFT] CRASH_RECOVERY_READY addr=0.0.0.0:8443");
     } else if !is_usb_bootstrap {
         let mac = detect_primary_mac().unwrap_or_else(|| "52:54:00:12:34:56".to_string());
         spawn_startup_boot_sequence(
@@ -493,7 +493,7 @@ fn main() {
         );
     }
 
-    println!("[SOFT-BMC] CONTROL_LOOP_ACTIVE (awaiting SSH/HTTP)");
+    println!("[LIFERAFT] CONTROL_LOOP_ACTIVE (awaiting SSH/HTTP)");
     loop {
         thread::sleep(Duration::from_secs(60));
     }
@@ -534,7 +534,7 @@ fn render_usb_installer_screen(
     countdown_secs: u64,
 ) -> String {
     let mode_line = if guard_enabled {
-        format!("GUARDED — Press ENTER to ERASE {target_disk} and install soft-bmc")
+        format!("GUARDED — Press ENTER to ERASE {target_disk} and install liferaft")
     } else {
         format!("AUTO-FLASH — Erasing {target_disk} in {countdown_secs}s (unattended)")
     };
@@ -542,8 +542,8 @@ fn render_usb_installer_screen(
         concat!(
             "\n",
             "############################################################\n",
-            "#         SOFT-BMC USB INSTALLER  [DESTRUCTIVE]            #\n",
-            "#    Flushes internal drive & installs soft-bmc to ESP     #\n",
+            "#         LIFERAFT USB INSTALLER  [DESTRUCTIVE]            #\n",
+            "#    Flushes internal drive & installs liferaft to ESP     #\n",
             "############################################################\n",
             "  Version : {version} ({arch}, profile={profile})\n",
             "  Source  : {source_esp} ({source_label})\n",
@@ -570,9 +570,9 @@ fn render_usb_installer_screen(
 
 fn render_console_banner(s: &AgentStatus, disks_summary: &str) -> String {
     let header = match s.boot_mode.as_str() {
-        "crash" => "  SOFT-BMC CRASH RECOVERY  [DIAGNOSTICS ACTIVE]",
-        "usb-installer-fallback" => "  SOFT-BMC USB INSTALLER   [BLOCKED / DIAGNOSTICS]",
-        _ => "  SOFT-BMC READY  [INTERNAL ESP — PROTECTED]",
+        "crash" => "  LIFERAFT CRASH RECOVERY  [DIAGNOSTICS ACTIVE]",
+        "usb-installer-fallback" => "  LIFERAFT USB INSTALLER   [BLOCKED / DIAGNOSTICS]",
+        _ => "  LIFERAFT READY  [INTERNAL ESP — PROTECTED]",
     };
     let booted_note = if s.boot_mode == "normal" {
         " (PROTECTED — ESP immutable)"
@@ -664,7 +664,7 @@ fn summarize_disks_fast() -> String {
         if sectors == 0 {
             continue;
         }
-        let kind = soft_bmc_core::esp::detect_disk_transport(&name).as_str();
+        let kind = liferaft_core::esp::detect_disk_transport(&name).as_str();
         items.push(format!(
             "/dev/{name}({kind},{})",
             format_gib_mib(sectors * 512)
@@ -732,7 +732,7 @@ fn reboot_system_now() {
 
 fn describe_existing_disk_contents(
     state: &StorageState,
-    disk: &soft_bmc_core::storage::DiskInfo,
+    disk: &liferaft_core::storage::DiskInfo,
 ) -> String {
     let mut parts: Vec<String> = Vec::new();
     for p in &disk.partitions {
@@ -780,12 +780,12 @@ fn run_usb_installer(
     };
 
     let fail_installer = |reason: &str| {
-        eprintln!("[SOFT-BMC] USB_INSTALL_FAILED reason={reason}");
+        eprintln!("[LIFERAFT] USB_INSTALL_FAILED reason={reason}");
         write_console(&format!(
             concat!(
                 "\n",
                 "############################################################\n",
-                "#         SOFT-BMC USB INSTALLER  [FAILED / BLOCKED]       #\n",
+                "#         LIFERAFT USB INSTALLER  [FAILED / BLOCKED]       #\n",
                 "############################################################\n",
                 "  Error : {reason}\n",
                 "  Action: Staying online for diagnostics (not rebooting)\n",
@@ -899,7 +899,7 @@ fn run_usb_installer(
 
     let mode_label = if guard_enabled { "guarded" } else { "auto" };
     println!(
-        "[SOFT-BMC] USB_INSTALL_PROMPT target={} mode={mode_label} esp_mib={esp_size_mib}",
+        "[LIFERAFT] USB_INSTALL_PROMPT target={} mode={mode_label} esp_mib={esp_size_mib}",
         target_disk.path
     );
     let _ = std::io::stdout().flush();
@@ -910,11 +910,11 @@ fn run_usb_installer(
             target_disk.path
         ));
         wait_for_enter_keypress();
-        write_console("\n[SOFT-BMC] USB_INSTALL_CONFIRMED proceeding...\n");
+        write_console("\n[LIFERAFT] USB_INSTALL_CONFIRMED proceeding...\n");
     } else if countdown_secs > 0 {
         for remaining in (1..=countdown_secs).rev() {
             write_console(&format!(
-                "[SOFT-BMC] AUTO-FLASH erasing {} in {remaining}s...\n",
+                "[LIFERAFT] AUTO-FLASH erasing {} in {remaining}s...\n",
                 target_disk.path
             ));
             thread::sleep(Duration::from_secs(1));
@@ -922,7 +922,7 @@ fn run_usb_installer(
     }
 
     write_console(&format!(
-        "[SOFT-BMC] USB_INSTALL_START target={} mode={mode_label}\n",
+        "[LIFERAFT] USB_INSTALL_START target={} mode={mode_label}\n",
         target_disk.path
     ));
     write_console(&format!(
@@ -946,7 +946,7 @@ fn run_usb_installer(
                 concat!(
                     "[3/3] Install VERIFIED!\n\n",
                     "############################################################\n",
-                    "#         SOFT-BMC USB INSTALL COMPLETE  [VERIFIED]        #\n",
+                    "#         LIFERAFT USB INSTALL COMPLETE  [VERIFIED]        #\n",
                     "############################################################\n",
                     "  Installed : {esp} on {disk}\n",
                     "  ESP SHA256: {sha}\n",
@@ -961,7 +961,7 @@ fn run_usb_installer(
                 count = report.verified_files.len(),
             ));
             println!(
-                "[SOFT-BMC] USB_INSTALL_COMPLETE target={} esp={} esp_sha256={} files={}",
+                "[LIFERAFT] USB_INSTALL_COMPLETE target={} esp={} esp_sha256={} files={}",
                 report.target_disk,
                 report.target_esp_part_path,
                 esp_sha,
@@ -970,11 +970,11 @@ fn run_usb_installer(
             let _ = std::io::stdout().flush();
 
             for remaining in (1..=5).rev() {
-                write_console(&format!("[SOFT-BMC] Rebooting in {remaining}s...\n"));
+                write_console(&format!("[LIFERAFT] Rebooting in {remaining}s...\n"));
                 thread::sleep(Duration::from_secs(1));
             }
             println!(
-                "[SOFT-BMC] USB_INSTALL_REBOOTING target={}",
+                "[LIFERAFT] USB_INSTALL_REBOOTING target={}",
                 report.target_disk
             );
             let _ = std::io::stdout().flush();
@@ -1015,7 +1015,7 @@ fn collect_crash_report() -> CrashReport {
         pstore_files.sort();
     }
 
-    let crash_context = std::fs::read_to_string("/etc/soft-bmc/crash-context.json")
+    let crash_context = std::fs::read_to_string("/etc/liferaft/crash-context.json")
         .ok()
         .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok());
 
@@ -1062,7 +1062,7 @@ fn run_local_with_countdown(
 ) {
     let target_desc = format!("local:{}", local_spec.source.describe());
     let Some(secs) = timeout_secs else {
-        println!("[SOFT-BMC] AUTO_BOOT_HOLD target={target_desc} reason=timeout-null");
+        println!("[LIFERAFT] AUTO_BOOT_HOLD target={target_desc} reason=timeout-null");
         let mut s = status.lock().unwrap();
         s.state = "held".to_string();
         s.boot.mark_held();
@@ -1077,11 +1077,11 @@ fn run_local_with_countdown(
             s.boot.mark_countdown("local", &target_desc, secs);
         }
         write_console(&format!(
-            "\n[SOFT-BMC] AUTO_BOOT_COUNTDOWN remaining={secs}s target={target_desc} (POST /v1/boot/hold to pause)\n"
+            "\n[LIFERAFT] AUTO_BOOT_COUNTDOWN remaining={secs}s target={target_desc} (POST /v1/boot/hold to pause)\n"
         ));
         for rem in (1..=secs).rev() {
             if boot_ctrl.countdown.is_cancelled(gen) {
-                println!("[SOFT-BMC] AUTO_BOOT_CANCELLED remaining={rem}s target={target_desc}");
+                println!("[LIFERAFT] AUTO_BOOT_CANCELLED remaining={rem}s target={target_desc}");
                 return;
             }
             {
@@ -1090,13 +1090,13 @@ fn run_local_with_countdown(
             }
             if rem != secs && (rem % 5 == 0 || rem <= 5) {
                 write_console(&format!(
-                    "[SOFT-BMC] AUTO_BOOT_COUNTDOWN remaining={rem}s target={target_desc}\n"
+                    "[LIFERAFT] AUTO_BOOT_COUNTDOWN remaining={rem}s target={target_desc}\n"
                 ));
             }
             for _ in 0..10 {
                 if boot_ctrl.countdown.is_cancelled(gen) {
                     println!(
-                        "[SOFT-BMC] AUTO_BOOT_CANCELLED remaining={rem}s target={target_desc}"
+                        "[LIFERAFT] AUTO_BOOT_CANCELLED remaining={rem}s target={target_desc}"
                     );
                     return;
                 }
@@ -1104,14 +1104,14 @@ fn run_local_with_countdown(
             }
         }
         if boot_ctrl.countdown.is_cancelled(gen) {
-            println!("[SOFT-BMC] AUTO_BOOT_CANCELLED remaining=0s target={target_desc}");
+            println!("[LIFERAFT] AUTO_BOOT_CANCELLED remaining=0s target={target_desc}");
             return;
         }
     }
 
     boot_ctrl.countdown.finish(gen);
     let Some(_guard) = BootInFlightGuard::try_acquire(boot_in_flight) else {
-        println!("[SOFT-BMC] AUTO_BOOT_SKIPPED reason=boot-already-in-flight");
+        println!("[LIFERAFT] AUTO_BOOT_SKIPPED reason=boot-already-in-flight");
         return;
     };
     run_boot_plan(
@@ -1140,11 +1140,11 @@ fn spawn_startup_boot_sequence(
             let updated = cfg.clone();
             drop(cfg);
             println!(
-                "[SOFT-BMC] NEXT_BOOT_CONSUMED target={}",
+                "[LIFERAFT] NEXT_BOOT_CONSUMED target={}",
                 next.describe(&mac, std::env::consts::ARCH)
             );
             if let Err((_, _, e)) = persist_boot_config_live(&boot_media, &updated) {
-                eprintln!("[SOFT-BMC] WARN failed to clear nextBoot on ESP: {e}");
+                eprintln!("[LIFERAFT] WARN failed to clear nextBoot on ESP: {e}");
             }
             (next, timeout, true)
         } else {
@@ -1166,7 +1166,7 @@ fn spawn_startup_boot_sequence(
                 return;
             }
             println!(
-                "[SOFT-BMC] STARTUP_BOOT_BEGIN source={} target={} timeout={:?}",
+                "[LIFERAFT] STARTUP_BOOT_BEGIN source={} target={} timeout={:?}",
                 if was_next_boot { "nextBoot" } else { "defaultTarget" },
                 entry.describe(&mac, std::env::consts::ARCH),
                 timeout_secs
@@ -1193,7 +1193,7 @@ fn spawn_startup_boot_sequence(
                     }
                     Err(err) => {
                         boot_ctrl.countdown.finish(gen);
-                        eprintln!("[SOFT-BMC] ERROR local boot target unavailable: {err}");
+                        eprintln!("[LIFERAFT] ERROR local boot target unavailable: {err}");
                         let mut s = status.lock().unwrap();
                         s.boot.mark_failed(&err);
                         s.state = format!("error:{err}");
@@ -1207,17 +1207,17 @@ fn spawn_startup_boot_sequence(
                         s.state = format!("probing-ipxe:{expanded}");
                         s.boot.mark_probing(&expanded);
                     }
-                    println!("[SOFT-BMC] SMEE_PROBE_START url={expanded} mac={mac}");
+                    println!("[LIFERAFT] SMEE_PROBE_START url={expanded} mac={mac}");
                     let outcome = probe_ipxe_script(&raw_url, &mac);
                     if boot_ctrl.countdown.is_cancelled(gen) {
-                        println!("[SOFT-BMC] SMEE_PROBE_CANCELLED_BY_HOLD");
+                        println!("[LIFERAFT] SMEE_PROBE_CANCELLED_BY_HOLD");
                         return;
                     }
 
                     let fallback_enabled = entry.fallback_to_local.unwrap_or(false);
                     match outcome {
                         IpxeProbeOutcome::Script { url, body } => {
-                            println!("[SOFT-BMC] SMEE_PROBE_OK status=200 url={url}");
+                            println!("[LIFERAFT] SMEE_PROBE_OK status=200 url={url}");
                             {
                                 let mut s = status.lock().unwrap();
                                 s.boot.set_probe_result("http-200");
@@ -1266,7 +1266,7 @@ fn spawn_startup_boot_sequence(
                                         &boot_cfg,
                                         &mut on_progress,
                                     ) {
-                                        eprintln!("[SOFT-BMC] ERROR ipxe/kexec failed: {err}");
+                                        eprintln!("[LIFERAFT] ERROR ipxe/kexec failed: {err}");
                                         drop(_guard);
                                         if fallback_enabled {
                                             if let Ok(local_spec) =
@@ -1294,7 +1294,7 @@ fn spawn_startup_boot_sequence(
                                     }
                                 }
                                 Ok(None) => {
-                                    println!("[SOFT-BMC] SMEE_PROBE_EXIT url={url}");
+                                    println!("[LIFERAFT] SMEE_PROBE_EXIT url={url}");
                                     {
                                         let mut s = status.lock().unwrap();
                                         s.boot.set_probe_result("ipxe-exit");
@@ -1303,7 +1303,7 @@ fn spawn_startup_boot_sequence(
                                         match resolve_local_from_boot_entry(&entry, &boot_cfg) {
                                             Ok(local_spec) => {
                                                 println!(
-                                                    "[SOFT-BMC] IPXE_IMMEDIATE_LOCAL_FALLBACK reason=ipxe-exit source={}",
+                                                    "[LIFERAFT] IPXE_IMMEDIATE_LOCAL_FALLBACK reason=ipxe-exit source={}",
                                                     local_spec.source.describe()
                                                 );
                                                 // Immediate 0s kexec into verified local target.
@@ -1335,7 +1335,7 @@ fn spawn_startup_boot_sequence(
                                     }
                                 }
                                 Err(err) => {
-                                    eprintln!("[SOFT-BMC] ERROR ipxe eval/chain failed: {err}");
+                                    eprintln!("[LIFERAFT] ERROR ipxe eval/chain failed: {err}");
                                     if fallback_enabled {
                                         if let Ok(local_spec) =
                                             resolve_local_from_boot_entry(&entry, &boot_cfg)
@@ -1364,7 +1364,7 @@ fn spawn_startup_boot_sequence(
                         }
                         IpxeProbeOutcome::NotAllowed { url, status: code } => {
                             println!(
-                                "[SOFT-BMC] SMEE_PROBE_DENIED status={code} url={url} fallback_local={fallback_enabled}"
+                                "[LIFERAFT] SMEE_PROBE_DENIED status={code} url={url} fallback_local={fallback_enabled}"
                             );
                             {
                                 let mut s = status.lock().unwrap();
@@ -1374,7 +1374,7 @@ fn spawn_startup_boot_sequence(
                                 match resolve_local_from_boot_entry(&entry, &boot_cfg) {
                                     Ok(local_spec) => {
                                         println!(
-                                            "[SOFT-BMC] IPXE_IMMEDIATE_LOCAL_FALLBACK reason=http-{code} source={}",
+                                            "[LIFERAFT] IPXE_IMMEDIATE_LOCAL_FALLBACK reason=http-{code} source={}",
                                             local_spec.source.describe()
                                         );
                                         // Smee explicitly answered 403/404 -> 0s wait, immediate verified local kexec!
@@ -1394,7 +1394,7 @@ fn spawn_startup_boot_sequence(
                                     Err(err) => {
                                         boot_ctrl.countdown.finish(gen);
                                         eprintln!(
-                                            "[SOFT-BMC] ERROR local fallback unavailable: {err}"
+                                            "[LIFERAFT] ERROR local fallback unavailable: {err}"
                                         );
                                         let mut s = status.lock().unwrap();
                                         s.state = format!("error:{err}");
@@ -1410,7 +1410,7 @@ fn spawn_startup_boot_sequence(
                         }
                         IpxeProbeOutcome::Unreachable { url, reason } => {
                             println!(
-                                "[SOFT-BMC] SMEE_PROBE_UNREACHABLE url={url} reason={reason} fallback_local={fallback_enabled}"
+                                "[LIFERAFT] SMEE_PROBE_UNREACHABLE url={url} reason={reason} fallback_local={fallback_enabled}"
                             );
                             {
                                 let mut s = status.lock().unwrap();
@@ -1436,7 +1436,7 @@ fn spawn_startup_boot_sequence(
                                     Err(err) => {
                                         boot_ctrl.countdown.finish(gen);
                                         eprintln!(
-                                            "[SOFT-BMC] ERROR local fallback unavailable: {err}"
+                                            "[LIFERAFT] ERROR local fallback unavailable: {err}"
                                         );
                                         let mut s = status.lock().unwrap();
                                         s.state = format!("error:{err}");
@@ -1500,7 +1500,7 @@ fn run_boot_plan(
                 Ok(IpxeRunOutcome::Held) => {
                     if let Some(local_spec) = fallback_local {
                         println!(
-                            "[SOFT-BMC] IPXE_FALLBACK_LOCAL reason=ipxe-exit source={}",
+                            "[LIFERAFT] IPXE_FALLBACK_LOCAL reason=ipxe-exit source={}",
                             local_spec.source.describe()
                         );
                         run_boot_plan(
@@ -1518,10 +1518,10 @@ fn run_boot_plan(
                     }
                 }
                 Err(err) => {
-                    eprintln!("[SOFT-BMC] ERROR ipxe/kexec failed: {err}");
+                    eprintln!("[LIFERAFT] ERROR ipxe/kexec failed: {err}");
                     if let Some(local_spec) = fallback_local {
                         println!(
-                            "[SOFT-BMC] IPXE_FALLBACK_LOCAL reason=ipxe-error source={}",
+                            "[LIFERAFT] IPXE_FALLBACK_LOCAL reason=ipxe-error source={}",
                             local_spec.source.describe()
                         );
                         run_boot_plan(
@@ -1572,7 +1572,7 @@ fn run_boot_plan(
                 boot_cfg,
                 &mut on_phase,
             ) {
-                eprintln!("[SOFT-BMC] ERROR local/kexec failed: {err}");
+                eprintln!("[LIFERAFT] ERROR local/kexec failed: {err}");
                 let mut s = status.lock().unwrap();
                 s.state = format!("error:{err}");
                 s.boot.mark_failed(err);
@@ -1869,19 +1869,19 @@ fn parse_storage_apply_intent(
         }
     }
 
-    let h_plan_digest = match headers.get("x-soft-bmc-plan-digest") {
-        Some(v) => Some(validate_sha256_hex(v, "X-Soft-BMC-Plan-Digest")?),
+    let h_plan_digest = match headers.get("x-liferaft-plan-digest") {
+        Some(v) => Some(validate_sha256_hex(v, "X-Liferaft-Plan-Digest")?),
         None => None,
     };
-    let h_state_digest = match headers.get("x-soft-bmc-state-digest") {
-        Some(v) => Some(validate_sha256_hex(v, "X-Soft-BMC-State-Digest")?),
+    let h_state_digest = match headers.get("x-liferaft-state-digest") {
+        Some(v) => Some(validate_sha256_hex(v, "X-Liferaft-State-Digest")?),
         None => None,
     };
 
     let plan_digest = match (q_plan_digest, h_plan_digest) {
         (Some(q), Some(h)) if q != h => {
             return Err(
-                "conflicting plan_digest query parameter and X-Soft-BMC-Plan-Digest header"
+                "conflicting plan_digest query parameter and X-Liferaft-Plan-Digest header"
                     .to_string(),
             );
         }
@@ -1892,7 +1892,7 @@ fn parse_storage_apply_intent(
     let state_digest = match (q_state_digest, h_state_digest) {
         (Some(q), Some(h)) if q != h => {
             return Err(
-                "conflicting state_digest query parameter and X-Soft-BMC-State-Digest header"
+                "conflicting state_digest query parameter and X-Liferaft-State-Digest header"
                     .to_string(),
             );
         }
@@ -1910,7 +1910,7 @@ fn parse_storage_apply_intent(
     let commit = confirm == Some(true);
     if commit && plan_digest.is_none() && state_digest.is_none() {
         return Err(
-            "confirm=true requires plan_digest (or X-Soft-BMC-Plan-Digest) or state_digest (or X-Soft-BMC-State-Digest)"
+            "confirm=true requires plan_digest (or X-Liferaft-Plan-Digest) or state_digest (or X-Liferaft-State-Digest)"
                 .to_string(),
         );
     }
@@ -1942,7 +1942,7 @@ fn api_error_details(code: &str, msg: impl Into<String>, details: serde_json::Va
 
 fn build_storage_policy(
     boot_media: &BootMediaStatus,
-    esp_cfg: &soft_bmc_core::esp::EspBootstrapConfig,
+    esp_cfg: &liferaft_core::esp::EspBootstrapConfig,
     params: &HashMap<String, String>,
 ) -> StoragePolicy {
     let mut policy = StoragePolicy::default();
@@ -1959,12 +1959,12 @@ fn build_storage_policy(
     for lbl in &esp_cfg.protected_part_labels {
         policy.protected_part_labels.insert(lbl.clone());
     }
-    if let Some(csv) = params.get("softbmc.protected_vgs") {
+    if let Some(csv) = params.get("liferaft.protected_vgs") {
         for item in csv.split(',').map(str::trim).filter(|s| !s.is_empty()) {
             policy.protected_vgs.insert(item.to_string());
         }
     }
-    if let Some(csv) = params.get("softbmc.protected_part_labels") {
+    if let Some(csv) = params.get("liferaft.protected_part_labels") {
         for item in csv.split(',').map(str::trim).filter(|s| !s.is_empty()) {
             policy.protected_part_labels.insert(item.to_string());
         }
@@ -2040,7 +2040,7 @@ fn resolve_api_auth_mode(
             } else {
                 let allow_insecure_writes = esp_cfg.allow_insecure_dev_api.unwrap_or_else(|| {
                     params
-                        .get("softbmc.allow_insecure_dev_api")
+                        .get("liferaft.allow_insecure_dev_api")
                         .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
                         .unwrap_or(false)
                 });
@@ -2067,25 +2067,25 @@ fn start_status_server(
     api_auth: ApiAuthMode,
 ) {
     if let ApiAuthMode::DisabledMissingPki { ref reason } = api_auth {
-        println!("[SOFT-BMC] API_LISTENER_DISABLED reason={reason}");
+        println!("[LIFERAFT] API_LISTENER_DISABLED reason={reason}");
         return;
     }
 
     let storage_lock = Arc::new(Mutex::new(()));
     thread::spawn(move || {
         let Ok(listener) = TcpListener::bind("0.0.0.0:8443") else {
-            eprintln!("[SOFT-BMC] WARN could not bind API listener on :8443");
+            eprintln!("[LIFERAFT] WARN could not bind API listener on :8443");
             return;
         };
         match &api_auth {
             ApiAuthMode::Mtls { source, .. } => {
-                println!("[SOFT-BMC] HTTPS_MTLS_LISTENING addr=0.0.0.0:8443 pki_source={source}");
+                println!("[LIFERAFT] HTTPS_MTLS_LISTENING addr=0.0.0.0:8443 pki_source={source}");
             }
             ApiAuthMode::DevHttp {
                 allow_insecure_writes,
             } => {
                 println!(
-                    "[SOFT-BMC] HTTP_STATUS_LISTENING addr=0.0.0.0:8443 mode={} insecure_writes={allow_insecure_writes}",
+                    "[LIFERAFT] HTTP_STATUS_LISTENING addr=0.0.0.0:8443 mode={} insecure_writes={allow_insecure_writes}",
                     api_auth.mode_label()
                 );
             }
@@ -2232,7 +2232,7 @@ fn serve_api_listener_with_limit(
                 );
             });
         if spawn_res.is_err() {
-            eprintln!("[SOFT-BMC] WARN failed to spawn api-worker thread");
+            eprintln!("[LIFERAFT] WARN failed to spawn api-worker thread");
         }
     }
 }
@@ -2335,8 +2335,8 @@ fn build_capabilities_response(status: &AgentStatus) -> serde_json::Value {
             "profile": status.profile,
         },
         "schemaVersions": {
-            "storageTemplate": "soft-bmc.io/v1alpha1",
-            "bootTarget": "soft-bmc.io/v1alpha1",
+            "storageTemplate": "liferaft.io/v1alpha1",
+            "bootTarget": "liferaft.io/v1alpha1",
         },
         "limits": {
             "maxHeaderBytes": MAX_HTTP_HEADER_BYTES,
@@ -2414,7 +2414,7 @@ fn request_wants_storage_commit(req: &HttpRequest) -> bool {
     });
     let header_confirm = req
         .headers
-        .get("x-soft-bmc-confirm")
+        .get("x-liferaft-confirm")
         .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
     query_confirm || header_confirm
 }
@@ -2523,7 +2523,7 @@ fn authorize_request(
                     "HTTP/1.1 403 Forbidden",
                     api_error(
                         "forbidden",
-                        "unauthenticated management writes are disabled on plaintext HTTP; configure mTLS PKI or set SOFTBMC_ALLOW_INSECURE_DEV_API=1 / softbmc.allow_insecure_dev_api=1 in dev mode",
+                        "unauthenticated management writes are disabled on plaintext HTTP; configure mTLS PKI or set LIFERAFT_ALLOW_INSECURE_DEV_API=1 / liferaft.allow_insecure_dev_api=1 in dev mode",
                     ),
                 ))
             }
@@ -2580,7 +2580,7 @@ where
 
     let resp = serde_json::json!({
         "persisted": true,
-        "persistedTo": "/soft-bmc/boot-config.json",
+        "persistedTo": "/liferaft/boot-config.json",
         "cancelledCountdown": cancelled_countdown,
         "bootConfig": new_cfg,
     });
@@ -2774,7 +2774,7 @@ fn handle_http_request(
                 s.boot.mark_held();
                 s.boot.clone()
             };
-            println!("[SOFT-BMC] BOOT_HELD cancelled_countdown={cancelled}");
+            println!("[LIFERAFT] BOOT_HELD cancelled_countdown={cancelled}");
             let resp = serde_json::json!({
                 "status": "held",
                 "cancelledCountdown": cancelled,
@@ -2945,7 +2945,7 @@ fn handle_http_request(
             thread::spawn(move || {
                 let _guard = guard;
                 thread::sleep(Duration::from_millis(250));
-                write_console(&format!("\n[SOFT-BMC] POWER_RESET action={action}\n"));
+                write_console(&format!("\n[LIFERAFT] POWER_RESET action={action}\n"));
                 trigger_power_reset(action);
             });
             let resp = serde_json::json!({
@@ -2986,11 +2986,11 @@ fn collect_live_usb_bootstrap_assets(
         }
     };
 
-    let mnt_dir = PathBuf::from("/run/soft-bmc-usb-src");
-    soft_bmc_core::boot_target::mount_boot_source(&esp.part_path, &mnt_dir, true)
+    let mnt_dir = PathBuf::from("/run/liferaft-usb-src");
+    liferaft_core::boot_target::mount_boot_source(&esp.part_path, &mnt_dir, true)
         .map_err(|e| BootstrapInstallError::ExecutionFailed(e.to_string()))?;
     let res = collect_source_assets_from_dir(&mnt_dir, req);
-    let _ = soft_bmc_core::boot_target::unmount_boot_source(&mnt_dir);
+    let _ = liferaft_core::boot_target::unmount_boot_source(&mnt_dir);
     let _ = std::fs::remove_dir(&mnt_dir);
     res
 }
@@ -3213,7 +3213,7 @@ fn prepare_wifi_config(esp_cfg: &EspBootstrapConfig) -> Option<PreparedWifi> {
     let _ = std::fs::create_dir_all("/run/wpa_supplicant");
     let conf_path = "/run/wpa_supplicant.conf";
     if let Err(e) = std::fs::write(conf_path, content) {
-        eprintln!("[SOFT-BMC] WARN failed to write {conf_path}: {e}");
+        eprintln!("[LIFERAFT] WARN failed to write {conf_path}: {e}");
         return None;
     }
     #[cfg(unix)]
@@ -3343,7 +3343,7 @@ fn apply_static_ipv4(
     let mac = read_iface_mac(iface);
     let ipv4 = Some(ip_cidr.split('/').next().unwrap_or(ip_cidr).to_string());
     println!(
-        "[SOFT-BMC] NET_UP iface={iface} mac={} mode={mode} ip={ip_cidr}",
+        "[LIFERAFT] NET_UP iface={iface} mac={} mode={mode} ip={ip_cidr}",
         mac.as_deref().unwrap_or("unknown")
     );
     NetworkStatus {
@@ -3449,7 +3449,7 @@ fn connect_wifi(
     dns: Option<&str>,
 ) -> Result<NetworkStatus, (Option<String>, String)> {
     if !Path::new("/usr/sbin/wpa_supplicant").exists() {
-        eprintln!("[SOFT-BMC] WARN Wi-Fi configured but /usr/sbin/wpa_supplicant is not present");
+        eprintln!("[LIFERAFT] WARN Wi-Fi configured but /usr/sbin/wpa_supplicant is not present");
         return Err((None, "wpa-binary-missing".to_string()));
     }
 
@@ -3469,7 +3469,7 @@ fn connect_wifi(
         thread::sleep(Duration::from_millis(250));
     }
     if wlans.is_empty() {
-        eprintln!("[SOFT-BMC] WARN Wi-Fi configured but no wireless interface appeared");
+        eprintln!("[LIFERAFT] WARN Wi-Fi configured but no wireless interface appeared");
         return Err((None, "no-wlan-iface".to_string()));
     }
 
@@ -3484,7 +3484,7 @@ fn connect_wifi(
 
     if !(existing_pid.is_some() && iface_has_carrier(&iface)) {
         println!(
-            "[SOFT-BMC] WIFI_CONNECTING iface={iface} ssid={}",
+            "[LIFERAFT] WIFI_CONNECTING iface={iface} ssid={}",
             wifi.ssid_label.as_deref().unwrap_or("custom-wpa")
         );
         let _ = Command::new("/bin/busybox")
@@ -3524,12 +3524,12 @@ fn connect_wifi(
                     .or_else(|| read_wpa_log_summary(log_file))
                     .unwrap_or_else(|| format!("exit={}", out.status));
                 let detail = format!("wpa-start-failed: {summary}");
-                eprintln!("[SOFT-BMC] WARN wpa_supplicant failed to start on {iface}: {summary}");
+                eprintln!("[LIFERAFT] WARN wpa_supplicant failed to start on {iface}: {summary}");
                 return Err((Some(iface), detail));
             }
             Err(e) => {
                 let detail = format!("wpa-exec-failed: {e}");
-                eprintln!("[SOFT-BMC] WARN wpa_supplicant exec failed on {iface}: {e}");
+                eprintln!("[LIFERAFT] WARN wpa_supplicant exec failed on {iface}: {e}");
                 return Err((Some(iface), detail));
             }
         }
@@ -3563,11 +3563,11 @@ fn connect_wifi(
                 Some(r) => format!("{prefix}: {r}"),
                 None => prefix.to_string(),
             };
-            eprintln!("[SOFT-BMC] WARN Wi-Fi did not associate on {iface} ({detail})");
+            eprintln!("[LIFERAFT] WARN Wi-Fi did not associate on {iface} ({detail})");
             return Err((Some(iface), detail));
         }
         println!(
-            "[SOFT-BMC] WIFI_ASSOCIATED iface={iface} ssid={}",
+            "[LIFERAFT] WIFI_ASSOCIATED iface={iface} ssid={}",
             wifi.ssid_label.as_deref().unwrap_or("custom-wpa")
         );
     }
@@ -3587,7 +3587,7 @@ fn connect_wifi(
         let mac = read_iface_mac(&iface);
         let ipv4 = read_iface_ipv4(&iface);
         println!(
-            "[SOFT-BMC] NET_UP iface={iface} mac={} mode=wifi-dhcp ssid={} ip={}",
+            "[LIFERAFT] NET_UP iface={iface} mac={} mode=wifi-dhcp ssid={} ip={}",
             mac.as_deref().unwrap_or("unknown"),
             wifi.ssid_label.as_deref().unwrap_or("custom-wpa"),
             ipv4.as_deref().unwrap_or("unknown")
@@ -3602,7 +3602,7 @@ fn connect_wifi(
         });
     }
 
-    eprintln!("[SOFT-BMC] WARN Wi-Fi associated on {iface} but DHCP did not obtain a lease");
+    eprintln!("[LIFERAFT] WARN Wi-Fi associated on {iface} but DHCP did not obtain a lease");
     Err((Some(iface), "associated-no-dhcp".to_string()))
 }
 
@@ -3742,7 +3742,7 @@ fn configure_network(
                 let mac = read_iface_mac(iface);
                 let ipv4 = read_iface_ipv4(iface);
                 println!(
-                    "[SOFT-BMC] NET_UP iface={iface} mac={} mode=dhcp ip={}",
+                    "[LIFERAFT] NET_UP iface={iface} mac={} mode=dhcp ip={}",
                     mac.as_deref().unwrap_or("unknown"),
                     ipv4.as_deref().unwrap_or("unknown")
                 );
@@ -3781,7 +3781,7 @@ fn configure_network(
             .or_else(|| list_wireless_ifaces().into_iter().next())
     };
     let Some(primary) = primary else {
-        eprintln!("[SOFT-BMC] WARN no physical wired or wireless network interface found");
+        eprintln!("[LIFERAFT] WARN no physical wired or wireless network interface found");
         return NetworkStatus {
             mode: "no-nic".to_string(),
             wifi_ssid: wifi.and_then(|w| w.ssid_label.clone()),
@@ -3798,7 +3798,7 @@ fn configure_network(
             "dhcp-pending"
         };
         eprintln!(
-            "[SOFT-BMC] WARN network not yet ready (mode={pending_mode}); retrying in background"
+            "[LIFERAFT] WARN network not yet ready (mode={pending_mode}); retrying in background"
         );
         NetworkStatus {
             iface: Some(primary),
@@ -3815,7 +3815,7 @@ fn configure_network(
         let _ = Command::new("/bin/busybox")
             .args(["ip", "route", "add", "default", "via", "10.0.2.2"])
             .status();
-        println!("[SOFT-BMC] NET_UP iface={primary} mode=fallback-slirp ip=10.0.2.15/24");
+        println!("[LIFERAFT] NET_UP iface={primary} mode=fallback-slirp ip=10.0.2.15/24");
         NetworkStatus {
             iface: Some(primary),
             mac,
@@ -3865,7 +3865,7 @@ fn spawn_background_network_retry(
                 let mac = read_iface_mac(iface);
                 let ipv4 = read_iface_ipv4(iface);
                 println!(
-                    "[SOFT-BMC] NET_UP iface={iface} mac={} mode=dhcp ip={}",
+                    "[LIFERAFT] NET_UP iface={iface} mac={} mode=dhcp ip={}",
                     mac.as_deref().unwrap_or("unknown"),
                     ipv4.as_deref().unwrap_or("unknown")
                 );
@@ -3934,11 +3934,11 @@ fn start_dropbear_if_present(authorized_keys: Option<&str>) -> String {
 
     match Command::new("/usr/sbin/dropbear").args(args).spawn() {
         Ok(_) => {
-            println!("[SOFT-BMC] DEV_SSH_STARTED port=22 mode={mode}");
+            println!("[LIFERAFT] DEV_SSH_STARTED port=22 mode={mode}");
             mode.to_string()
         }
         Err(e) => {
-            eprintln!("[SOFT-BMC] WARN dropbear launch failed: {e}");
+            eprintln!("[LIFERAFT] WARN dropbear launch failed: {e}");
             "failed".to_string()
         }
     }
@@ -4037,7 +4037,7 @@ fn init_early_linux() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use soft_bmc_core::esp::{BootedEsp, DiskTransport};
+    use liferaft_core::esp::{BootedEsp, DiskTransport};
     use std::path::PathBuf;
 
     fn sample_esp(disk: &str, transport: DiskTransport) -> BootedEsp {
@@ -4088,7 +4088,7 @@ mod tests {
 
     #[test]
     fn storage_apply_defaults_to_preview_enforces_digests_400_409_and_partial_failure() {
-        use soft_bmc_core::storage::{
+        use liferaft_core::storage::{
             DiskInfo, EspAttestation, EspObservationStatus, FsProbeStatus, GptPartInfo,
             StorageProbes, GPT_ESP_TYPE_GUID_STR, MIB,
         };
@@ -4146,7 +4146,7 @@ mod tests {
         };
 
         let tpl_yaml = r#"
-apiVersion: soft-bmc.io/v1alpha1
+apiVersion: liferaft.io/v1alpha1
 kind: StorageTemplate
 metadata:
   name: test-apply
@@ -4243,7 +4243,7 @@ spec:
 
         // 4) Matching digest via header commits and returns 200 with outcome=committed.
         let mut hdrs = HashMap::new();
-        hdrs.insert("x-soft-bmc-plan-digest".to_string(), plan_digest.clone());
+        hdrs.insert("x-liferaft-plan-digest".to_string(), plan_digest.clone());
         let req_commit = HttpRequest {
             method: "POST".to_string(),
             path: "/v1/storage/apply".to_string(),
@@ -4329,16 +4329,16 @@ spec:
 
     #[test]
     fn prod_fails_closed_without_pki_and_mtls_enforces_rbac_and_strict_routes() {
+        use liferaft_core::esp::EspTlsMaterials;
         use rustls::{ClientConfig, ClientConnection, RootCertStore};
         use rustls_pki_types::pem::PemObject;
         use rustls_pki_types::{CertificateDer, PrivateKeyDer, ServerName};
-        use soft_bmc_core::esp::EspTlsMaterials;
         use std::net::SocketAddr;
 
         // 1) prod profile with missing PKI must fail closed (never plaintext HTTP).
         let empty_cfg = EspBootstrapConfig::default();
         let params = HashMap::new();
-        let nonexistent_dir = PathBuf::from("/nonexistent-soft-bmc-pki-dir");
+        let nonexistent_dir = PathBuf::from("/nonexistent-liferaft-pki-dir");
         let prod_missing = resolve_api_auth_mode("prod", &empty_cfg, &params, &nonexistent_dir);
         assert!(matches!(
             prod_missing,
@@ -4348,7 +4348,7 @@ spec:
         // Even with allow_insecure_dev_api=1, prod NEVER allows plaintext HTTP.
         let mut prod_insecure_params = HashMap::new();
         prod_insecure_params.insert(
-            "softbmc.allow_insecure_dev_api".to_string(),
+            "liferaft.allow_insecure_dev_api".to_string(),
             "1".to_string(),
         );
         let prod_still_closed =
@@ -4369,7 +4369,7 @@ spec:
 
         // Verify dev plaintext blocks mutating routes with 403 and rejects unknown routes with 404.
         let dummy_status = Arc::new(Mutex::new(AgentStatus {
-            name: "soft-bmc-agent",
+            name: "liferaft-agent",
             version: "0.1.0",
             arch: "test",
             profile: "dev".to_string(),
@@ -4670,7 +4670,7 @@ spec:
             "x86_64",
             "dev",
             "/dev/sda1",
-            "SOFTBMC-USB",
+            "LIFERAFT-USB",
             "/dev/nvme0n1",
             "nvme",
             256 * 1024 * 1024 * 1024,
@@ -4680,7 +4680,7 @@ spec:
             true,
             5,
         );
-        assert!(guarded.contains("SOFT-BMC USB INSTALLER  [DESTRUCTIVE]"));
+        assert!(guarded.contains("LIFERAFT USB INSTALLER  [DESTRUCTIVE]"));
         assert!(guarded.contains("Press ENTER to ERASE /dev/nvme0n1"));
         assert!(guarded.contains("VG:old"));
 
@@ -4689,7 +4689,7 @@ spec:
             "x86_64",
             "prod",
             "/dev/sda1",
-            "SOFTBMC-USB",
+            "LIFERAFT-USB",
             "/dev/nvme0n1",
             "nvme",
             256 * 1024 * 1024 * 1024,
@@ -4699,11 +4699,11 @@ spec:
             false,
             5,
         );
-        assert!(auto.contains("SOFT-BMC USB INSTALLER  [DESTRUCTIVE]"));
+        assert!(auto.contains("LIFERAFT USB INSTALLER  [DESTRUCTIVE]"));
         assert!(auto.contains("AUTO-FLASH — Erasing /dev/nvme0n1 in 5s"));
 
         let internal_status = AgentStatus {
-            name: "soft-bmc-agent",
+            name: "liferaft-agent",
             version: "0.1.0",
             arch: "x86_64",
             profile: "prod".to_string(),
@@ -4730,14 +4730,14 @@ spec:
         };
         let internal_banner =
             render_console_banner(&internal_status, "/dev/nvme0n1(nvme,238.5 GiB)");
-        assert!(internal_banner.contains("SOFT-BMC READY  [INTERNAL ESP — PROTECTED]"));
+        assert!(internal_banner.contains("LIFERAFT READY  [INTERNAL ESP — PROTECTED]"));
         assert!(internal_banner.contains("PROTECTED — ESP immutable"));
         assert!(!internal_banner.contains("USB INSTALLER"));
 
         let mut crash_status = internal_status;
         crash_status.boot_mode = "crash".to_string();
         let crash_banner = render_console_banner(&crash_status, "/dev/nvme0n1(nvme,238.5 GiB)");
-        assert!(crash_banner.contains("SOFT-BMC CRASH RECOVERY"));
+        assert!(crash_banner.contains("LIFERAFT CRASH RECOVERY"));
 
         // Confirm /v1/bootstrap/install is no longer exposed on the HTTP router.
         let removed_req = HttpRequest {
@@ -4753,7 +4753,7 @@ spec:
     #[test]
     fn healthz_capabilities_and_typed_error_envelopes() {
         let dummy_status = Arc::new(Mutex::new(AgentStatus {
-            name: "soft-bmc-agent",
+            name: "liferaft-agent",
             version: "0.1.0",
             arch: "test",
             profile: "prod".to_string(),
@@ -4772,16 +4772,16 @@ spec:
             crash_report: None,
         }));
         let boot_media = BootMediaStatus::Proven {
-            esp: soft_bmc_core::esp::BootedEsp {
+            esp: liferaft_core::esp::BootedEsp {
                 disk_name: "sda".to_string(),
                 disk_path: PathBuf::from("/dev/sda"),
                 disk_guid: "11111111-1111-1111-1111-111111111111".to_string(),
                 part_path: PathBuf::from("/dev/sda1"),
-                part_name: "SOFTBMC-USB".to_string(),
+                part_name: "LIFERAFT-USB".to_string(),
                 part_uuid: "22222222-2222-2222-2222-222222222222".to_string(),
                 sector_size: 512,
                 removable: true,
-                transport: soft_bmc_core::esp::DiskTransport::Usb,
+                transport: liferaft_core::esp::DiskTransport::Usb,
                 is_usb_bootstrap: true,
                 matched_by: "LoaderDevicePartUUID".to_string(),
             },
@@ -4895,7 +4895,7 @@ spec:
                 HttpRequest {
                     method: "POST".to_string(),
                     path: "/v1/storage/plan".to_string(),
-                    body: r#"{"apiVersion":"soft-bmc.io/v1alpha1","kind":"StorageTemplate","metadata":{"name":"t"},"spec":{"disk":{"byPath":"/dev/sda"},"esp":{"preserve":true}}}"#.to_string(),
+                    body: r#"{"apiVersion":"liferaft.io/v1alpha1","kind":"StorageTemplate","metadata":{"name":"t"},"spec":{"disk":{"byPath":"/dev/sda"},"esp":{"preserve":true}}}"#.to_string(),
                     ..Default::default()
                 },
                 &admin_auth,
@@ -4986,7 +4986,7 @@ spec:
     #[test]
     fn concurrent_listener_non_blocking_healthz_and_503_overloaded() {
         let dummy_status = Arc::new(Mutex::new(AgentStatus {
-            name: "soft-bmc-agent",
+            name: "liferaft-agent",
             version: "0.1.0",
             arch: "test",
             profile: "dev".to_string(),
@@ -5089,7 +5089,7 @@ spec:
             reason: "test".to_string(),
         };
         let status = Arc::new(Mutex::new(AgentStatus {
-            name: "soft-bmc-agent",
+            name: "liferaft-agent",
             version: "0.1.0",
             arch: "test",
             profile: "dev".to_string(),
@@ -5164,7 +5164,7 @@ spec:
             .lock()
             .unwrap()
             .boot
-            .mark_countdown("local", "local:partLabel:SOFTBMC-BOOT", 30);
+            .mark_countdown("local", "local:partLabel:LIFERAFT-BOOT", 30);
         let (st, body) = handle_put_boot_config_with_writer(
             r#"{
               "defaultTarget": {
@@ -5194,7 +5194,7 @@ spec:
             .lock()
             .unwrap()
             .boot
-            .mark_countdown("local", "local:partLabel:SOFTBMC-BOOT", 25);
+            .mark_countdown("local", "local:partLabel:LIFERAFT-BOOT", 25);
         let (st, body) = handle_http_request(
             &HttpRequest {
                 method: "POST".to_string(),
@@ -5262,7 +5262,7 @@ spec:
         assert!(!persisted);
         assert_eq!(legacy.default_target.mode, BootTargetMode::None);
 
-        // With boot-config.json on ESP, persisted config wins even if config.env has SOFTBMC_WAIT=1
+        // With boot-config.json on ESP, persisted config wins even if config.env has LIFERAFT_WAIT=1
         esp_cfg.boot_config = Some(BootConfig {
             default_target: BootTargetEntry {
                 mode: BootTargetMode::Ipxe,
@@ -5343,7 +5343,7 @@ spec:
 
     #[test]
     fn api_v1_contract_openapi_schemas_and_fixtures_match_rust_parsers() {
-        use soft_bmc_core::boot_target::BootTargetManifest;
+        use liferaft_core::boot_target::BootTargetManifest;
         use std::collections::BTreeSet;
 
         let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -5361,7 +5361,7 @@ spec:
         assert_eq!(openapi["openapi"].as_str(), Some("3.1.0"));
 
         let dummy_status = AgentStatus {
-            name: "soft-bmc-agent",
+            name: "liferaft-agent",
             version: "0.1.0",
             arch: "test",
             profile: "prod".to_string(),
@@ -5421,7 +5421,7 @@ spec:
                 .unwrap_or_else(|e| panic!("invalid JSON in {schema_name}: {e}"));
             assert_eq!(
                 parsed["properties"]["apiVersion"]["const"].as_str(),
-                Some("soft-bmc.io/v1alpha1")
+                Some("liferaft.io/v1alpha1")
             );
         }
 

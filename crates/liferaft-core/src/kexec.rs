@@ -9,7 +9,7 @@ pub const KEXEC_FILE_NO_INITRAMFS: u64 = 0x0000_0004;
 
 #[derive(Debug, Error)]
 pub enum KexecError {
-    #[error("x86_64 5-level paging (LA57) is active in this kernel; boot soft-bmc with `no5lvl` or `CONFIG_X86_5LEVEL=n` to safely kexec into Talos/4-level kernels")]
+    #[error("x86_64 5-level paging (LA57) is active in this kernel; boot liferaft with `no5lvl` or `CONFIG_X86_5LEVEL=n` to safely kexec into Talos/4-level kernels")]
     La57Active,
     #[error("no crashkernel memory reserved (/sys/kernel/kexec_crash_size == 0); boot target kernel with `crashkernel=256M`")]
     NoCrashMemoryReserved,
@@ -90,15 +90,15 @@ pub fn combine_initrds(initrds: &[Vec<u8>]) -> Vec<u8> {
     combined
 }
 
-/// Build the kernel command line for `soft-bmc` when armed as a Linux crash
+/// Build the kernel command line for `liferaft` when armed as a Linux crash
 /// kernel. Preserves console and platform flags (such as `no5lvl` on `x86_64`),
 /// removes conflicting normal-boot parameters, and appends standard kdump flags.
 pub fn build_crash_cmdline(base_cmdline: &str, extra_args: &[&str]) -> String {
     let mut tokens: Vec<String> = base_cmdline
         .split_whitespace()
         .filter(|tok| {
-            !tok.starts_with("softbmc.mode=")
-                && !tok.starts_with("softbmc.wait=")
+            !tok.starts_with("liferaft.mode=")
+                && !tok.starts_with("liferaft.wait=")
                 && !tok.starts_with("crashkernel=")
                 && !tok.starts_with("nr_cpus=")
                 && !tok.starts_with("maxcpus=")
@@ -108,8 +108,8 @@ pub fn build_crash_cmdline(base_cmdline: &str, extra_args: &[&str]) -> String {
         .map(ToString::to_string)
         .collect();
 
-    tokens.push("softbmc.mode=crash".to_string());
-    tokens.push("softbmc.wait=1".to_string());
+    tokens.push("liferaft.mode=crash".to_string());
+    tokens.push("liferaft.wait=1".to_string());
     tokens.push("nr_cpus=1".to_string());
     tokens.push("reset_devices".to_string());
 
@@ -176,7 +176,7 @@ pub fn kexec_file_load_and_boot(
     let normalized_len = kexec_file_load_raw(kernel_bytes, initrd_blobs, cmdline, 0)?;
 
     println!(
-        "[SOFT-BMC] KEXEC_FILE_LOAD_OK normalized_kernel_bytes={} invoking reboot(KEXEC)...",
+        "[LIFERAFT] KEXEC_FILE_LOAD_OK normalized_kernel_bytes={} invoking reboot(KEXEC)...",
         normalized_len
     );
     let _ = std::io::stdout().flush();
@@ -225,7 +225,7 @@ fn kexec_file_load_raw(
 
     let kernel = normalize_kernel_image(kernel_bytes)?;
     let kernel_len = kernel.len();
-    let kernel_fd = create_memfd("soft-bmc-kernel", &kernel)?;
+    let kernel_fd = create_memfd("liferaft-kernel", &kernel)?;
 
     let mut flags: libc::c_ulong = base_flags as libc::c_ulong;
     let initrd_fd = if initrd_blobs.is_empty() {
@@ -233,7 +233,7 @@ fn kexec_file_load_raw(
         -1
     } else {
         let combined = combine_initrds(initrd_blobs);
-        create_memfd("soft-bmc-initrd", &combined)?
+        create_memfd("liferaft-initrd", &combined)?
     };
 
     let c_cmdline = CString::new(cmdline)
@@ -356,16 +356,16 @@ mod tests {
 
     #[test]
     fn builds_crash_cmdline_preserving_platform_flags() {
-        let base = "console=ttyS0,115200 no5lvl quiet loglevel=4 softbmc.profile=dev softbmc.ipxe_url=http://10.0.2.2:18080/auto.ipxe softbmc.wait=0 crashkernel=256M";
+        let base = "console=ttyS0,115200 no5lvl quiet loglevel=4 liferaft.profile=dev liferaft.ipxe_url=http://10.0.2.2:18080/auto.ipxe liferaft.wait=0 crashkernel=256M";
         let crash = build_crash_cmdline(base, &["earlycon=uart8250,io,0x3f8,115200n8"]);
         assert!(crash.contains("console=ttyS0,115200"));
         assert!(crash.contains("no5lvl"));
-        assert!(crash.contains("softbmc.mode=crash"));
-        assert!(crash.contains("softbmc.wait=1"));
+        assert!(crash.contains("liferaft.mode=crash"));
+        assert!(crash.contains("liferaft.wait=1"));
         assert!(crash.contains("nr_cpus=1"));
         assert!(crash.contains("reset_devices"));
         assert!(crash.contains("earlycon=uart8250,io,0x3f8,115200n8"));
-        assert!(!crash.contains("softbmc.wait=0"));
+        assert!(!crash.contains("liferaft.wait=0"));
         assert!(!crash.contains("crashkernel=256M"));
         assert!(!crash.contains(" quiet"));
     }

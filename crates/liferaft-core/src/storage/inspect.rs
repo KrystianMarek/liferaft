@@ -923,7 +923,7 @@ mod tests {
                 }],
             );
             let p = std::env::temp_dir().join(format!(
-                "soft-bmc-inspect-attest-{}-{ssz}.img",
+                "liferaft-inspect-attest-{}-{ssz}.img",
                 std::process::id()
             ));
             std::fs::write(&p, &img).unwrap();

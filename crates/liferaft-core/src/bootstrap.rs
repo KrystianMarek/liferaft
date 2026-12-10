@@ -20,7 +20,7 @@ pub const DEFAULT_ESP_SIZE_MIB: u64 = 512;
 pub const MIN_ESP_SIZE_MIB: u64 = 256;
 pub const MAX_ESP_SIZE_MIB: u64 = 4096;
 pub const TARGET_ESP_PART_LABEL: &str = "EFI System Partition";
-pub const TARGET_ESP_FS_LABEL: &str = "SOFTBMCESP";
+pub const TARGET_ESP_FS_LABEL: &str = "LIFERAFTESP";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BootstrapInstallError {
@@ -144,7 +144,7 @@ pub struct BootstrapAssetDigest {
 #[derive(Debug, Clone)]
 pub struct CollectedBootstrapAssets {
     /// Files to write to the target FAT32 ESP, keyed by clean relative path
-    /// (e.g. `EFI/BOOT/BOOTX64.EFI`, `EFI/Linux/soft-bmc-baremetal-prod.efi`).
+    /// (e.g. `EFI/BOOT/BOOTX64.EFI`, `EFI/Linux/liferaft-baremetal-prod.efi`).
     pub files: BTreeMap<String, Vec<u8>>,
     pub digests: Vec<BootstrapAssetDigest>,
     pub pki_present: bool,
@@ -217,19 +217,19 @@ fn validate_env_value(field: &str, value: &str) -> Result<String, BootstrapInsta
     Ok(trimmed.to_string())
 }
 
-/// Synthesize deterministic `/soft-bmc/config.env` for the installed internal ESP.
+/// Synthesize deterministic `/liferaft/config.env` for the installed internal ESP.
 ///
-/// Defaults `SOFTBMC_WAIT=1` so an installed host remains reachable in BMC mode
+/// Defaults `LIFERAFT_WAIT=1` so an installed host remains reachable in BMC mode
 /// unless the caller explicitly sets `wait: false`. Never propagates
-/// `SOFTBMC_ALLOW_INSECURE_DEV_API=1` unless explicitly requested.
+/// `LIFERAFT_ALLOW_INSECURE_DEV_API=1` unless explicitly requested.
 pub fn synthesize_config_env(
     overrides: &BootstrapConfigOverrides,
 ) -> Result<String, BootstrapInstallError> {
     let mut lines = vec![
-        "# soft-bmc internal ESP runtime configuration (installed by soft-bmc USB installer)"
+        "# liferaft internal ESP runtime configuration (installed by liferaft USB installer)"
             .to_string(),
         format!(
-            "SOFTBMC_WAIT={}",
+            "LIFERAFT_WAIT={}",
             if overrides.wait.unwrap_or(true) { 1 } else { 0 }
         ),
     ];
@@ -241,19 +241,19 @@ pub fn synthesize_config_env(
                 "configOverrides.ipxeUrl must start with http:// or https://, got '{v}'"
             )));
         }
-        lines.push(format!("SOFTBMC_IPXE_URL=\"{v}\""));
+        lines.push(format!("LIFERAFT_IPXE_URL=\"{v}\""));
     }
     if let Some(ref ip) = overrides.static_ip {
         let v = validate_env_value("staticIp", ip)?;
-        lines.push(format!("SOFTBMC_STATIC_IP=\"{v}\""));
+        lines.push(format!("LIFERAFT_STATIC_IP=\"{v}\""));
     }
     if let Some(ref gw) = overrides.gateway {
         let v = validate_env_value("gateway", gw)?;
-        lines.push(format!("SOFTBMC_GATEWAY=\"{v}\""));
+        lines.push(format!("LIFERAFT_GATEWAY=\"{v}\""));
     }
     if let Some(ref dns) = overrides.dns {
         let v = validate_env_value("dns", dns)?;
-        lines.push(format!("SOFTBMC_DNS=\"{v}\""));
+        lines.push(format!("LIFERAFT_DNS=\"{v}\""));
     }
     if let Some(secs) = overrides.download_timeout_secs {
         if !(30..=7200).contains(&secs) {
@@ -261,11 +261,11 @@ pub fn synthesize_config_env(
                 "configOverrides.downloadTimeoutSecs must be between 30 and 7200, got {secs}"
             )));
         }
-        lines.push(format!("SOFTBMC_DOWNLOAD_TIMEOUT_SECS={secs}"));
+        lines.push(format!("LIFERAFT_DOWNLOAD_TIMEOUT_SECS={secs}"));
     }
     if let Some(fallback) = overrides.local_boot_fallback {
         lines.push(format!(
-            "SOFTBMC_LOCAL_BOOT_FALLBACK={}",
+            "LIFERAFT_LOCAL_BOOT_FALLBACK={}",
             if fallback { 1 } else { 0 }
         ));
     }
@@ -276,11 +276,11 @@ pub fn synthesize_config_env(
     }
     if let Some(ref lbl) = overrides.local_boot_part_label {
         let v = validate_env_value("localBootPartLabel", lbl)?;
-        lines.push(format!("SOFTBMC_LOCAL_BOOT_PART_LABEL=\"{v}\""));
+        lines.push(format!("LIFERAFT_LOCAL_BOOT_PART_LABEL=\"{v}\""));
     }
     if let Some(ref lv) = overrides.local_boot_lv {
         let v = validate_env_value("localBootLv", lv)?;
-        lines.push(format!("SOFTBMC_LOCAL_BOOT_LV=\"{v}\""));
+        lines.push(format!("LIFERAFT_LOCAL_BOOT_LV=\"{v}\""));
     }
     if let Some(ref sha) = overrides.local_boot_manifest_sha256 {
         let v = validate_env_value("localBootManifestSha256", sha)?;
@@ -290,12 +290,12 @@ pub fn synthesize_config_env(
             ));
         }
         lines.push(format!(
-            "SOFTBMC_LOCAL_BOOT_MANIFEST_SHA256=\"{}\"",
+            "LIFERAFT_LOCAL_BOOT_MANIFEST_SHA256=\"{}\"",
             v.to_ascii_lowercase()
         ));
     }
     if overrides.allow_insecure_dev_api == Some(true) {
-        lines.push("SOFTBMC_ALLOW_INSECURE_DEV_API=1".to_string());
+        lines.push("LIFERAFT_ALLOW_INSECURE_DEV_API=1".to_string());
     }
 
     lines.push(String::new());
@@ -319,7 +319,7 @@ fn read_regular_file_bytes(path: &Path) -> Result<Vec<u8>, BootstrapInstallError
 
 /// Read and SHA-256 hash all required and opted-in bootstrap assets from a
 /// mounted source USB ESP directory (`esp_root`), plus synthesize
-/// `soft-bmc/config.env`.
+/// `liferaft/config.env`.
 pub fn collect_source_assets_from_dir(
     esp_root: &Path,
     req: &BootstrapInstallRequest,
@@ -359,7 +359,7 @@ pub fn collect_source_assets_from_dir(
         }
     }
 
-    // 3) soft-bmc UKI image(s) under EFI/Linux/
+    // 3) liferaft UKI image(s) under EFI/Linux/
     let efi_linux_dir = esp_root.join("EFI/Linux");
     let entries = std::fs::read_dir(&efi_linux_dir).map_err(|e| {
         BootstrapInstallError::VerificationFailed(format!(
@@ -370,14 +370,14 @@ pub fn collect_source_assets_from_dir(
     let mut uki_names: Vec<String> = Vec::new();
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().to_string();
-        if name.starts_with("soft-bmc-") && name.ends_with(".efi") {
+        if name.starts_with("liferaft-") && name.ends_with(".efi") {
             uki_names.push(name);
         }
     }
     uki_names.sort();
     if uki_names.is_empty() {
         return Err(BootstrapInstallError::VerificationFailed(format!(
-            "source USB ESP {} contains no EFI/Linux/soft-bmc-*.efi UKI",
+            "source USB ESP {} contains no EFI/Linux/liferaft-*.efi UKI",
             esp_root.display()
         )));
     }
@@ -398,18 +398,18 @@ pub fn collect_source_assets_from_dir(
     let loader_bytes = if loader_conf_path.exists() {
         read_regular_file_bytes(&loader_conf_path)?
     } else {
-        b"default soft-bmc-*.efi\ntimeout 0\nconsole-mode keep\n".to_vec()
+        b"default liferaft-*.efi\ntimeout 0\nconsole-mode keep\n".to_vec()
     };
     files.insert(loader_conf_rel, loader_bytes);
 
-    // 5) Synthesized /soft-bmc/config.env
+    // 5) Synthesized /liferaft/config.env
     let config_env = synthesize_config_env(&req.config_overrides)?;
-    files.insert("soft-bmc/config.env".to_string(), config_env.into_bytes());
+    files.insert("liferaft/config.env".to_string(), config_env.into_bytes());
 
-    // 6) Optional /soft-bmc/pki/{ca.crt,node.crt,node.key} (fail closed on partial bundle)
+    // 6) Optional /liferaft/pki/{ca.crt,node.crt,node.key} (fail closed on partial bundle)
     let mut pki_present = false;
     if req.copy_pki {
-        let pki_dir = esp_root.join("soft-bmc/pki");
+        let pki_dir = esp_root.join("liferaft/pki");
         if pki_dir.exists() {
             let ca_path = if pki_dir.join("ca.crt").exists() {
                 Some(pki_dir.join("ca.crt"))
@@ -441,9 +441,9 @@ pub fn collect_source_assets_from_dir(
                         "empty PKI file on source USB ESP".to_string(),
                     ));
                 }
-                files.insert("soft-bmc/pki/ca.crt".to_string(), ca_bytes);
-                files.insert("soft-bmc/pki/node.crt".to_string(), cert_bytes);
-                files.insert("soft-bmc/pki/node.key".to_string(), key_bytes);
+                files.insert("liferaft/pki/ca.crt".to_string(), ca_bytes);
+                files.insert("liferaft/pki/node.crt".to_string(), cert_bytes);
+                files.insert("liferaft/pki/node.key".to_string(), key_bytes);
                 pki_present = true;
             }
         }
@@ -452,7 +452,7 @@ pub fn collect_source_assets_from_dir(
     // 7) Optional Wi-Fi credentials (opt-in)
     let mut wifi_present = false;
     if req.copy_wifi {
-        for rel in ["soft-bmc/wifi.env", "soft-bmc/wpa_supplicant.conf"] {
+        for rel in ["liferaft/wifi.env", "liferaft/wpa_supplicant.conf"] {
             let p = esp_root.join(rel);
             if p.exists() {
                 let bytes = read_regular_file_bytes(&p)?;
@@ -467,7 +467,7 @@ pub fn collect_source_assets_from_dir(
     // 8) Optional SSH authorized_keys (opt-in)
     let mut authorized_keys_present = false;
     if req.copy_authorized_keys {
-        let rel = "soft-bmc/authorized_keys";
+        let rel = "liferaft/authorized_keys";
         let p = esp_root.join(rel);
         if p.exists() {
             let bytes = read_regular_file_bytes(&p)?;
@@ -575,7 +575,7 @@ pub fn select_install_target_disk<'a>(
             .find(|d| d.path == explicit)
             .ok_or_else(|| {
                 BootstrapInstallError::InvalidRequest(format!(
-                    "configured SOFTBMC_INSTALL_DISK '{explicit}' not found in inspected storage inventory"
+                    "configured LIFERAFT_INSTALL_DISK '{explicit}' not found in inspected storage inventory"
                 ))
             })?;
         if is_booted_usb_disk(disk, esp) {
@@ -622,13 +622,13 @@ pub fn select_install_target_disk<'a>(
                 .collect::<Vec<_>>()
                 .join(", ");
             Err(BootstrapInstallError::PolicyViolation(format!(
-                "multiple internal disks detected ({list}); set SOFTBMC_INSTALL_DISK=/dev/... to select one explicitly"
+                "multiple internal disks detected ({list}); set LIFERAFT_INSTALL_DISK=/dev/... to select one explicitly"
             )))
         }
     }
 }
 
-/// Pure, side-effect-free planner for USB-to-internal-disk `soft-bmc`
+/// Pure, side-effect-free planner for USB-to-internal-disk `liferaft`
 /// Partition 1 ESP initialization.
 pub fn plan_bootstrap_install(
     req: &BootstrapInstallRequest,
@@ -960,7 +960,7 @@ fn run_cmd(bin: &str, args: &[String]) -> Result<(), BootstrapInstallError> {
 
 /// Execute a validated `BootstrapInstallPlan` against the live Linux target disk:
 /// create GPT Partition 1 ESP (`EFI System Partition`), strict `BLKRRPART` +
-/// GPT CRC32/sysfs verification, `mkfs.vfat -F 32 -s 8 -n SOFTBMCESP`, copy &
+/// GPT CRC32/sysfs verification, `mkfs.vfat -F 32 -s 8 -n LIFERAFTESP`, copy &
 /// SHA-256 verify all EFI/UKI/PKI/config files, sync/umount, and attest Partition 1.
 /// Zero the first 1 MiB of each existing partition on `target_disk` so old LVM PV
 /// labels or filesystem superblocks cannot reappear if a later layout reuses the
@@ -1079,7 +1079,7 @@ pub fn execute_bootstrap_install_live(
     )?;
 
     // 5) Mount Partition 1 privately, write & verify every file's SHA-256, sync, unmount
-    let mnt_dir = PathBuf::from("/run/soft-bmc-bootstrap-target");
+    let mnt_dir = PathBuf::from("/run/liferaft-bootstrap-target");
     mount_rw(&plan.target_esp_part_path, &mnt_dir, "vfat")
         .map_err(BootstrapInstallError::ExecutionFailed)?;
     let verified_files = {
@@ -1144,7 +1144,7 @@ mod tests {
                 disk_path: PathBuf::from("/dev/sda"),
                 disk_guid: "11111111-1111-1111-1111-111111111111".to_string(),
                 part_path: PathBuf::from("/dev/sda1"),
-                part_name: "SOFTBMC-USB".to_string(),
+                part_name: "LIFERAFT-USB".to_string(),
                 part_uuid: "22222222-2222-2222-2222-222222222222".to_string(),
                 sector_size: 512,
                 removable: true,
@@ -1178,7 +1178,7 @@ mod tests {
                     partitions: vec![GptPartInfo {
                         number: 1,
                         path: "/dev/sda1".to_string(),
-                        name: "SOFTBMC-USB".to_string(),
+                        name: "LIFERAFT-USB".to_string(),
                         type_guid: "C12A7328-F81F-11D2-BA4B-00A0C93EC93B".to_string(),
                         part_uuid: "22222222-2222-2222-2222-222222222222".to_string(),
                         start_lba: 2048,
@@ -1223,7 +1223,7 @@ mod tests {
             static COUNTER: AtomicU64 = AtomicU64::new(0);
             let n = COUNTER.fetch_add(1, Ordering::Relaxed);
             let p = std::env::temp_dir().join(format!(
-                "soft-bmc-bootstrap-{prefix}-{}-{n}",
+                "liferaft-bootstrap-{prefix}-{}-{n}",
                 std::process::id()
             ));
             let _ = std::fs::remove_dir_all(&p);
@@ -1254,20 +1254,20 @@ mod tests {
         )
         .unwrap();
         std::fs::write(
-            dir.path().join("EFI/Linux/soft-bmc-baremetal-prod.efi"),
+            dir.path().join("EFI/Linux/liferaft-baremetal-prod.efi"),
             b"fake-prod-uki",
         )
         .unwrap();
         std::fs::write(
             dir.path().join("loader/loader.conf"),
-            b"default soft-bmc-*.efi\ntimeout 0\n",
+            b"default liferaft-*.efi\ntimeout 0\n",
         )
         .unwrap();
         if with_pki {
-            std::fs::create_dir_all(dir.path().join("soft-bmc/pki")).unwrap();
-            std::fs::write(dir.path().join("soft-bmc/pki/ca.crt"), b"CA-PEM").unwrap();
-            std::fs::write(dir.path().join("soft-bmc/pki/node.crt"), b"NODE-CRT").unwrap();
-            std::fs::write(dir.path().join("soft-bmc/pki/node.key"), b"NODE-KEY").unwrap();
+            std::fs::create_dir_all(dir.path().join("liferaft/pki")).unwrap();
+            std::fs::write(dir.path().join("liferaft/pki/ca.crt"), b"CA-PEM").unwrap();
+            std::fs::write(dir.path().join("liferaft/pki/node.crt"), b"NODE-CRT").unwrap();
+            std::fs::write(dir.path().join("liferaft/pki/node.key"), b"NODE-KEY").unwrap();
         }
         dir
     }
@@ -1437,7 +1437,7 @@ mod tests {
     #[test]
     fn partial_pki_bundle_fails_closed() {
         let dir = make_mock_usb_esp_dir(true);
-        std::fs::remove_file(dir.path().join("soft-bmc/pki/node.key")).unwrap();
+        std::fs::remove_file(dir.path().join("liferaft/pki/node.key")).unwrap();
         let req = default_req("/dev/nvme0n1");
         let err = collect_source_assets_from_dir(dir.path(), &req).unwrap_err();
         assert!(matches!(err, BootstrapInstallError::VerificationFailed(_)));
@@ -1452,17 +1452,17 @@ mod tests {
         let verified = write_and_verify_esp_tree(dst.path(), &assets.files).unwrap();
         assert_eq!(verified.len(), assets.digests.len());
         assert_eq!(verified, assets.digests);
-        assert!(dst.path().join("soft-bmc/pki/node.key").exists());
+        assert!(dst.path().join("liferaft/pki/node.key").exists());
         assert!(dst
             .path()
-            .join("EFI/Linux/soft-bmc-baremetal-prod.efi")
+            .join("EFI/Linux/liferaft-baremetal-prod.efi")
             .exists());
     }
 
     #[test]
     fn synthesize_config_env_rejects_injection() {
         let bad = BootstrapConfigOverrides {
-            ipxe_url: Some("http://10.0.0.1/a.ipxe\nSOFTBMC_ALLOW_INSECURE_DEV_API=1".to_string()),
+            ipxe_url: Some("http://10.0.0.1/a.ipxe\nLIFERAFT_ALLOW_INSECURE_DEV_API=1".to_string()),
             ..Default::default()
         };
         let err = synthesize_config_env(&bad).unwrap_err();
@@ -1483,7 +1483,7 @@ mod tests {
             BootstrapInstallError::BootedUsbProtected(_)
         ));
 
-        // Multiple internal disks without explicit SOFTBMC_INSTALL_DISK -> fail closed.
+        // Multiple internal disks without explicit LIFERAFT_INSTALL_DISK -> fail closed.
         let mut multi = state.clone();
         let mut second = multi.disks[1].clone();
         second.path = "/dev/nvme1n1".to_string();
@@ -1495,7 +1495,7 @@ mod tests {
             BootstrapInstallError::PolicyViolation(_)
         ));
 
-        // Explicit SOFTBMC_INSTALL_DISK resolves ambiguity cleanly.
+        // Explicit LIFERAFT_INSTALL_DISK resolves ambiguity cleanly.
         let chosen =
             select_install_target_disk(&multi, &usb_boot_media(), Some("/dev/nvme1n1")).unwrap();
         assert_eq!(chosen.path, "/dev/nvme1n1");

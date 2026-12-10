@@ -1,9 +1,9 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/soft-bmc-core",
-    "crates/soft-bmc-agent",
-    "crates/soft-bmc-crashloader",
+    "crates/liferaft-core",
+    "crates/liferaft-agent",
+    "crates/liferaft-crashloader",
 ]
 
 [workspace.package]

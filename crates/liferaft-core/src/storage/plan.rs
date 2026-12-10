@@ -1165,7 +1165,7 @@ mod tests {
     fn generic_template(root_mib: u64, var_mib: u64) -> StorageTemplate {
         let yaml = format!(
             r#"
-apiVersion: soft-bmc.io/v1alpha1
+apiVersion: liferaft.io/v1alpha1
 kind: StorageTemplate
 metadata:
   name: generic-lvm
@@ -1177,24 +1177,24 @@ spec:
     preserve: true
     minSizeMiB: 256
   lvm:
-    pvPartitionName: soft-bmc-lvm
+    pvPartitionName: liferaft-lvm
     pvSize: remaining
     volumeGroup: vg_sys
     logicalVolumes:
       - name: root
         size: {root_mib}MiB
         filesystem: ext4
-        label: softbmc-root
+        label: liferaft-root
         resizePolicy: grow-and-shrink
       - name: var
         size: {var_mib}MiB
         filesystem: xfs
-        label: softbmc-var
+        label: liferaft-var
         resizePolicy: grow-only
       - name: data
         size: 100%FREE
         filesystem: ext4
-        label: softbmc-data
+        label: liferaft-data
         resizePolicy: grow-only
 "#
         );
@@ -1232,7 +1232,7 @@ spec:
         state.disks[0].partitions.push(GptPartInfo {
             number: 2,
             path: "/dev/vda2".to_string(),
-            name: "soft-bmc-lvm".to_string(),
+            name: "liferaft-lvm".to_string(),
             type_guid: GPT_LVM_TYPE_GUID_STR.to_string(),
             part_uuid: "33333333-3333-3333-3333-333333333333".to_string(),
             start_lba: 526336,
@@ -1300,7 +1300,7 @@ spec:
         state.disks[0].partitions.push(GptPartInfo {
             number: 2,
             path: "/dev/vda2".to_string(),
-            name: "soft-bmc-lvm".to_string(),
+            name: "liferaft-lvm".to_string(),
             type_guid: GPT_LVM_TYPE_GUID_STR.to_string(),
             part_uuid: "33333333-3333-3333-3333-333333333333".to_string(),
             start_lba: 526336,
@@ -1395,7 +1395,7 @@ spec:
     #[test]
     fn plans_talos_hybrid_gpt_plus_lvm_and_disk_expansion() {
         let yaml = r#"
-apiVersion: soft-bmc.io/v1alpha1
+apiVersion: liferaft.io/v1alpha1
 kind: StorageTemplate
 metadata:
   name: talos-hybrid
@@ -1416,7 +1416,7 @@ spec:
       sizeMiB: 512
       filesystem: xfs
   lvm:
-    pvPartitionName: soft-bmc-data-lvm
+    pvPartitionName: liferaft-data-lvm
     pvSize: remaining
     volumeGroup: vg_data
     logicalVolumes:
@@ -1444,7 +1444,7 @@ spec:
                 (2, "META".to_string()),
                 (3, "STATE".to_string()),
                 (4, "EPHEMERAL".to_string()),
-                (5, "soft-bmc-data-lvm".to_string()),
+                (5, "liferaft-data-lvm".to_string()),
             ]
         );
     }
@@ -1457,7 +1457,7 @@ spec:
         state.disks[0].partitions.push(GptPartInfo {
             number: 2,
             path: "/dev/vda2".to_string(),
-            name: "soft-bmc-lvm".to_string(),
+            name: "liferaft-lvm".to_string(),
             type_guid: GPT_LVM_TYPE_GUID_STR.to_string(),
             part_uuid: "33333333-3333-3333-3333-333333333333".to_string(),
             start_lba: 526336,
@@ -1578,7 +1578,7 @@ spec:
         let mut part_policy = StoragePolicy::default();
         part_policy
             .protected_part_labels
-            .insert("soft-bmc-lvm".to_string());
+            .insert("liferaft-lvm".to_string());
         assert!(matches!(
             plan_storage_with_policy(&generic_template(512, 256), &state, &part_policy)
                 .unwrap_err(),
@@ -1592,7 +1592,7 @@ spec:
         state.disks[0].partitions.push(GptPartInfo {
             number: 2,
             path: "/dev/vda2".to_string(),
-            name: "soft-bmc-lvm".to_string(),
+            name: "liferaft-lvm".to_string(),
             type_guid: GPT_LVM_TYPE_GUID_STR.to_string(),
             part_uuid: "33333333-3333-3333-3333-333333333333".to_string(),
             start_lba: 526336,
@@ -1702,7 +1702,7 @@ spec:
         luks_state.disks[0].partitions.push(GptPartInfo {
             number: 2,
             path: "/dev/vda2".to_string(),
-            name: "soft-bmc-lvm".to_string(),
+            name: "liferaft-lvm".to_string(),
             type_guid: GPT_LVM_TYPE_GUID_STR.to_string(),
             part_uuid: "33333333-3333-3333-3333-333333333333".to_string(),
             start_lba: 526336,
@@ -1740,7 +1740,7 @@ spec:
         // Case 4: osPositioning.rootLv targeting an unowned VG is rejected.
         let bad_root_tpl = StorageTemplate::parse_str(
             r#"
-apiVersion: soft-bmc.io/v1alpha1
+apiVersion: liferaft.io/v1alpha1
 kind: StorageTemplate
 metadata:
   name: bad-root-lv

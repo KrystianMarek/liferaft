@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# End-to-end QEMU UEFI storage spike test for soft-bmc-arch-lvm.
+# End-to-end QEMU UEFI storage spike test for liferaft-arch-lvm.
 #
 # Usage:
 #   scripts/test-qemu-lvm.sh <generic|talos|all> [aarch64|x86_64]
@@ -54,7 +54,7 @@ enable_dev_api_writes() {
   local disk="$1"
   local cfg_tmp="${LOG_DIR}/lvm-dev-config.env"
   cat > "${cfg_tmp}" <<'CFG'
-SOFTBMC_ALLOW_INSECURE_DEV_API=1
+LIFERAFT_ALLOW_INSECURE_DEV_API=1
 CFG
   local disk_rel="${disk#"${REPO_ROOT}/"}"
   local cfg_rel="${cfg_tmp#"${REPO_ROOT}/"}"
@@ -62,10 +62,10 @@ CFG
     --platform "${DOCKER_PLATFORM}" \
     -v "${REPO_ROOT}:/workspace" \
     -w /workspace \
-    "soft-bmc-builder:${ARCH}" \
+    "liferaft-builder:${ARCH}" \
     bash -euo pipefail -c "
-      mmd -D s -i '${disk_rel}@@1M' ::/soft-bmc >/dev/null 2>&1 || true
-      mcopy -o -i '${disk_rel}@@1M' '${cfg_rel}' ::/soft-bmc/config.env
+      mmd -D s -i '${disk_rel}@@1M' ::/liferaft >/dev/null 2>&1 || true
+      mcopy -o -i '${disk_rel}@@1M' '${cfg_rel}' ::/liferaft/config.env
     "
   rm -f "${cfg_tmp}"
 }
@@ -115,7 +115,7 @@ wait_for_api() {
     local now_ts
     now_ts="$(date +%s)"
     if [ $((now_ts - start_ts)) -ge "${TIMEOUT_SECS}" ]; then
-      echo "ERROR: timed out waiting for soft-bmc API on 127.0.0.1:${API_PORT}" >&2
+      echo "ERROR: timed out waiting for liferaft API on 127.0.0.1:${API_PORT}" >&2
       return 1
     fi
     sleep 1
@@ -192,7 +192,7 @@ run_generic_lvm_scenario() {
   QEMU_PID=$!
 
   wait_for_api
-  echo "  [OK] soft-bmc REST API ready on :${API_PORT}"
+  echo "  [OK] liferaft REST API ready on :${API_PORT}"
 
   # 1) Initial inspect (verify stateDigest + raw ESP SHA-256 attestation)
   local inspect_json
@@ -216,7 +216,7 @@ PY
   #    First verify default safe preview, 400 on missing digest, 409 on stale digest, then commit with plan_digest.
   local tpl_v1
   tpl_v1="$(cat <<'YAML'
-apiVersion: soft-bmc.io/v1alpha1
+apiVersion: liferaft.io/v1alpha1
 kind: StorageTemplate
 metadata:
   name: generic-lvm-v1
@@ -228,30 +228,30 @@ spec:
     preserve: true
     minSizeMiB: 256
   lvm:
-    pvPartitionName: soft-bmc-lvm
+    pvPartitionName: liferaft-lvm
     pvSize: remaining
     volumeGroup: vg_sys
     logicalVolumes:
       - name: root
         size: 512MiB
         filesystem: ext4
-        label: softbmc-root
+        label: liferaft-root
         resizePolicy: grow-and-shrink
       - name: var
         size: 320MiB
         filesystem: xfs
-        label: softbmc-var
+        label: liferaft-var
         resizePolicy: grow-only
       - name: data
         size: 100%FREE
         filesystem: ext4
-        label: softbmc-data
+        label: liferaft-data
         resizePolicy: grow-and-shrink
   osPositioning:
     mode: kexec-lvm-root
     rootLv: vg_sys/root
     markerFiles:
-      /etc/soft-bmc-os-release: "SOFT_BMC_LVM_POSITIONED_V1"
+      /etc/liferaft-os-release: "LIFERAFT_LVM_POSITIONED_V1"
 YAML
 )"
   local tmp_resp="${LOG_DIR}/last-resp.json"
@@ -328,7 +328,7 @@ PY
   # 3) Idempotent re-apply check (without markerFiles)
   local tpl_idempotent
   tpl_idempotent="$(cat <<'YAML'
-apiVersion: soft-bmc.io/v1alpha1
+apiVersion: liferaft.io/v1alpha1
 kind: StorageTemplate
 metadata:
   name: generic-lvm-v1
@@ -339,7 +339,7 @@ spec:
     preserve: true
     minSizeMiB: 256
   lvm:
-    pvPartitionName: soft-bmc-lvm
+    pvPartitionName: liferaft-lvm
     pvSize: remaining
     volumeGroup: vg_sys
     logicalVolumes:
@@ -371,7 +371,7 @@ PY
   # 4) Reject XFS shrink safely (HTTP 422)
   local tpl_bad_xfs
   tpl_bad_xfs="$(cat <<'YAML'
-apiVersion: soft-bmc.io/v1alpha1
+apiVersion: liferaft.io/v1alpha1
 kind: StorageTemplate
 metadata:
   name: bad-xfs-shrink
@@ -412,7 +412,7 @@ YAML
   # 5) Safe ext4 shrink (root 512 -> 384 MiB) + automatic 100%FREE data growth
   local tpl_shrink
   tpl_shrink="$(cat <<'YAML'
-apiVersion: soft-bmc.io/v1alpha1
+apiVersion: liferaft.io/v1alpha1
 kind: StorageTemplate
 metadata:
   name: generic-lvm-shrink-root
@@ -454,7 +454,7 @@ PY
   # 6) Simultaneous shrink data (to 512 MiB) + grow root (384 -> 512 MiB) + grow XFS var (320 -> 384 MiB)
   local tpl_rebalance
   tpl_rebalance="$(cat <<'YAML'
-apiVersion: soft-bmc.io/v1alpha1
+apiVersion: liferaft.io/v1alpha1
 kind: StorageTemplate
 metadata:
   name: generic-lvm-rebalance
@@ -498,7 +498,7 @@ PY
     -d "{\"ipxeUrl\": \"http://10.0.2.2:${PORT}/52:54:00:12:34:56/hook.ipxe\"}" \
     "http://127.0.0.1:${API_PORT}/v1/boot/kexec" >/dev/null
   wait_for_marker "${serial_log}" "\[GENERIC-LINUX\] LVM_ROOT_MOUNT_SUCCESS" "LVM root mount in kexec'd OS"
-  wait_for_marker "${serial_log}" "LVM_ROOT_MARKER=SOFT_BMC_LVM_POSITIONED_V1" "positioned OS marker intact after resize"
+  wait_for_marker "${serial_log}" "LVM_ROOT_MARKER=LIFERAFT_LVM_POSITIONED_V1" "positioned OS marker intact after resize"
   wait_for_qemu_exit
 
   # 8) Verify ESP SHA-256 unchanged after full provisioning + resize + kexec
@@ -526,7 +526,7 @@ PY
   wait_for_api
   local tpl_expand
   tpl_expand="$(cat <<'YAML'
-apiVersion: soft-bmc.io/v1alpha1
+apiVersion: liferaft.io/v1alpha1
 kind: StorageTemplate
 metadata:
   name: generic-lvm-expanded
@@ -537,7 +537,7 @@ spec:
     preserve: true
     minSizeMiB: 256
   lvm:
-    pvPartitionName: soft-bmc-lvm
+    pvPartitionName: liferaft-lvm
     pvSize: remaining
     volumeGroup: vg_sys
     logicalVolumes:
@@ -661,11 +661,11 @@ run_talos_hybrid_scenario() {
   QEMU_PID=$!
 
   wait_for_api
-  echo "  [OK] soft-bmc REST API ready on :${API_PORT}"
+  echo "  [OK] liferaft REST API ready on :${API_PORT}"
 
   local tpl_talos
   tpl_talos="$(cat <<'YAML'
-apiVersion: soft-bmc.io/v1alpha1
+apiVersion: liferaft.io/v1alpha1
 kind: StorageTemplate
 metadata:
   name: talos-hybrid-v1
@@ -730,7 +730,7 @@ PY
   fi
   echo "  [OK] ESP SHA-256 bit-for-bit identical after Talos v1.9.5 boot (${esp_after})"
 
-  # Reboot soft-bmc briefly to confirm vg_data/k8s_pvs + GPT partitions survived Talos boot intact
+  # Reboot liferaft briefly to confirm vg_data/k8s_pvs + GPT partitions survived Talos boot intact
   local serial_verify="${LOG_DIR}/lvm-talos-verify.serial.log"
   rm -f "${serial_verify}"
   python3 "${REPO_ROOT}/tools/qemu/mock-smee.py" \

@@ -1,15 +1,15 @@
 {
-  "apiVersion": "soft-bmc.io/v1alpha1",
+  "apiVersion": "liferaft.io/v1alpha1",
   "kind": "StorageTemplate",
   "metadata": { "name": "standard-nvme-layout" },
   "spec": {
     "disk": { "byPath": "/dev/nvme0n1", "minSizeMiB": 2048 },
     "esp": { "preserve": true, "minSizeMiB": 256 },
     "gptPartitions": [
-      { "name": "SOFTBMC-BOOT", "sizeMiB": 256, "filesystem": "ext4", "label": "SOFTBMC-BOOT" }
+      { "name": "LIFERAFT-BOOT", "sizeMiB": 256, "filesystem": "ext4", "label": "LIFERAFT-BOOT" }
     ],
     "lvm": {
-      "pvPartitionName": "soft-bmc-lvm",
+      "pvPartitionName": "liferaft-lvm",
       "pvSize": "remaining",
       "volumeGroup": "vg_node",
       "logicalVolumes": [

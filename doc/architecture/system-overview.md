@@ -1,9 +1,9 @@
-# System Architecture: `soft-bmc` Overview
+# System Architecture: `liferaft` Overview
 
 ## Purpose
 
-This document defines the end-to-end architecture of `soft-bmc`
-(`soft-bmc-arch`): how a **Rust**-implemented Unified Kernel Image (UKI) acts as
+This document defines the end-to-end architecture of `liferaft`
+(`liferaft-arch`): how a **Rust**-implemented Unified Kernel Image (UKI) acts as
 the uniform EFI-only, GRUB-less initial boot target for `amd64` and `arm64`
 UEFI bare-metal hosts, manages local LVM disk layouts, fronts OS-agnostic
 iPXE/`kexec` provisioning, doubles as the Linux crash kernel (`kexec -p`), and
@@ -14,7 +14,7 @@ integrates with self-managing Cluster API (CAPI) + Tinkerbell (`CAPT` /
 
 Commodity and edge bare-metal hosts (`amd64` servers/workstations/mini-PCs and
 `arm64` UEFI systems, with Raspberry Pi 5 currently optimized as an initial
-`arm64` SBC test target) often lack uniform IPMI/Redfish BMCs. `soft-bmc`
+`arm64` SBC test target) often lack uniform IPMI/Redfish BMCs. `liferaft`
 provides a consistent, host-resident software BMC layer on every node's UEFI
 System Partition (ESP), optionally paired with external out-of-band power
 hardware (ATX relay boards, managed PoE switch ports, smart PDUs, or
@@ -34,7 +34,7 @@ flowchart TB
         CAPT --> RUFIO
     end
 
-    OP["Operator: soft-bmc-ctl CLI"]
+    OP["Operator: liferaft-ctl CLI"]
 
     subgraph OOB["Out-of-Band Power Layer"]
         SHIM["BMC Bridge / Redfish Shim"]
@@ -45,11 +45,11 @@ flowchart TB
     subgraph NODE["Bare-Metal Host (EFI-Only, GRUB-less)"]
         UEFI["UEFI + systemd-boot"]
         subgraph ESP["GPT ESP (FAT32, 1 GiB)"]
-            UKI_A["soft-bmc UKI Slot A"]
-            UKI_B["soft-bmc UKI Slot B"]
+            UKI_A["liferaft UKI Slot A"]
+            UKI_B["liferaft UKI Slot B"]
         end
         subgraph RUNTIME["Host CPU Runtime"]
-            AGENT["soft-bmc-agent (Rust)"]
+            AGENT["liferaft-agent (Rust)"]
             TARGET["Target Linux OS (Talos / Any)"]
             CRASH["Reserved crashkernel RAM"]
         end
@@ -78,8 +78,8 @@ flowchart TB
 ```mermaid
 stateDiagram-v2
     [*] --> UEFI_Boot: Power-on / Reset
-    UEFI_Boot --> SoftBMC_Init: systemd-boot loads soft-bmc UKI
-    SoftBMC_Init --> DetectMode: Network up (DHCP + static fallback)
+    UEFI_Boot --> Liferaft_Init: systemd-boot loads liferaft UKI
+    Liferaft_Init --> DetectMode: Network up (DHCP + static fallback)
 
     state DetectMode <<choice>>
     DetectMode --> CrashRecovery: /proc/vmcore or crash cmdline
@@ -109,9 +109,9 @@ sequenceDiagram
     participant CAPI as CAPI / CAPT
     participant Rufio as Rufio + BMC Bridge
     participant Smee as Tinkerbell Smee
-    participant UKI as soft-bmc UKI (Node)
+    participant UKI as liferaft UKI (Node)
     participant OS as Target Linux (e.g. Talos)
-    participant CLI as soft-bmc-ctl (Operator)
+    participant CLI as liferaft-ctl (Operator)
 
     Note over CAPI,OS: Flow A — Automated Provisioning via iPXE + kexec
     CAPI->>Rufio: Reconcile Machine (set netboot + reset)
@@ -121,7 +121,7 @@ sequenceDiagram
     Smee-->>UKI: #!ipxe script (kernel, initrd, bootstrap, cmdline)
     UKI->>UKI: Optional LVM template apply / resize
     UKI->>Smee: Stream kernel + initrd(s) into memfd
-    UKI->>OS: kexec_file_load (+ /soft-bmc-preinit & ESP UKI overlay)
+    UKI->>OS: kexec_file_load (+ /liferaft-preinit & ESP UKI overlay)
     OS->>OS: PID 1 preinit arms KEXEC_FILE_ON_CRASH, frees overlay, execv(/init)
     OS->>OS: Main OS boots (Talos machined drops CAP_SYS_BOOT, locking crash kernel)
 
@@ -129,8 +129,8 @@ sequenceDiagram
     OS--xUKI: Kernel panic jumps into reserved crashkernel= RAM
     UKI->>UKI: Detect crash mode; snapshot dmesg / pstore / vmcore
     UKI-->>CLI: Reachable via mTLS REST API (no cluster dependency)
-    CLI->>UKI: soft-bmc-ctl status / crash report / dmesg
-    CLI->>UKI: soft-bmc-ctl boot ipxe (or kexec / reboot)
+    CLI->>UKI: liferaft-ctl status / crash report / dmesg
+    CLI->>UKI: liferaft-ctl boot ipxe (or kexec / reboot)
 ```
 
 ## EFI-Only, GRUB-less Storage & Boot Layout
@@ -144,9 +144,9 @@ flowchart LR
         subgraph P1["Partition 1: ESP (1 GiB, FAT32)"]
             SDBOOT["EFI/systemd/systemd-boot*.efi"]
             LOADER["loader/loader.conf"]
-            UKIA["EFI/Linux/soft-bmc-a+3.efi"]
-            UKIB["EFI/Linux/soft-bmc-b+3.efi"]
-            CFG["soft-bmc/node.toml + certs"]
+            UKIA["EFI/Linux/liferaft-a+3.efi"]
+            UKIB["EFI/Linux/liferaft-b+3.efi"]
+            CFG["liferaft/node.toml + certs"]
         end
         subgraph P2["Partition 2+: Managed by Generic LVM Template"]
             subgraph GEN["Profile 1: Generic Linux (Full LVM)"]
@@ -168,10 +168,10 @@ flowchart LR
 
 Key invariants enforced across all templates:
 
-1. **ESP immutability by default:** `soft-bmc` never wipes Partition 1 (ESP)
-   during OS reprovisioning, guaranteeing `soft-bmc` survives bad OS installs.
+1. **ESP immutability by default:** `liferaft` never wipes Partition 1 (ESP)
+   during OS reprovisioning, guaranteeing `liferaft` survives bad OS installs.
 2. **A/B UKI boot counting:** `systemd-boot` counts attempts (`+3`) on
-   `soft-bmc-a` and falls back automatically to `soft-bmc-b` if a UKI upgrade
+   `liferaft-a` and falls back automatically to `liferaft-b` if a UKI upgrade
    fails to reach ready state.
 3. **No GRUB / no legacy BIOS:** All nodes boot UEFI Type #2 UKIs directly;
    installed Linux OSes are entered via `kexec_file_load` or UEFI `BootNext`.
@@ -180,12 +180,12 @@ Key invariants enforced across all templates:
 
 | Subsystem | Owner / Location | Primary Responsibility | Phase 0 Ticket |
 |---|---|---|---|
-| Control Plane & Profiles | [control-plane.md](control-plane.md) | Rust workspace, dev SSH vs prod REST API + `soft-bmc-ctl`, mTLS, UKI build, RAM budget | `soft-bmc-arch-control` (done) |
-| iPXE Fronting & `kexec` | `soft-bmc-core` (`ipxe`, `kexec`) | Smee-compatible iPXE subset evaluator, `memfd_create` + `kexec_file_load`, `no5lvl` guard | `soft-bmc-arch-kexec` (done — [report](../development/2026-12-06-qemu-kexec-spike.md)) |
-| Crash-Kernel Loop | `soft-bmc-crashloader` + `soft-bmc-agent` | PE/UKI & `EFI_ZBOOT` extraction, PID 1 `rdinit` pre-init `KEXEC_FILE_ON_CRASH`, crash diagnostics | `soft-bmc-arch-crashkernel` (done — [report](../development/2026-12-07-crashkernel-spike.md)) |
-| Storage & LVM Engine | `soft-bmc-core` (`storage`) | Generic LVM template parser, ESP protection, PV/VG/LV creation, resize, OS positioning, Talos hybrid GPT+LVM | `soft-bmc-arch-lvm` (done — [report](../development/2026-12-07-lvm-storage-spike.md)) |
-| Multi-Arch UEFI | Build pipeline + kernel config | Generic `amd64` & `arm64` UEFI support, plus RPi 5 (`rpi5-uefi` / U-Boot UEFI) as initial `arm64` SBC test target | `soft-bmc-arch-arm64` |
-| CAPI / Tinkerbell Bridge | Redfish shim or Rufio `rpc` adapter | Translates Rufio BMC operations to `soft-bmc` REST API + out-of-band power fallback | `soft-bmc-arch-capi` |
+| Control Plane & Profiles | [control-plane.md](control-plane.md) | Rust workspace, dev SSH vs prod REST API + `liferaft-ctl`, mTLS, UKI build, RAM budget | `liferaft-arch-control` (done) |
+| iPXE Fronting & `kexec` | `liferaft-core` (`ipxe`, `kexec`) | Smee-compatible iPXE subset evaluator, `memfd_create` + `kexec_file_load`, `no5lvl` guard | `liferaft-arch-kexec` (done — [report](../development/2026-12-06-qemu-kexec-spike.md)) |
+| Crash-Kernel Loop | `liferaft-crashloader` + `liferaft-agent` | PE/UKI & `EFI_ZBOOT` extraction, PID 1 `rdinit` pre-init `KEXEC_FILE_ON_CRASH`, crash diagnostics | `liferaft-arch-crashkernel` (done — [report](../development/2026-12-07-crashkernel-spike.md)) |
+| Storage & LVM Engine | `liferaft-core` (`storage`) | Generic LVM template parser, ESP protection, PV/VG/LV creation, resize, OS positioning, Talos hybrid GPT+LVM | `liferaft-arch-lvm` (done — [report](../development/2026-12-07-lvm-storage-spike.md)) |
+| Multi-Arch UEFI | Build pipeline + kernel config | Generic `amd64` & `arm64` UEFI support, plus RPi 5 (`rpi5-uefi` / U-Boot UEFI) as initial `arm64` SBC test target | `liferaft-arch-arm64` |
+| CAPI / Tinkerbell Bridge | Redfish shim or Rufio `rpc` adapter | Translates Rufio BMC operations to `liferaft` REST API + out-of-band power fallback | `liferaft-arch-capi` |
 
 ## References
 
