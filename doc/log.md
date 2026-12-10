@@ -13,6 +13,18 @@ Timeline: `grep "^## \[" doc/log.md | head`.
 
 ---
 
+## [2026-12-11] progress | Resolved RPi 5 `arm64` `kexec` -> Talos v1.14.7 (`6.18.65-talos`) end-to-end (`liferaft-rpi5-talos-kexec`)
+
+- Completed `liferaft-rpi5-talos-kexec` (`-pcie-rp1`, `-console`, `-cleanup`) on physical 16 GiB Raspberry Pi 5 hardware; updated [doc/development/2026-12-10-rpi5-talos-kexec-investigation.md](development/2026-12-10-rpi5-talos-kexec-investigation.md) with Runs #6–#8B:
+  - Landed native `aarch64` `SYS_kexec_load` with 48-byte bare-metal trampoline (`crates/liferaft-core/src/kexec.rs`) and live FDT board-property merge (`crates/liferaft-core/src/fdt.rs`) with `#address-cells`/`#size-cells` `reg`/`size` translation and stale `linux,uefi-*` stripping.
+  - Solved upstream `6.18.x` RP1 GPIO 14/15 UART (`ttyAMA0`) console via `patch_rp1_uart_for_upstream_sbsa` (`compatible = "arm,sbsa-uart"`, `current-speed = <115200>`) + automatic `adjust_cmdline_for_dtb` appending `clk_ignore_unused` when `console=ttyAMA0` is requested (verified live in Runs #7D and #8A).
+  - Falsified suspected `pcie@1000120000` / RP1 `kexec` hang and identified the true Talos boot blocker: Tinkerbell's RPi 5 iPXE cmdline omitted `pti=on`, causing Talos v1.14.7 `enforceKSPPRequirements` to fail `SequenceInitialize` at `t = 2.07s` even on `arm64`.
+  - Verified Run #8B end-to-end on the physical Pi 5 with the clean deployed `liferaft-rpi5-dev.efi` UKI (`ce98e8af...`), unpatched upstream `board.dtb`, and `pti=on`: `kexec` booted `6.18.65-talos` in `10s`, fetched Tootles config, and came up live as `CN=rpi5-worker-01` (`issuer=O=talos`, `192.168.10.127:50000`, TLS 1.3).
+
+## [2026-12-10] progress | Started RPi 5 `kexec` -> Talos `6.18.65-talos` investigation log (`liferaft-rpi5-talos-kexec`)
+
+- Created living lab notebook [doc/development/2026-12-10-rpi5-talos-kexec-investigation.md](development/2026-12-10-rpi5-talos-kexec-investigation.md) capturing Runs #1–#4, verified kernel findings (F1–F5, including `serial_core.c:2608` single-`amba_console` lockout when both `console=ttyAMA10` and `console=ttyAMA0` are passed), and active hypotheses (H1–H3).
+
 ## [2026-12-10] decision | Completed Raspberry Pi 5 EFI-only UEFI hardware bring-up & accepted `ADR-0003` (`liferaft-arch-arm64`)
 
 - Verified all hardware gates (Gates 1, 1b, 2, and 3) on a physical 16 GiB Raspberry Pi 5 (BCM2712 D0, 52Pi P33 M.2 NVMe HAT, Lexar NM620 1TB, wired RP1 Gigabit Ethernet, GPIO 6/8/10 `ttyAMA0`):

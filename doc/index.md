@@ -47,6 +47,7 @@ Status: ✅ live · 🚧 stub / planned
 | [development/2026-12-07-crashkernel-spike.md](development/2026-12-07-crashkernel-spike.md) | UKI crash-kernel recovery spike report: `rdinit` pre-init arming, Talos `CAP_SYS_BOOT` findings, and `crashkernel=` RAM sweep (`liferaft-arch-crashkernel`) | ✅ |
 | [development/2026-12-07-lvm-storage-spike.md](development/2026-12-07-lvm-storage-spike.md) | Generic LVM storage template, OS positioning, safe resizing, Talos hybrid GPT+LVM E2E & UKI size delta (`liferaft-arch-lvm`) | ✅ |
 | [development/2026-12-10-rpi5-uefi-spike.md](development/2026-12-10-rpi5-uefi-spike.md) | Physical Raspberry Pi 5 EFI-only U-Boot UEFI, SD-less NVMe cold boot, 4-core `kexec`, and `crashkernel=512M` recovery (`liferaft-arch-arm64`) | ✅ |
+| [development/2026-12-10-rpi5-talos-kexec-investigation.md](development/2026-12-10-rpi5-talos-kexec-investigation.md) | Living investigation log for RPi 5 `kexec` -> Talos `6.18.65-talos` (`liferaft-rpi5-talos-kexec`) | ✅ |
 
 ## Raw sources (immutable)
 

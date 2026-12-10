@@ -384,6 +384,81 @@ fn is_memory_node_name(name: &str) -> bool {
     name == "memory" || name.starts_with("memory@")
 }
 
+fn read_cells_prop(node: &FdtNode, name: &str, default: u32) -> u32 {
+    node.prop(name)
+        .and_then(|v| v.try_into().ok().map(u32::from_be_bytes))
+        .unwrap_or(default)
+}
+
+fn read_be_cells(bytes: &[u8], cells: u32) -> Option<u64> {
+    match cells {
+        1 => Some(u64::from(u32::from_be_bytes(bytes.try_into().ok()?))),
+        2 => Some(u64::from_be_bytes(bytes.try_into().ok()?)),
+        _ => None,
+    }
+}
+
+fn write_be_cells(out: &mut Vec<u8>, value: u64, cells: u32) -> Option<()> {
+    match cells {
+        1 => {
+            let v = u32::try_from(value).ok()?;
+            out.extend_from_slice(&v.to_be_bytes());
+            Some(())
+        }
+        2 => {
+            out.extend_from_slice(&value.to_be_bytes());
+            Some(())
+        }
+        _ => None,
+    }
+}
+
+/// Convert a Devicetree `#size-cells`-wide scalar property (such as `size` or
+/// `alignment` inside `/reserved-memory`) between cell widths.
+fn convert_size_cells(raw: &[u8], src_size_cells: u32, dst_size_cells: u32) -> Option<Vec<u8>> {
+    if src_size_cells == dst_size_cells {
+        return Some(raw.to_vec());
+    }
+    let src_bytes = usize::try_from(src_size_cells).ok()?.checked_mul(4)?;
+    if raw.len() != src_bytes {
+        return None;
+    }
+    let val = read_be_cells(raw, src_size_cells)?;
+    let mut out = Vec::with_capacity(usize::try_from(dst_size_cells).ok()? * 4);
+    write_be_cells(&mut out, val, dst_size_cells)?;
+    Some(out)
+}
+
+/// Convert a Devicetree `(address, size)` tuple array (such as `reg` or
+/// `alloc-ranges`) between different `(#address-cells, #size-cells)` widths.
+fn convert_reg_tuples(
+    raw: &[u8],
+    src_addr_cells: u32,
+    src_size_cells: u32,
+    dst_addr_cells: u32,
+    dst_size_cells: u32,
+) -> Option<Vec<u8>> {
+    if src_addr_cells == dst_addr_cells && src_size_cells == dst_size_cells {
+        return Some(raw.to_vec());
+    }
+    let src_addr_bytes = usize::try_from(src_addr_cells).ok()?.checked_mul(4)?;
+    let src_size_bytes = usize::try_from(src_size_cells).ok()?.checked_mul(4)?;
+    let stride = src_addr_bytes.checked_add(src_size_bytes)?;
+    if stride == 0 || !raw.len().is_multiple_of(stride) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(
+        (raw.len() / stride) * (usize::try_from(dst_addr_cells + dst_size_cells).ok()? * 4),
+    );
+    for chunk in raw.chunks_exact(stride) {
+        let addr = read_be_cells(&chunk[..src_addr_bytes], src_addr_cells)?;
+        let size = read_be_cells(&chunk[src_addr_bytes..], src_size_cells)?;
+        write_be_cells(&mut out, addr, dst_addr_cells)?;
+        write_be_cells(&mut out, size, dst_size_cells)?;
+    }
+    Some(out)
+}
+
 fn collect_okay_nodes_by_prefix(node: &FdtNode, prefix: &str, out: &mut Vec<String>) {
     if node.name.starts_with(prefix) && is_status_okay(node) && !out.contains(&node.name) {
         out.push(node.name.clone());
@@ -401,6 +476,53 @@ fn set_status_okay_by_name(node: &mut FdtNode, target_name: &str) -> usize {
     }
     for child in &mut node.children {
         updated += set_status_okay_by_name(child, target_name);
+    }
+    updated
+}
+
+fn has_node_named(node: &FdtNode, name: &str) -> bool {
+    if node.name == name {
+        return true;
+    }
+    node.children.iter().any(|c| has_node_named(c, name))
+}
+
+fn prop_contains_nul_str(prop: &[u8], needle: &[u8]) -> bool {
+    prop.split(|&b| b == 0).any(|entry| entry == needle)
+}
+
+/// On upstream Linux (>= 6.18) with RP1 bound via `drivers/misc/rp1/rp1_pci.c`
+/// (`rp1_nexus`), `serial@30000` lives inside RP1's PCI BAR1
+/// (`0x1f00000000..0x1f003fffff`). Upstream `amba-pl011.c` has no downstream
+/// `arm,pl011-axi` platform driver; if `serial@30000` advertises
+/// `"arm,primecell"`, `of_platform_bus_create()` creates an AMBA device whose
+/// `amba_device_add() -> request_resource(&iomem_resource, ...)` fails with
+/// `-EBUSY` against the parent PCI host bridge resource, leaving `ttyAMA0`
+/// unregistered.
+///
+/// Rewriting enabled RP1 `serial@30000` inside `rp1_nexus` to
+/// `compatible = "arm,sbsa-uart"` with `current-speed = <115200>` binds
+/// upstream `amba-pl011.c`'s built-in `arm_sbsa_uart_platform_driver`, which
+/// uses `devm_ioremap_resource() -> __request_region()` (descending cleanly
+/// into PCI BAR1), uses 32-bit MMIO (`vendor_sbsa.access_32b = true`), and
+/// registers `ttyAMA0` via the `serial0` DT alias.
+fn patch_rp1_uart_for_upstream_sbsa(node: &mut FdtNode, target_name: &str) -> usize {
+    let mut updated = 0;
+    if node.name == target_name
+        && is_status_okay(node)
+        && node
+            .prop("compatible")
+            .is_some_and(|c| prop_contains_nul_str(c, b"arm,primecell"))
+    {
+        node.set_prop("compatible", b"arm,sbsa-uart\0".to_vec());
+        if node.prop("current-speed").is_none() {
+            node.set_prop("current-speed", 115_200u32.to_be_bytes().to_vec());
+        }
+        node.remove_prop("arm,primecell-periphid");
+        updated += 1;
+    }
+    for child in &mut node.children {
+        updated += patch_rp1_uart_for_upstream_sbsa(child, target_name);
     }
     updated
 }
@@ -461,13 +583,26 @@ fn apply_ethernet_mac(
 
 /// Merge runtime board properties from the currently booted live FDT
 /// (`/sys/firmware/fdt`) into a target OS's hardware DTB so the target kernel
-/// inherits accurate RAM layout, reserved memory (TF-A/BL31), UEFI handoff
-/// tables, factory Ethernet MAC address, and firmware-enabled PCIe/UART ports.
+/// inherits accurate RAM layout, reserved memory (TF-A/BL31), factory Ethernet
+/// MAC address, and firmware-enabled PCIe/UART ports.
+///
+/// Note: `linux,uefi-*` and `smbios3-entrypoint` properties are intentionally
+/// NOT copied into `/chosen` because userspace `kexec -l --dtb=...` does not
+/// preserve or remap the boot-time UEFI memory map; leaving stale UEFI mmap
+/// pointers in `/chosen` causes early-boot `efi_init()` crashes on `arm64`.
+/// Instead, `/memory*` and `/reserved-memory` are converted to the target DTB's
+/// `(#address-cells, #size-cells)` widths so the target kernel boots cleanly
+/// via pure Devicetree.
 pub fn merge_live_board_fdt(target_dtb: &[u8], live_fdt: &[u8]) -> Result<Vec<u8>, FdtError> {
     let mut target = FdtBlob::parse(target_dtb)?;
     let live = FdtBlob::parse(live_fdt)?;
 
     target.boot_cpuid_phys = live.boot_cpuid_phys;
+
+    let live_root_ac = read_cells_prop(&live.root, "#address-cells", 2);
+    let live_root_sc = read_cells_prop(&live.root, "#size-cells", 1);
+    let target_root_ac = read_cells_prop(&target.root, "#address-cells", 2);
+    let target_root_sc = read_cells_prop(&target.root, "#size-cells", 1);
 
     // 1. Preserve memory reservation entries from live FDT first, deduplicated.
     let mut merged_rsv = live.mem_rsvmap.clone();
@@ -485,7 +620,8 @@ pub fn merge_live_board_fdt(target_dtb: &[u8], live_fdt: &[u8]) -> Result<Vec<u8
         }
     }
 
-    // 3. Replace /memory* nodes with live FDT memory nodes.
+    // 3. Replace /memory* nodes with live FDT memory nodes, translating `reg`
+    //    cell widths from live root (#address-cells, #size-cells) to target root.
     let live_mem_nodes: Vec<FdtNode> = live
         .root
         .children
@@ -500,12 +636,26 @@ pub fn merge_live_board_fdt(target_dtb: &[u8], live_fdt: &[u8]) -> Result<Vec<u8
             .retain(|c| !is_memory_node_name(&c.name));
         for mut mem in live_mem_nodes {
             mem.strip_phandles_recursive();
+            if let Some(reg) = mem.prop("reg") {
+                if let Some(converted) = convert_reg_tuples(
+                    reg,
+                    live_root_ac,
+                    live_root_sc,
+                    target_root_ac,
+                    target_root_sc,
+                ) {
+                    mem.set_prop("reg", converted);
+                }
+            }
             target.root.children.push(mem);
         }
     }
 
-    // 4. Merge /reserved-memory children from live FDT (e.g. atf@0, nvram@*, linux,cma).
+    // 4. Merge /reserved-memory children from live FDT (e.g. atf@0, nvram@*, linux,cma),
+    //    translating `reg` and `alloc-ranges` cell widths to match target's /reserved-memory.
     if let Some(live_rsv) = live.root.child("reserved-memory") {
+        let live_rsv_ac = read_cells_prop(live_rsv, "#address-cells", live_root_ac);
+        let live_rsv_sc = read_cells_prop(live_rsv, "#size-cells", live_root_sc);
         let target_rsv = target.root.ensure_child_mut("reserved-memory");
         for meta_prop in ["#address-cells", "#size-cells", "ranges"] {
             if target_rsv.prop(meta_prop).is_none() {
@@ -514,43 +664,65 @@ pub fn merge_live_board_fdt(target_dtb: &[u8], live_fdt: &[u8]) -> Result<Vec<u8
                 }
             }
         }
+        let target_rsv_ac = read_cells_prop(target_rsv, "#address-cells", target_root_ac);
+        let target_rsv_sc = read_cells_prop(target_rsv, "#size-cells", target_root_sc);
+
         for live_child in &live_rsv.children {
+            let mut converted_child = live_child.clone();
+            converted_child.strip_phandles_recursive();
+            for tuple_prop in ["reg", "alloc-ranges"] {
+                if let Some(raw) = converted_child.prop(tuple_prop) {
+                    if let Some(converted) = convert_reg_tuples(
+                        raw,
+                        live_rsv_ac,
+                        live_rsv_sc,
+                        target_rsv_ac,
+                        target_rsv_sc,
+                    ) {
+                        converted_child.set_prop(tuple_prop, converted);
+                    }
+                }
+            }
+            for size_prop in ["size", "alignment"] {
+                if let Some(raw) = converted_child.prop(size_prop) {
+                    if let Some(converted) = convert_size_cells(raw, live_rsv_sc, target_rsv_sc) {
+                        converted_child.set_prop(size_prop, converted);
+                    }
+                }
+            }
+
             if let Some(existing) = target_rsv.child_mut(&live_child.name) {
                 // Preserve target's phandle/linux,phandle so internal target references remain valid.
                 let saved_phandle = existing.prop("phandle").map(ToOwned::to_owned);
                 let saved_linux_phandle = existing.prop("linux,phandle").map(ToOwned::to_owned);
-                let mut replacement = live_child.clone();
-                replacement.strip_phandles_recursive();
                 if let Some(ph) = saved_phandle {
-                    replacement.set_prop("phandle", ph);
+                    converted_child.set_prop("phandle", ph);
                 }
                 if let Some(lph) = saved_linux_phandle {
-                    replacement.set_prop("linux,phandle", lph);
+                    converted_child.set_prop("linux,phandle", lph);
                 }
-                *existing = replacement;
+                *existing = converted_child;
             } else {
-                let mut cloned = live_child.clone();
-                cloned.strip_phandles_recursive();
-                target_rsv.children.push(cloned);
+                target_rsv.children.push(converted_child);
             }
         }
     }
 
-    // 5. Merge /chosen UEFI + board properties (never bootargs or initrd pointers).
+    // 5. Merge safe pure-DT /chosen board & console properties.
+    //    Explicitly strip any linux,uefi-* / smbios3-entrypoint pointers so
+    //    kexec -l boots via clean Devicetree without dereferencing freed UEFI mmap RAM.
+    if let Some(target_chosen) = target.root.child_mut("chosen") {
+        target_chosen
+            .props
+            .retain(|p| !p.name.starts_with("linux,uefi-") && p.name != "smbios3-entrypoint");
+    }
     if let Some(live_chosen) = live.root.child("chosen") {
         let target_chosen = target.root.ensure_child_mut("chosen");
         for prop in &live_chosen.props {
-            let keep = prop.name.starts_with("linux,uefi-")
-                || matches!(
-                    prop.name.as_str(),
-                    "stdout-path"
-                        | "kaslr-seed"
-                        | "smbios3-entrypoint"
-                        | "rpi-boardrev-ext"
-                        | "rpi-duid"
-                        | "rpi-serial64"
-                        | "u-boot,version"
-                );
+            let keep = matches!(
+                prop.name.as_str(),
+                "stdout-path" | "rpi-boardrev-ext" | "rpi-duid" | "rpi-serial64" | "u-boot,version"
+            );
             if keep {
                 target_chosen.set_prop(prop.name.clone(), prop.value.clone());
             }
@@ -564,10 +736,14 @@ pub fn merge_live_board_fdt(target_dtb: &[u8], live_fdt: &[u8]) -> Result<Vec<u8
     for pcie_name in enabled_pcie {
         set_status_okay_by_name(&mut target.root, &pcie_name);
     }
+    let has_rp1_nexus = has_node_named(&target.root, "rp1_nexus");
     let mut enabled_serial = Vec::new();
     collect_okay_nodes_by_prefix(&live.root, "serial@30000", &mut enabled_serial);
     for serial_name in enabled_serial {
         set_status_okay_by_name(&mut target.root, &serial_name);
+        if has_rp1_nexus {
+            patch_rp1_uart_for_upstream_sbsa(&mut target.root, &serial_name);
+        }
     }
 
     // 7. Propagate factory Ethernet MAC addresses (works even when the target DTB
@@ -586,6 +762,72 @@ pub fn merge_live_board_fdt(target_dtb: &[u8], live_fdt: &[u8]) -> Result<Vec<u8
     Ok(target.to_bytes())
 }
 
+fn has_enabled_sbsa_uart_under_rp1(node: &FdtNode, under_rp1_nexus: bool) -> bool {
+    let in_nexus = under_rp1_nexus || node.name == "rp1_nexus";
+    if in_nexus
+        && node.name.starts_with("serial@")
+        && is_status_okay(node)
+        && node
+            .prop("compatible")
+            .is_some_and(|c| prop_contains_nul_str(c, b"arm,sbsa-uart"))
+    {
+        return true;
+    }
+    node.children
+        .iter()
+        .any(|c| has_enabled_sbsa_uart_under_rp1(c, in_nexus))
+}
+
+/// Return `true` when `dtb_bytes` contains an enabled RP1 UART node under
+/// `rp1_nexus` bound via `arm,sbsa-uart`. Because `sbsa_uart_probe()` does not
+/// claim DT clocks, upstream Linux's `clk_disable_unused()` will gate
+/// `RP1_CLK_UART` before userspace starts unless `clk_ignore_unused` is set.
+pub fn has_enabled_rp1_sbsa_uart(dtb_bytes: &[u8]) -> bool {
+    FdtBlob::parse(dtb_bytes)
+        .map(|blob| has_enabled_sbsa_uart_under_rp1(&blob.root, false))
+        .unwrap_or(false)
+}
+
+/// Patch `/chosen` in a Devicetree blob for direct `SYS_kexec_load` boot on
+/// `aarch64`: sets `bootargs`, `linux,initrd-start` / `linux,initrd-end` (64-bit
+/// big-endian), and removes stale `linux,uefi-*`, `smbios3-entrypoint`, and
+/// `kaslr-seed` properties.
+pub fn patch_chosen_for_kexec(
+    dtb_bytes: &[u8],
+    cmdline: &str,
+    initrd_range: Option<(u64, u64)>,
+) -> Result<Vec<u8>, FdtError> {
+    let mut blob = FdtBlob::parse(dtb_bytes)?;
+    let chosen = blob.root.ensure_child_mut("chosen");
+
+    chosen.props.retain(|p| {
+        !p.name.starts_with("linux,uefi-")
+            && p.name != "smbios3-entrypoint"
+            && p.name != "kaslr-seed"
+    });
+
+    if cmdline.is_empty() {
+        chosen.remove_prop("bootargs");
+    } else {
+        let mut val = cmdline.as_bytes().to_vec();
+        val.push(0);
+        chosen.set_prop("bootargs", val);
+    }
+
+    match initrd_range {
+        Some((start, end)) => {
+            chosen.set_prop("linux,initrd-start", start.to_be_bytes().to_vec());
+            chosen.set_prop("linux,initrd-end", end.to_be_bytes().to_vec());
+        }
+        None => {
+            chosen.remove_prop("linux,initrd-start");
+            chosen.remove_prop("linux,initrd-end");
+        }
+    }
+
+    Ok(blob.to_bytes())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -596,6 +838,8 @@ mod tests {
             "compatible",
             b"raspberrypi,5-model-b\0brcm,bcm2712\0".to_vec(),
         );
+        root.set_prop("#address-cells", 2u32.to_be_bytes().to_vec());
+        root.set_prop("#size-cells", 2u32.to_be_bytes().to_vec());
         root.set_prop("model", b"Raspberry Pi 5 Model B\0".to_vec());
 
         let mut mem = FdtNode::new("memory@0");
@@ -612,7 +856,7 @@ mod tests {
         rsv.set_prop("ranges", Vec::new());
         let mut cma = FdtNode::new("linux,cma");
         cma.set_prop("phandle", 0x42u32.to_be_bytes().to_vec());
-        cma.set_prop("size", 0x0400_0000u64.to_be_bytes().to_vec());
+        cma.set_prop("size", 0x0400_0000u32.to_be_bytes().to_vec());
         rsv.children.push(cma);
         root.children.push(rsv);
 
@@ -630,6 +874,14 @@ mod tests {
         eth.set_prop("local-mac-address", vec![0, 0, 0, 0, 0, 0]);
         rp1.children.push(eth);
         let mut uart = FdtNode::new("serial@30000");
+        uart.set_prop(
+            "compatible",
+            b"arm,pl011-axi\0arm,pl011\0arm,primecell\0".to_vec(),
+        );
+        uart.set_prop(
+            "arm,primecell-periphid",
+            0x0034_1011u32.to_be_bytes().to_vec(),
+        );
         uart.set_prop("status", b"disabled\0".to_vec());
         rp1.children.push(uart);
         nexus.children.push(rp1);
@@ -645,36 +897,43 @@ mod tests {
     }
 
     fn sample_live_fdt() -> FdtBlob {
+        // Mirrors real downstream rpi-6.12.y live FDT: #address-cells=<2>, #size-cells=<1>
         let mut root = FdtNode::new("");
+        root.set_prop("#address-cells", 2u32.to_be_bytes().to_vec());
+        root.set_prop("#size-cells", 1u32.to_be_bytes().to_vec());
         root.set_prop("model", b"Raspberry Pi 5 Model B Rev 1.1\0".to_vec());
         root.set_prop("serial-number", b"deadbeef01234567\0".to_vec());
 
         let mut mem = FdtNode::new("memory@0");
         mem.set_prop("device_type", b"memory\0".to_vec());
-        mem.set_prop(
-            "reg",
-            vec![
-                0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x3f, 0xc0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0,
-                0, 3, 0, 0, 0, 0,
-            ],
-        );
+        // Two (2-cell addr, 1-cell size) entries: (0x0, 0x3fc00000) and (0x1_0000_0000, 0x80000000)
+        let mut live_mem_reg = Vec::new();
+        live_mem_reg.extend_from_slice(&0u64.to_be_bytes());
+        live_mem_reg.extend_from_slice(&0x3fc0_0000u32.to_be_bytes());
+        live_mem_reg.extend_from_slice(&0x1_0000_0000u64.to_be_bytes());
+        live_mem_reg.extend_from_slice(&0x8000_0000u32.to_be_bytes());
+        mem.set_prop("reg", live_mem_reg);
         root.children.push(mem);
 
         let mut rsv = FdtNode::new("reserved-memory");
         rsv.set_prop("#address-cells", 2u32.to_be_bytes().to_vec());
-        rsv.set_prop("#size-cells", 2u32.to_be_bytes().to_vec());
+        rsv.set_prop("#size-cells", 1u32.to_be_bytes().to_vec());
         rsv.set_prop("ranges", Vec::new());
         let mut atf = FdtNode::new("atf@0");
-        atf.set_prop(
-            "reg",
-            vec![0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x08, 0, 0],
-        );
+        let mut atf_reg = Vec::new();
+        atf_reg.extend_from_slice(&0u64.to_be_bytes());
+        atf_reg.extend_from_slice(&0x0008_0000u32.to_be_bytes());
+        atf.set_prop("reg", atf_reg);
         atf.set_prop("no-map", Vec::new());
         atf.set_prop("phandle", 0x99u32.to_be_bytes().to_vec());
         rsv.children.push(atf);
         let mut cma = FdtNode::new("linux,cma");
         cma.set_prop("phandle", 0x88u32.to_be_bytes().to_vec());
-        cma.set_prop("size", 0x1000_0000u64.to_be_bytes().to_vec());
+        cma.set_prop("size", 0x0400_0000u32.to_be_bytes().to_vec());
+        let mut cma_range = Vec::new();
+        cma_range.extend_from_slice(&0u64.to_be_bytes());
+        cma_range.extend_from_slice(&0x4000_0000u32.to_be_bytes());
+        cma.set_prop("alloc-ranges", cma_range);
         rsv.children.push(cma);
         root.children.push(rsv);
 
@@ -747,28 +1006,46 @@ mod tests {
             Some(b"Raspberry Pi 5 Model B Rev 1.1\0".as_slice())
         );
 
-        // /memory@0 replaced with live RAM layout
+        // /memory@0 converted from live (2, 1) cells to target (2, 2) cells (2 entries * 16 bytes = 32 bytes)
         let mem = merged.root.child("memory@0").unwrap();
-        assert_eq!(mem.prop("reg").unwrap().len(), 32);
+        let mut expected_mem_reg = Vec::new();
+        expected_mem_reg.extend_from_slice(&0u64.to_be_bytes());
+        expected_mem_reg.extend_from_slice(&0x3fc0_0000u64.to_be_bytes());
+        expected_mem_reg.extend_from_slice(&0x1_0000_0000u64.to_be_bytes());
+        expected_mem_reg.extend_from_slice(&0x8000_0000u64.to_be_bytes());
+        assert_eq!(mem.prop("reg"), Some(expected_mem_reg.as_slice()));
 
-        // /reserved-memory has live atf@0 (without conflicting phandle) and updated linux,cma (preserving target phandle 0x42)
+        // /reserved-memory converted from live (2, 1) to target (2, 2), preserving target phandle 0x42
         let rsv = merged.root.child("reserved-memory").unwrap();
         let atf = rsv.child("atf@0").unwrap();
         assert!(atf.prop("no-map").is_some());
         assert!(atf.prop("phandle").is_none());
+        let mut expected_atf_reg = Vec::new();
+        expected_atf_reg.extend_from_slice(&0u64.to_be_bytes());
+        expected_atf_reg.extend_from_slice(&0x0008_0000u64.to_be_bytes());
+        assert_eq!(atf.prop("reg"), Some(expected_atf_reg.as_slice()));
+
         let cma = rsv.child("linux,cma").unwrap();
         assert_eq!(cma.prop("phandle"), Some(0x42u32.to_be_bytes().as_slice()));
         assert_eq!(
             cma.prop("size"),
-            Some(0x1000_0000u64.to_be_bytes().as_slice())
+            Some(0x0400_0000u64.to_be_bytes().as_slice())
+        );
+        let mut expected_cma_range = Vec::new();
+        expected_cma_range.extend_from_slice(&0u64.to_be_bytes());
+        expected_cma_range.extend_from_slice(&0x4000_0000u64.to_be_bytes());
+        assert_eq!(
+            cma.prop("alloc-ranges"),
+            Some(expected_cma_range.as_slice())
         );
 
-        // /chosen inherits UEFI table + stdout-path, NOT old bootargs or initrd
+        // /chosen inherits pure-DT stdout-path, NEVER linux,uefi-*, old bootargs, or initrd
         let chosen = merged.root.child("chosen").unwrap();
         assert_eq!(
-            chosen.prop("linux,uefi-system-table"),
-            Some(0x3f00_1000u64.to_be_bytes().as_slice())
+            chosen.prop("stdout-path"),
+            Some(b"serial10:115200n8\0".as_slice())
         );
+        assert!(chosen.prop("linux,uefi-system-table").is_none());
         assert!(chosen.prop("bootargs").is_none());
         assert!(chosen.prop("linux,initrd-start").is_none());
 
@@ -793,10 +1070,82 @@ mod tests {
                 .prop("local-mac-address"),
             Some([0x88u8, 0xa2, 0x9e, 0x87, 0x90, 0x35].as_slice())
         );
+        let uart0 = rp1.child("serial@30000").unwrap();
+        assert_eq!(uart0.prop("status"), Some(b"okay\0".as_slice()));
         assert_eq!(
-            rp1.child("serial@30000").unwrap().prop("status"),
-            Some(b"okay\0".as_slice())
+            uart0.prop("compatible"),
+            Some(b"arm,sbsa-uart\0".as_slice())
         );
+        assert_eq!(
+            uart0.prop("current-speed"),
+            Some(115_200u32.to_be_bytes().as_slice())
+        );
+        assert!(uart0.prop("arm,primecell-periphid").is_none());
+    }
+
+    #[test]
+    fn leaves_downstream_rp1_uart_compatible_untouched_without_rp1_nexus() {
+        let mut target = sample_target_fdt();
+        // Replace rp1_nexus wrapper with direct rp1 child (downstream rpi-6.12.y layout).
+        let pcie2 = target
+            .root
+            .child_mut("axi")
+            .unwrap()
+            .child_mut("pcie@1000120000")
+            .unwrap();
+        let rp1 = pcie2.children.remove(0).children.remove(0);
+        pcie2.children.push(rp1);
+
+        let merged_bytes =
+            merge_live_board_fdt(&target.to_bytes(), &sample_live_fdt().to_bytes()).unwrap();
+        let merged = FdtBlob::parse(&merged_bytes).unwrap();
+        let uart0 = merged
+            .root
+            .child("axi")
+            .unwrap()
+            .child("pcie@1000120000")
+            .unwrap()
+            .child("rp1")
+            .unwrap()
+            .child("serial@30000")
+            .unwrap();
+        assert_eq!(uart0.prop("status"), Some(b"okay\0".as_slice()));
+        assert_eq!(
+            uart0.prop("compatible"),
+            Some(b"arm,pl011-axi\0arm,pl011\0arm,primecell\0".as_slice())
+        );
+    }
+
+    #[test]
+    fn patches_chosen_for_kexec_cmdline_and_initrd() {
+        let target_bytes = sample_target_fdt().to_bytes();
+        let patched_bytes = patch_chosen_for_kexec(
+            &target_bytes,
+            "earlycon=pl011,0x107d001000 console=ttyAMA10,115200",
+            Some((0x04a2_0000, 0x09d5_e30d)),
+        )
+        .unwrap();
+        let parsed = FdtBlob::parse(&patched_bytes).unwrap();
+        let chosen = parsed.root.child("chosen").unwrap();
+        assert_eq!(
+            chosen.prop("bootargs"),
+            Some(b"earlycon=pl011,0x107d001000 console=ttyAMA10,115200\0".as_slice())
+        );
+        assert_eq!(
+            chosen.prop("linux,initrd-start"),
+            Some(0x04a2_0000u64.to_be_bytes().as_slice())
+        );
+        assert_eq!(
+            chosen.prop("linux,initrd-end"),
+            Some(0x09d5_e30du64.to_be_bytes().as_slice())
+        );
+
+        let cleared_bytes = patch_chosen_for_kexec(&patched_bytes, "", None).unwrap();
+        let cleared = FdtBlob::parse(&cleared_bytes).unwrap();
+        let chosen2 = cleared.root.child("chosen").unwrap();
+        assert!(chosen2.prop("bootargs").is_none());
+        assert!(chosen2.prop("linux,initrd-start").is_none());
+        assert!(chosen2.prop("linux,initrd-end").is_none());
     }
 
     #[test]

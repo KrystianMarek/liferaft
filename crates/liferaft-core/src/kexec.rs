@@ -199,14 +199,307 @@ pub fn kexec_file_load_and_boot(
     Ok(())
 }
 
-/// Load a Linux kernel + optional combined initrd + explicit DTB + cmdline via
-/// `/sbin/kexec -l` (classic `SYS_kexec_load`, which accepts `--dtb=` on
-/// `aarch64`), then execute `reboot(KEXEC)`.
+/// Parsed ARM64 Linux kernel `Image` header fields (`Documentation/arch/arm64/booting.rst`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Arm64ImageHeader {
+    pub text_offset: u64,
+    pub image_size: u64,
+    pub flags: u64,
+}
+
+/// ARM64 Linux `Image` magic (`"ARM\x64"` at offset `0x38`).
+const ARM64_IMAGE_MAGIC: &[u8; 4] = b"ARM\x64";
+/// Required kernel base alignment on `aarch64` (2 MiB).
+const ARM64_MIN_KIMG_ALIGN: u64 = 2 * 1024 * 1024;
+/// Maximum Devicetree blob size allowed by the ARM64 boot protocol (2 MiB).
+const ARM64_MAX_DTB_SIZE: usize = 2 * 1024 * 1024;
+
+/// Parse and validate an uncompressed ARM64 Linux `Image` header.
+pub fn parse_arm64_image_header(image: &[u8]) -> Result<Arm64ImageHeader, KexecError> {
+    if image.len() < 64 {
+        return Err(KexecError::Tool(format!(
+            "ARM64 kernel Image too small ({} bytes < 64)",
+            image.len()
+        )));
+    }
+    if &image[0x38..0x3c] != ARM64_IMAGE_MAGIC {
+        return Err(KexecError::Tool(format!(
+            "invalid ARM64 kernel Image magic {:?} (expected {:?})",
+            &image[0x38..0x3c],
+            ARM64_IMAGE_MAGIC
+        )));
+    }
+    let text_offset = u64::from_le_bytes(image[0x08..0x10].try_into().expect("8 bytes"));
+    let image_size = u64::from_le_bytes(image[0x10..0x18].try_into().expect("8 bytes"));
+    let flags = u64::from_le_bytes(image[0x18..0x20].try_into().expect("8 bytes"));
+    Ok(Arm64ImageHeader {
+        text_offset,
+        image_size,
+        flags,
+    })
+}
+
+fn align_up_u64(val: u64, align: u64) -> Option<u64> {
+    if align == 0 || !align.is_power_of_two() {
+        return None;
+    }
+    let mask = align - 1;
+    val.checked_add(mask).map(|v| v & !mask)
+}
+
+/// Parse `/proc/iomem` text into sorted, non-overlapping inclusive `[start, end]`
+/// physical ranges of usable `System RAM`, excluding nested `reserved` and
+/// `Crash kernel` sub-ranges.
+pub fn parse_iomem_free_ram(iomem: &str) -> Vec<(u64, u64)> {
+    let mut ram: Vec<(u64, u64)> = Vec::new();
+    let mut excluded: Vec<(u64, u64)> = Vec::new();
+    let mut in_system_ram = false;
+
+    for line in iomem.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let is_indented = trimmed.len() < line.len();
+        let Some((range_part, label_part)) = trimmed.split_once(':') else {
+            continue;
+        };
+        let label = label_part.trim();
+        let Some((start_hex, end_hex)) = range_part.trim().split_once('-') else {
+            continue;
+        };
+        let (Ok(start), Ok(end)) = (
+            u64::from_str_radix(start_hex.trim(), 16),
+            u64::from_str_radix(end_hex.trim(), 16),
+        ) else {
+            continue;
+        };
+        if end < start {
+            continue;
+        }
+
+        if !is_indented {
+            in_system_ram = label == "System RAM";
+            if in_system_ram {
+                ram.push((start, end));
+            }
+        } else if in_system_ram {
+            excluded.push((start, end));
+        }
+    }
+
+    for (ex_start, ex_end) in excluded {
+        let mut next = Vec::with_capacity(ram.len() + 1);
+        for (a, b) in ram {
+            if ex_end < a || ex_start > b {
+                next.push((a, b));
+            } else {
+                if ex_start > a {
+                    next.push((a, ex_start - 1));
+                }
+                if ex_end < b {
+                    next.push((ex_end + 1, b));
+                }
+            }
+        }
+        ram = next;
+    }
+
+    ram.sort_unstable_by_key(|&(s, _)| s);
+    ram
+}
+
+/// Planned physical memory layout for a direct `aarch64` `SYS_kexec_load`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Arm64KexecLayout {
+    pub kernel_phys: u64,
+    pub kernel_memsz: u64,
+    pub initrd_phys: Option<u64>,
+    pub initrd_memsz: u64,
+    pub dtb_phys: u64,
+    pub dtb_memsz: u64,
+    pub trampoline_phys: u64,
+    pub trampoline_memsz: u64,
+}
+
+/// Compute non-overlapping, page-aligned physical addresses for kernel, optional
+/// initrd, DTB, and the 48-byte ARM64 trampoline inside a free `System RAM` hole.
+pub fn plan_arm64_kexec_layout(
+    free_ram: &[(u64, u64)],
+    header: &Arm64ImageHeader,
+    kernel_len: usize,
+    initrd_len: usize,
+    dtb_max_len: usize,
+    page_size: u64,
+) -> Result<Arm64KexecLayout, KexecError> {
+    if page_size == 0 || !page_size.is_power_of_two() {
+        return Err(KexecError::Tool(format!("invalid page_size {page_size}")));
+    }
+    if dtb_max_len > ARM64_MAX_DTB_SIZE {
+        return Err(KexecError::Tool(format!(
+            "DTB size {dtb_max_len} exceeds ARM64 2 MiB limit"
+        )));
+    }
+
+    let raw_kernel_memsz = header.image_size.max(kernel_len as u64);
+    let kernel_memsz = align_up_u64(raw_kernel_memsz, page_size)
+        .ok_or_else(|| KexecError::Tool("kernel memsz overflow".to_string()))?;
+    let initrd_memsz = if initrd_len == 0 {
+        0
+    } else {
+        align_up_u64(initrd_len as u64, page_size)
+            .ok_or_else(|| KexecError::Tool("initrd memsz overflow".to_string()))?
+    };
+    let dtb_memsz = align_up_u64(dtb_max_len as u64, page_size)
+        .ok_or_else(|| KexecError::Tool("dtb memsz overflow".to_string()))?;
+    let trampoline_memsz = page_size;
+
+    // Prefer the largest contiguous free System RAM hole below 4 GiB (avoiding
+    // low-memory firmware/UEFI/DTB/CMA regions like RPi 5's 0x0..0x3e400000
+    // where `RPI_EFI.fd` / `device_tree_address=0x1f0000..0x210000` /
+    // `MEMBLOCK_NOMAP` pages may not be individually listed in `/proc/iomem`),
+    // then fall back to the largest free hole anywhere in RAM.
+    const FOUR_GIB: u64 = 0x1_0000_0000;
+    const EDGE_SLACK: u64 = 64 * 1024 * 1024;
+    let mut candidates: Vec<(bool, u64, u64, u64)> = free_ram
+        .iter()
+        .filter_map(|&(s, e)| {
+            if e < s {
+                return None;
+            }
+            let below_4g = e < FOUR_GIB;
+            let len = e.saturating_sub(s).saturating_add(1);
+            Some((below_4g, len, s, e))
+        })
+        .collect();
+    candidates.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+
+    let try_place = |start_hint: u64, hole_end: u64| -> Option<Arm64KexecLayout> {
+        let base_2m = align_up_u64(start_hint, ARM64_MIN_KIMG_ALIGN)?;
+        let kernel_phys = base_2m.checked_add(header.text_offset)?;
+        if kernel_phys % page_size != 0 {
+            return None;
+        }
+        let after_kernel = kernel_phys.checked_add(kernel_memsz)?;
+        let (initrd_phys, after_initrd) = if initrd_memsz > 0 {
+            let p = align_up_u64(after_kernel, page_size)?;
+            let end = p.checked_add(initrd_memsz)?;
+            (Some(p), end)
+        } else {
+            (None, after_kernel)
+        };
+        // Align DTB to 2 MiB (matching Linux arch/arm64/kernel/machine_kexec_file.c
+        // `kbuf.buf_align = SZ_2M`) so it can never straddle a 2 MiB boundary.
+        let dtb_phys = align_up_u64(after_initrd, ARM64_MIN_KIMG_ALIGN)?;
+        let after_dtb = dtb_phys.checked_add(dtb_memsz)?;
+        let trampoline_phys = align_up_u64(after_dtb, page_size)?;
+        let end_excl = trampoline_phys.checked_add(trampoline_memsz)?;
+        let end_incl = end_excl.checked_sub(1)?;
+        if end_incl <= hole_end {
+            Some(Arm64KexecLayout {
+                kernel_phys,
+                kernel_memsz,
+                initrd_phys,
+                initrd_memsz,
+                dtb_phys,
+                dtb_memsz,
+                trampoline_phys,
+                trampoline_memsz,
+            })
+        } else {
+            None
+        }
+    };
+
+    for &(_, _, hole_start, hole_end) in &candidates {
+        // Leave 64 MiB of edge headroom from hole_start when the hole is large
+        // enough, staying clear of unlabeled firmware/bootloader reservations at
+        // the start of a System RAM bank.
+        if let Some(buffered_start) = hole_start.checked_add(EDGE_SLACK) {
+            if let Some(layout) = try_place(buffered_start, hole_end) {
+                return Ok(layout);
+            }
+        }
+        if let Some(layout) = try_place(hole_start, hole_end) {
+            return Ok(layout);
+        }
+    }
+
+    Err(KexecError::Tool(format!(
+        "no contiguous free System RAM hole in /proc/iomem can hold kernel(0x{kernel_memsz:x}) + initrd(0x{initrd_memsz:x}) + dtb(0x{dtb_memsz:x}) + trampoline(0x{trampoline_memsz:x})"
+    )))
+}
+
+/// Build a 48-byte bare-metal `aarch64` kexec entry trampoline.
 ///
+/// Unlike `kexec-tools`' C `purgatory` (which runs `printf`/`vsprintf`/SHA-256
+/// with MMU and D-cache disabled under `Device-nGnRnE`, where GCC-generated
+/// unaligned stack/string accesses trap immediately), this trampoline performs
+/// strictly 8-byte-aligned literal loads with zero stack usage and jumps
+/// straight into Linux `arch/arm64/kernel/head.S` per `booting.rst`:
+///
+/// ```text
+///   0x00: ldr x0,  0x20    ; x0  = dtb_phys
+///   0x04: ldr x17, 0x28    ; x17 = kernel_entry
+///   0x08: mov x1,  xzr     ; x1  = 0
+///   0x0c: mov x2,  xzr     ; x2  = 0
+///   0x10: mov x3,  xzr     ; x3  = 0
+///   0x14: br  x17          ; jump to kernel
+///   0x18: nop
+///   0x1c: nop
+///   0x20: .quad dtb_phys
+///   0x28: .quad kernel_entry
+/// ```
+pub fn build_arm64_kexec_trampoline(kernel_entry: u64, dtb_phys: u64) -> [u8; 48] {
+    const INSNS: [u32; 8] = [
+        0x5800_0100, // ldr x0,  [pc, #0x20]
+        0x5800_0131, // ldr x17, [pc, #0x24]
+        0xaa1f_03e1, // mov x1,  xzr
+        0xaa1f_03e2, // mov x2,  xzr
+        0xaa1f_03e3, // mov x3,  xzr
+        0xd61f_0220, // br  x17
+        0xd503_201f, // nop
+        0xd503_201f, // nop
+    ];
+    let mut out = [0u8; 48];
+    for (i, word) in INSNS.iter().enumerate() {
+        out[i * 4..i * 4 + 4].copy_from_slice(&word.to_le_bytes());
+    }
+    out[0x20..0x28].copy_from_slice(&dtb_phys.to_le_bytes());
+    out[0x28..0x30].copy_from_slice(&kernel_entry.to_le_bytes());
+    out
+}
+
+/// Append `clk_ignore_unused` when booting an FDT whose RP1 UART was bound via
+/// `arm,sbsa-uart` and the target cmdline selects `console=ttyAMA0`, so Linux's
+/// `clk_disable_unused()` does not gate `RP1_CLK_UART` before userspace starts.
+pub fn adjust_cmdline_for_dtb(cmdline: &str, dtb_bytes: &[u8]) -> String {
+    let uses_ttyama0 = cmdline
+        .split_whitespace()
+        .any(|tok| tok == "console=ttyAMA0" || tok.starts_with("console=ttyAMA0,"));
+    let has_clk_ignore = cmdline
+        .split_whitespace()
+        .any(|tok| tok == "clk_ignore_unused");
+    if uses_ttyama0 && !has_clk_ignore && crate::fdt::has_enabled_rp1_sbsa_uart(dtb_bytes) {
+        if cmdline.is_empty() {
+            "clk_ignore_unused".to_string()
+        } else {
+            format!("{cmdline} clk_ignore_unused")
+        }
+    } else {
+        cmdline.to_string()
+    }
+}
+
+/// Load a Linux kernel + optional combined initrd + explicit DTB + cmdline via
+/// classic `SYS_kexec_load`, then execute `reboot(KEXEC)`.
+///
+/// On `aarch64`, invokes `SYS_kexec_load` directly from Rust with a 48-byte
+/// pure-assembly trampoline (bypassing `kexec-tools` and its C `purgatory`).
 /// When `/sys/firmware/fdt` is readable, runtime board properties (memory map,
-/// reserved-memory including TF-A, UEFI handoff tables, factory Ethernet MAC,
-/// and firmware-enabled PCIe/UART ports) are merged from the live FDT into the
-/// target DTB before loading.
+/// reserved-memory including TF-A, factory Ethernet MAC, and firmware-enabled
+/// PCIe/UART ports) are merged from the live FDT into the target DTB before
+/// patching `/chosen` (`bootargs`, `linux,initrd-start`, `linux,initrd-end`).
 #[cfg(target_os = "linux")]
 pub fn kexec_load_with_dtb_and_boot(
     kernel_bytes: Vec<u8>,
@@ -215,13 +508,11 @@ pub fn kexec_load_with_dtb_and_boot(
     cmdline: &str,
 ) -> Result<(), KexecError> {
     use std::io::Write;
-    use std::path::Path;
-    use std::process::Command;
 
     preflight_x86_la57_check()?;
 
     let kernel = normalize_kernel_image(kernel_bytes)?;
-    let final_dtb = match std::fs::read("/sys/firmware/fdt") {
+    let merged_dtb = match std::fs::read("/sys/firmware/fdt") {
         Ok(live_fdt) => {
             let merged = crate::fdt::merge_live_board_fdt(dtb_bytes, &live_fdt)
                 .map_err(|e| KexecError::Fdt(e.to_string()))?;
@@ -243,6 +534,174 @@ pub fn kexec_load_with_dtb_and_boot(
         }
     };
 
+    let effective_cmdline = adjust_cmdline_for_dtb(cmdline, &merged_dtb);
+    if effective_cmdline != cmdline {
+        println!(
+            "[LIFERAFT] CMDLINE_ADJUSTED appended clk_ignore_unused for RP1 arm,sbsa-uart ttyAMA0 console"
+        );
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    {
+        kexec_load_arm64_native(&kernel, initrd_blobs, &merged_dtb, &effective_cmdline)?;
+    }
+
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        kexec_load_via_tool(&kernel, initrd_blobs, &merged_dtb, &effective_cmdline)?;
+    }
+
+    let _ = std::io::stdout().flush();
+    let _ = std::io::stderr().flush();
+    unsafe {
+        libc::sync();
+        let r = libc::reboot(libc::LINUX_REBOOT_CMD_KEXEC);
+        if r != 0 {
+            let err = std::io::Error::last_os_error();
+            return Err(KexecError::Syscall(format!(
+                "reboot(LINUX_REBOOT_CMD_KEXEC) failed: {err}"
+            )));
+        }
+    }
+
+    Ok(())
+}
+
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+fn kexec_load_arm64_native(
+    kernel: &[u8],
+    initrd_blobs: &[Vec<u8>],
+    merged_dtb: &[u8],
+    cmdline: &str,
+) -> Result<(), KexecError> {
+    #[repr(C)]
+    struct KexecSegment {
+        buf: *const libc::c_void,
+        bufsz: libc::size_t,
+        mem: *const libc::c_void,
+        memsz: libc::size_t,
+    }
+
+    const KEXEC_ARCH_AARCH64: libc::c_ulong = 183 << 16;
+
+    let header = parse_arm64_image_header(kernel)?;
+    let combined_initrd = if initrd_blobs.is_empty() {
+        Vec::new()
+    } else {
+        combine_initrds(initrd_blobs)
+    };
+
+    let page_size_raw = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+    let page_size = if page_size_raw > 0 {
+        page_size_raw as u64
+    } else {
+        4096
+    };
+
+    let iomem = std::fs::read_to_string("/proc/iomem")?;
+    let free_ram = parse_iomem_free_ram(&iomem);
+
+    // Reserve generous headroom for patching /chosen (bootargs + initrd-start/end).
+    let dtb_budget = merged_dtb
+        .len()
+        .saturating_add(cmdline.len())
+        .saturating_add(4096);
+    let layout = plan_arm64_kexec_layout(
+        &free_ram,
+        &header,
+        kernel.len(),
+        combined_initrd.len(),
+        dtb_budget,
+        page_size,
+    )?;
+
+    let initrd_range = layout
+        .initrd_phys
+        .map(|start| (start, start + combined_initrd.len() as u64));
+    let final_dtb = crate::fdt::patch_chosen_for_kexec(merged_dtb, cmdline, initrd_range)
+        .map_err(|e| KexecError::Fdt(e.to_string()))?;
+
+    if final_dtb.len() as u64 > layout.dtb_memsz {
+        return Err(KexecError::Fdt(format!(
+            "patched DTB ({} bytes) exceeded reserved DTB segment ({} bytes)",
+            final_dtb.len(),
+            layout.dtb_memsz
+        )));
+    }
+
+    let trampoline = build_arm64_kexec_trampoline(layout.kernel_phys, layout.dtb_phys);
+
+    let mut segments = Vec::with_capacity(4);
+    segments.push(KexecSegment {
+        buf: kernel.as_ptr().cast(),
+        bufsz: kernel.len(),
+        mem: layout.kernel_phys as *const libc::c_void,
+        memsz: layout.kernel_memsz as libc::size_t,
+    });
+    if let Some(initrd_phys) = layout.initrd_phys {
+        segments.push(KexecSegment {
+            buf: combined_initrd.as_ptr().cast(),
+            bufsz: combined_initrd.len(),
+            mem: initrd_phys as *const libc::c_void,
+            memsz: layout.initrd_memsz as libc::size_t,
+        });
+    }
+    segments.push(KexecSegment {
+        buf: final_dtb.as_ptr().cast(),
+        bufsz: final_dtb.len(),
+        mem: layout.dtb_phys as *const libc::c_void,
+        memsz: layout.dtb_memsz as libc::size_t,
+    });
+    segments.push(KexecSegment {
+        buf: trampoline.as_ptr().cast(),
+        bufsz: trampoline.len(),
+        mem: layout.trampoline_phys as *const libc::c_void,
+        memsz: layout.trampoline_memsz as libc::size_t,
+    });
+
+    let rc = unsafe {
+        libc::syscall(
+            libc::SYS_kexec_load,
+            layout.trampoline_phys as libc::c_ulong,
+            segments.len() as libc::c_ulong,
+            segments.as_ptr(),
+            KEXEC_ARCH_AARCH64,
+        )
+    };
+    if rc != 0 {
+        let err = std::io::Error::last_os_error();
+        return Err(KexecError::Syscall(format!(
+            "SYS_kexec_load(entry=0x{:x}, nr_segments={}, flags=0x{:x}) returned {rc}: {err}",
+            layout.trampoline_phys,
+            segments.len(),
+            KEXEC_ARCH_AARCH64
+        )));
+    }
+
+    println!(
+        "[LIFERAFT] KEXEC_LOAD_DTB_OK native_arm64 kernel=0x{:x} (bytes={}, memsz=0x{:x}) initrd={:?} (bytes={}) dtb=0x{:x} (bytes={}) trampoline=0x{:x} invoking reboot(KEXEC)...",
+        layout.kernel_phys,
+        kernel.len(),
+        layout.kernel_memsz,
+        layout.initrd_phys.map(|p| format!("0x{p:x}")),
+        combined_initrd.len(),
+        layout.dtb_phys,
+        final_dtb.len(),
+        layout.trampoline_phys,
+    );
+    Ok(())
+}
+
+#[cfg(all(target_os = "linux", not(target_arch = "aarch64")))]
+fn kexec_load_via_tool(
+    kernel: &[u8],
+    initrd_blobs: &[Vec<u8>],
+    final_dtb: &[u8],
+    cmdline: &str,
+) -> Result<(), KexecError> {
+    use std::path::Path;
+    use std::process::Command;
+
     let kexec_bin = if Path::new("/sbin/kexec").exists() {
         "/sbin/kexec"
     } else if Path::new("/usr/sbin/kexec").exists() {
@@ -260,11 +719,13 @@ pub fn kexec_load_with_dtb_and_boot(
     let dtb_path = stage_dir.join("board.dtb");
 
     let load_res = (|| -> Result<(), KexecError> {
-        std::fs::write(&kernel_path, &kernel)?;
-        std::fs::write(&dtb_path, &final_dtb)?;
+        std::fs::write(&kernel_path, kernel)?;
+        std::fs::write(&dtb_path, final_dtb)?;
 
         let mut cmd = Command::new(kexec_bin);
-        cmd.arg("-l")
+        cmd.arg("-c")
+            .arg("-i")
+            .arg("-l")
             .arg(&kernel_path)
             .arg(format!("--dtb={}", dtb_path.display()));
 
@@ -301,19 +762,6 @@ pub fn kexec_load_with_dtb_and_boot(
         kernel.len(),
         final_dtb.len()
     );
-    let _ = std::io::stdout().flush();
-    let _ = std::io::stderr().flush();
-    unsafe {
-        libc::sync();
-        let r = libc::reboot(libc::LINUX_REBOOT_CMD_KEXEC);
-        if r != 0 {
-            let err = std::io::Error::last_os_error();
-            return Err(KexecError::Syscall(format!(
-                "reboot(LINUX_REBOOT_CMD_KEXEC) failed: {err}"
-            )));
-        }
-    }
-
     Ok(())
 }
 
@@ -500,5 +948,124 @@ mod tests {
         assert!(!crash.contains("liferaft.wait=0"));
         assert!(!crash.contains("crashkernel=256M"));
         assert!(!crash.contains(" quiet"));
+    }
+
+    #[test]
+    fn parses_arm64_image_header_and_rejects_bad_magic() {
+        let mut img = vec![0u8; 64];
+        img[0x08..0x10].copy_from_slice(&0u64.to_le_bytes());
+        img[0x10..0x18].copy_from_slice(&0x0482_0000u64.to_le_bytes());
+        img[0x18..0x20].copy_from_slice(&0x0au64.to_le_bytes());
+        img[0x38..0x3c].copy_from_slice(b"ARM\x64");
+
+        let hdr = parse_arm64_image_header(&img).unwrap();
+        assert_eq!(hdr.text_offset, 0);
+        assert_eq!(hdr.image_size, 0x0482_0000);
+        assert_eq!(hdr.flags, 0x0a);
+
+        img[0x38] = b'X';
+        assert!(parse_arm64_image_header(&img).is_err());
+    }
+
+    #[test]
+    fn parses_rpi5_iomem_and_plans_non_overlapping_arm64_layout() {
+        let rpi5_iomem = "\
+00000000-0007ffff : reserved
+00080000-3e3fffff : System RAM
+  22920000-23e2ffff : Kernel code
+  23e30000-2403ffff : reserved
+  24040000-2437ffff : Kernel data
+  36800000-3a7fffff : reserved
+40000000-3ffffffff : System RAM
+  fbfff000-ffffefff : reserved
+  3ec600000-3fddfffff : reserved
+";
+        let free = parse_iomem_free_ram(rpi5_iomem);
+        assert_eq!(free[0], (0x0008_0000, 0x2291_ffff));
+        assert_eq!(free[1], (0x2438_0000, 0x367f_ffff));
+        assert_eq!(free[2], (0x3a80_0000, 0x3e3f_ffff));
+        assert_eq!(free[3], (0x4000_0000, 0xfbff_efff));
+        assert_eq!(free[4], (0xffff_f000, 0x3_ec5f_ffff));
+
+        let hdr = Arm64ImageHeader {
+            text_offset: 0,
+            image_size: 0x0482_0000,
+            flags: 0x0a,
+        };
+        let layout =
+            plan_arm64_kexec_layout(&free, &hdr, 75_628_544, 111_913_781, 85_275 + 4096, 4096)
+                .unwrap();
+        // Selects the largest <4 GiB free hole (0x4000_0000..0xfbff_efff) with 64 MiB edge headroom.
+        assert_eq!(layout.kernel_phys, 0x4400_0000);
+        assert_eq!(layout.kernel_phys % (2 * 1024 * 1024), 0);
+        assert_eq!(layout.dtb_phys % (2 * 1024 * 1024), 0);
+        let initrd_phys = layout.initrd_phys.unwrap();
+        assert!(initrd_phys >= layout.kernel_phys + layout.kernel_memsz);
+        assert!(layout.dtb_phys >= initrd_phys + layout.initrd_memsz);
+        assert!(layout.trampoline_phys >= layout.dtb_phys + layout.dtb_memsz);
+        assert!(layout.trampoline_phys + layout.trampoline_memsz - 1 <= free[3].1);
+    }
+
+    #[test]
+    fn builds_48_byte_arm64_kexec_trampoline() {
+        let tramp = build_arm64_kexec_trampoline(0x0020_0000, 0x0b50_0000);
+        assert_eq!(tramp.len(), 48);
+        assert_eq!(
+            u32::from_le_bytes(tramp[0..4].try_into().unwrap()),
+            0x5800_0100
+        );
+        assert_eq!(
+            u32::from_le_bytes(tramp[4..8].try_into().unwrap()),
+            0x5800_0131
+        );
+        assert_eq!(
+            u32::from_le_bytes(tramp[20..24].try_into().unwrap()),
+            0xd61f_0220
+        );
+        assert_eq!(
+            u64::from_le_bytes(tramp[0x20..0x28].try_into().unwrap()),
+            0x0b50_0000
+        );
+        assert_eq!(
+            u64::from_le_bytes(tramp[0x28..0x30].try_into().unwrap()),
+            0x0020_0000
+        );
+    }
+
+    #[test]
+    fn appends_clk_ignore_unused_only_for_rp1_sbsa_ttyama0() {
+        let mut root = crate::fdt::FdtNode::new("");
+        let mut pcie = crate::fdt::FdtNode::new("pcie@1000120000");
+        let mut nexus = crate::fdt::FdtNode::new("rp1_nexus");
+        let mut rp1 = crate::fdt::FdtNode::new("rp1");
+        let mut uart = crate::fdt::FdtNode::new("serial@30000");
+        uart.set_prop("compatible", b"arm,sbsa-uart\0".to_vec());
+        uart.set_prop("status", b"okay\0".to_vec());
+        rp1.children.push(uart);
+        nexus.children.push(rp1);
+        pcie.children.push(nexus);
+        root.children.push(pcie);
+        let dtb = crate::fdt::FdtBlob {
+            boot_cpuid_phys: 0,
+            mem_rsvmap: Vec::new(),
+            root,
+        }
+        .to_bytes();
+
+        assert!(crate::fdt::has_enabled_rp1_sbsa_uart(&dtb));
+        assert_eq!(
+            adjust_cmdline_for_dtb("console=tty0 console=ttyAMA0,115200 pti=on", &dtb),
+            "console=tty0 console=ttyAMA0,115200 pti=on clk_ignore_unused"
+        );
+        // Does not duplicate when already present.
+        assert_eq!(
+            adjust_cmdline_for_dtb("console=ttyAMA0,115200 clk_ignore_unused", &dtb),
+            "console=ttyAMA0,115200 clk_ignore_unused"
+        );
+        // Untouched when ttyAMA0 is not requested.
+        assert_eq!(
+            adjust_cmdline_for_dtb("console=ttyAMA10,115200 pti=on", &dtb),
+            "console=ttyAMA10,115200 pti=on"
+        );
     }
 }
