@@ -6,9 +6,29 @@ the live work queue, run `bd ready` and `bd status`.
 
 _Last updated: 2026-12-10_
 
+Nothing is claimed in `bd` (`in_progress` is empty). Phase 0 spikes that can
+run in QEMU are done. What remains of `liferaft-arch` is research and design,
+not implementation.
+
 ## In Progress
 
-- `liferaft-arch` (P1 epic) — Phase 0 architecture design & spikes active (4/6 child tasks complete).
+- _none claimed._
+
+## Open work (`bd ready` / blocked)
+
+Phase 0 leftovers (parent epic `liferaft-arch`, still open, 4/6 children closed):
+
+1. `liferaft-arch-arm64` (P2) — Raspberry Pi 5 / generic `arm64` UEFI UKI + `kexec`/crashkernel feasibility. Not started.
+2. `liferaft-arch-capi` (P2, assignee Krystian Marek) — CAPI + Tinkerbell (`CAPT`) + Talos self-management and Rufio BMC surface. Not started. `started_at` is set from an earlier claim; `bd ready` still lists it, and there is no design page yet.
+
+Ready, not part of Phase 0:
+
+- `liferaft-usb-preflight` (P2 feature) — refuse to flash until network and hardware self-check pass; non-destructive discovery mode.
+- `liferaft-controller` (P2 epic) — controller check-in boot mode. Ready child: `liferaft-controller-research`. `liferaft-controller-client` is blocked on that research; `liferaft-controller-integrate` is blocked on the client.
+- `liferaft-uki-upgrade` (P2) — signature/SHA-256 verified UKI upgrade from a running target OS.
+- `liferaft-crash-upload` (P2 epic) — two-tier crash upload to `liferaft-crash-analyzer` inside a 512M `crashkernel` budget. Ready children: `liferaft-crash-upload-uki`, `liferaft-crash-upload-context`. `liferaft-crash-upload-agent` is blocked on those two; `liferaft-crash-upload-qemu-test` is blocked on the agent.
+
+`bd status` on 2026-12-10: 31 issues, 14 open, 0 in progress, 4 blocked, 17 closed, 10 ready.
 
 ## Done Recently
 
@@ -199,14 +219,29 @@ _Last updated: 2026-12-10_
   (EFI-only GRUB-less, OS-agnostic iPXE fronting, generic LVM partitioning).
 - Updated Phase 0 epic `liferaft-arch` with six unblocked spike/design tasks.
 
-## Blocked / Waiting
+## Blocked
 
-- _none_
+Four open tasks are blocked inside their epics (see Open work above). No
+external wait.
+
+## Also landed, easy to miss
+
+- **2026-12-10 rename** (`1d7bef7`): `soft-bmc` → `liferaft` across crates, env
+  vars, kernel cmdline, ESP paths, UKI names, `liferaft.io/v1alpha1` schemas,
+  and the `bd` prefix. Immutable sources under `doc/sources/` still say
+  `soft-bmc` on purpose. Two closed ticket titles
+  (`liferaft-usb-install`, `liferaft-usb-bootstrap`) and several closed
+  descriptions still use the old name; they are historical. Two **open**
+  tickets (`liferaft-controller-client`, `liferaft-controller-research`) were
+  updated in this lint pass to say `LIFERAFT-BOOT` instead of `SOFTBMC-BOOT`.
+- Operator USB wrapper `scripts/build-usb.sh` (`make build-usb-img`) and
+  [doc/runbooks/build-usb-image.md](runbooks/build-usb-image.md).
 
 ## Next Up
 
-1. `liferaft-arch-arm64` (P2) — Research generic `arm64` UEFI UKI + `kexec`/crashkernel feasibility, optimizing for Raspberry Pi 5 (active EDK2 `rpi5-uefi` forks vs U-Boot UEFI) as the initial `arm64` SBC test target.
-2. `liferaft-arch-capi` (P2) — Design CAPI + Tinkerbell (`CAPT`) + Talos self-management and Rufio BMC bridge (Redfish shim vs native Rufio `rpc`).
+1. `liferaft-arch-arm64` — RPi 5 / generic `arm64` UEFI feasibility (the Phase 0 research gap).
+2. `liferaft-arch-capi` — CAPI + Tinkerbell + Talos BMC surface (the Phase 0 design gap).
+3. Promote proposed [ADR-0001](decisions/ADR-0001-rust-implementation-and-access-profiles.md) and [ADR-0002](decisions/ADR-0002-efi-only-grubless-os-agnostic-boot-and-lvm.md), then draft the Phase 1 plan. `liferaft-ctl` is still only a design crate in [control-plane.md](architecture/control-plane.md).
 
 ## Related
 

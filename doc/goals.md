@@ -19,7 +19,14 @@ change in [log.md](log.md).
   Kubernetes node OSes such as **Talos Linux**, where CAPI resources reside on
   the managed cluster itself, eliminating manual BIOS/USB/iKVM provisioning.
 
-## Current Cycle (Phase 0 — Architecture Spikes & Core ADRs)
+## Current Cycle
+
+Phase 0 QEMU spikes are done. The open work is the two remaining Phase 0
+research/design tasks, promoting the proposed ADRs, and the follow-on epics
+already filed in `bd` (controller check-in, crash upload, UKI upgrade, USB
+pre-flight). None of those follow-ons have started.
+
+### Phase 0 leftovers
 
 Epic: `liferaft-arch`
 
@@ -51,6 +58,15 @@ Epic: `liferaft-arch`
 - [ ] Promote proposed ADRs ([ADR-0001](decisions/ADR-0001-rust-implementation-and-access-profiles.md),
   [ADR-0002](decisions/ADR-0002-efi-only-grubless-os-agnostic-boot-and-lvm.md))
   and draft the Phase 1 implementation plan in [plans/](plans/README.md).
+  `liferaft-ctl` (the production CLI in ADR-0001) is not in the workspace yet;
+  production access today is the REST API only.
+
+### Follow-on (filed, not started)
+
+- [ ] `liferaft-usb-preflight` — network and hardware gate before a destructive USB flash, plus a non-destructive discovery boot.
+- [ ] `liferaft-controller` — controller check-in boot mode (research, then client, then home-lab integration).
+- [ ] `liferaft-crash-upload` — two-tier crash upload inside a 512M `crashkernel` budget.
+- [ ] `liferaft-uki-upgrade` — verified UKI upgrade from a running target OS, separate from OS provisioning.
 
 ## Achieved
 
@@ -60,6 +76,14 @@ Epic: `liferaft-arch`
   projects in `external/`, published
   [Ecosystem Analysis](development/2026-12-06-ecosystem-analysis.md), and
   drafted Proposed ADRs `ADR-0001` and `ADR-0002`.
+- **2026-12-06 – 2026-12-09:** Shipped the QEMU-proven path: EFI-only iPXE/`kexec`,
+  crash-kernel recovery, LVM template, USB install (including destructive
+  auto-flash), Wi-Fi bootstrap, storage safety, HTTPS mTLS, versioned REST
+  contract, and the Phase 1.1 bootloader (Smee `allowPXE` pull, persistent
+  boot config, 30s countdown).
+- **2026-12-10:** Renamed the project from `soft-bmc` to `liferaft`
+  (`1d7bef7`). Same day, closed `liferaft-crash-net-esp` (crash-mode ESP config
+  and late USB NIC discovery, verified on a ThinkPad T490s).
 
 ## Related
 

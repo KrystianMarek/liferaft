@@ -12,7 +12,7 @@ Status: ✅ live · 🚧 stub / planned
 |---|---|---|
 | [overview.md](overview.md) | High-level idea: UKI software-BMC loop, target fleet, CAPI/Tinkerbell/Talos vision | ✅ |
 | [goals.md](goals.md) | Long-horizon (north star) and Phase 0 architecture spike goals | ✅ |
-| [status.md](status.md) | Current progress snapshot, cross-linked to `bd` (`liferaft-arch`) | ✅ |
+| [status.md](status.md) | Progress snapshot cross-linked to `bd`: Phase 0 QEMU spikes done; arm64, CAPI, controller, crash-upload, UKI upgrade, and USB pre-flight still open | ✅ |
 | [log.md](log.md) | Append-only chronological log of ingests / decisions / progress / lint | ✅ |
 | [index.md](index.md) | This catalog | ✅ |
 

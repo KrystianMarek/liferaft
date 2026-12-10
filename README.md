@@ -1,26 +1,57 @@
 # liferaft
 
-A **Rust**-implemented, Unified Kernel Image (UKI) based software BMC subsystem
-targeting **consumer-grade UEFI hardware without a built-in BMC or BIOS/UEFI
-iPXE support**. Supporting
-both **`amd64` (`x86_64`)** and **`arm64` (`aarch64`)** architectures (with
-Raspberry Pi 5 currently optimized as an initial `arm64` test platform),
-`liferaft` delivers a modern **EFI + iPXE only** (GRUB-less) boot solution:
-it acts as the uniform initial boot target, handles **LVM drive partitioning,
-OS positioning, and resizing** via a generic template, fronts iPXE to `kexec`
-into **any compatible Linux** served by an iPXE server (with **Talos Linux**
-targeted as a first-class example Kubernetes node OS), and registers itself as
-the Linux **crash kernel** (`kexec -p`) so that a main-OS kernel panic returns
-control directly to `liferaft`.
+A **Rust**-implemented, Unified Kernel Image (UKI) based software BMC for
+**consumer-grade UEFI hardware that has no built-in BMC and no BIOS/UEFI iPXE**.
+Formerly `soft-bmc` (renamed 2026-12-10). It targets **`amd64` (`x86_64`)** and
+**`arm64` (`aarch64`)** on an **EFI-only, GRUB-less** path. Raspberry Pi 5 is
+the planned first `arm64` SBC, not a board that has been brought up yet.
 
-We use **SSH** in dev mode by default and an authenticated **REST API** (with a
-dedicated CLI client) in production by default, following the Talos pattern.
+On every boot the UKI is the initial target. It can partition, position, and
+resize disks through a generic LVM template, front iPXE (or a direct HTTPS
+fetch) and `kexec` into **any compatible Linux** (Talos Linux is the first-class
+example, not a hardcoded OS), and register itself as the Linux **crash kernel**
+(`kexec -p`) so a main-OS panic returns to liferaft.
 
-A primary reference use case is a **self-managing bare-metal Kubernetes
-cluster** driven by **Cluster API (CAPI)** with the **Tinkerbell**
-infrastructure provider (`CAPT`) and a declarative node OS such as **Talos
-Linux**, where CAPI resources reside on the cluster itself across mixed `amd64`
-and `arm64` UEFI hardware.
+Access follows the Talos pattern: **SSH** in the dev profile, an authenticated
+**REST API** in production (HTTPS + mTLS). A dedicated operator CLI
+(`liferaft-ctl`) is specified in
+[ADR-0001](doc/decisions/ADR-0001-rust-implementation-and-access-profiles.md)
+and is not implemented yet. Today operators use the REST API, and SSH in dev.
+
+The reference use case is a **self-managing bare-metal Kubernetes cluster**
+(Cluster API + Tinkerbell `CAPT` + Talos) whose CAPI resources live on the
+cluster itself. That integration is still a design task (`liferaft-arch-capi`).
+
+## What works today
+
+Proven in QEMU UEFI (`aarch64` AAVMF and `x86_64` OVMF) and, where noted, on a
+ThinkPad T490s:
+
+- EFI-only UKI boot, Smee-compatible iPXE fronting, and `kexec` into generic
+  Linux and Talos Linux v1.9.5.
+- Crash-kernel recovery (`rdinit=/liferaft-preinit`) with a live REST API and
+  dev SSH after panic. Bare-metal `TARGET=baremetal` needs `crashkernel=384M`.
+- Declarative LVM template: inspect, plan, apply, OS positioning, safe resize,
+  and a Talos hybrid GPT+LVM layout.
+- `dd`-able USB stick that destructively installs onto an internal disk
+  (Enter guard or unattended), then cold-boots from that disk. Wired and Wi-Fi
+  bootstrap, key-only SSH, and prod mTLS PKI staging are included.
+- Versioned REST API (`api/v1/openapi.yaml`) with typed errors, bounded
+  concurrency, and OU RBAC (`readonly`, `bmc-automation`, `admin`).
+- Boot policy: persistent `/liferaft/boot-config.json`, fast Smee `allowPXE`
+  probe, 30s interruptible local-boot countdown, verified local boot target,
+  and `POST /v1/power/reset`.
+
+## Not done yet
+
+- Raspberry Pi 5 / generic `arm64` UEFI feasibility (`liferaft-arch-arm64`).
+- CAPI + Tinkerbell + Talos BMC surface and cold-start design (`liferaft-arch-capi`).
+- Promoting proposed ADR-0001 and ADR-0002, and writing the Phase 1 plan.
+- Operator CLI (`liferaft-ctl`).
+- Controller check-in boot mode (`liferaft-controller`, not started).
+- Crash-dump upload to `liferaft-crash-analyzer` (`liferaft-crash-upload`, not started).
+- Verified UKI upgrade from a running target OS (`liferaft-uki-upgrade`).
+- USB pre-flight network/hardware discovery that can refuse to flash (`liferaft-usb-preflight`).
 
 ## Lifecycle Model
 
@@ -29,13 +60,13 @@ Power-on / Reboot (UEFI, GRUB-less: amd64 / arm64)
        │
        ▼
  liferaft UKI (Rust) ◄──────────────────────────┐
- (REST API + CLI in prod · SSH in dev)          │
+ (REST API in prod · SSH in dev)                │
    │                                            │
    ├─► generic LVM template                     │ crash kernel (kexec -p)
    │   (partition, position OS, resize)         │ on main-OS kernel panic
    │                                            │
-   ├─► front iPXE / Tinkerbell boot             │
-   │   or direct HTTPS fetch                    │
+   ├─► Smee allowPXE probe, or                 │
+   │   verified local boot target               │
    │                                            │
    └─► kexec into any compatible Linux ─────────┘
        (e.g. Talos Linux → CAPI / Tinkerbell self-managed cluster)
@@ -65,20 +96,34 @@ make build-usb     ARCH=x86_64
 make test-qemu-usb ARCH=x86_64
 ```
 
+## Repository layout
+
+| Path | What it is |
+|---|---|
+| `crates/liferaft-core` | Boot, storage, ESP, iPXE, and `kexec` library |
+| `crates/liferaft-agent` | UKI daemon: init, networking, REST API |
+| `crates/liferaft-crashloader` | PID 1 `rdinit` that arms the crash kernel before the target OS locks down `CAP_SYS_BOOT` |
+| `api/v1/` | OpenAPI spec, JSON Schemas, fixtures |
+| `scripts/`, `tools/builder/` | UKI, ESP, and USB image builds, plus the QEMU harness |
+| `doc/` | Design wiki (start at [doc/index.md](doc/index.md)) |
+
+Runtime names after the rename: `LIFERAFT_*` env vars, `liferaft.*` kernel
+cmdline, `/etc/liferaft`, ESP `/liferaft/`, `EFI/Linux/liferaft-*.efi`, and
+partition labels `LIFERAFT-BOOT`, `LIFERAFT-USB`, `LIFERAFTESP`.
+
 ## Documentation
 
-This repository maintains its design and knowledge base as a development-focused
-LLM Wiki under [`doc/`](doc/index.md):
+Design and status live in the wiki under [`doc/`](doc/index.md):
 
-- [Overview](doc/overview.md) — architecture synthesis and supported hardware targets
-- [Goals](doc/goals.md) — north star and current-cycle milestones
-- [Status](doc/status.md) — current snapshot (cross-linked with `bd`)
-- [Decisions](doc/decisions/README.md) — ADRs (`ADR-0001`, `ADR-0002`)
-- [Considerations](doc/considerations/boot-crash-and-capi-risks.md) — open architectural risks and Phase 0 spikes
-- [System Architecture](doc/architecture/system-overview.md) & [Control Plane](doc/architecture/control-plane.md) — topology, Rust crates, dev/prod profiles, REST API + `liferaft-ctl`
-- [QEMU UEFI & `kexec` Spike](doc/development/2026-12-06-qemu-kexec-spike.md) — E2E EFI-only iPXE/`kexec` results (`aarch64` & `x86_64`)
-- [Crash-Kernel Recovery Spike](doc/development/2026-12-07-crashkernel-spike.md) — `rdinit` pre-init `KEXEC_FILE_ON_CRASH` and `crashkernel=` RAM sweep
-- [LVM Storage Template Spike](doc/development/2026-12-07-lvm-storage-spike.md) — declarative LVM engine, OS positioning, safe resize & Talos hybrid GPT+LVM
-- [Bare-Metal USB Bootstrap Runbook](doc/runbooks/usb-bootstrap.md) — build, customize, `dd`-flash, and verify the bare-metal USB bootstrap stick
-- [Ecosystem Analysis](doc/development/2026-12-06-ecosystem-analysis.md) — code-level review of 10 related open-source projects
-- [AGENTS.md](AGENTS.md) — workflow, issue tracking (`bd`), and wiki conventions
+- [Overview](doc/overview.md) — architecture synthesis and hardware targets
+- [Goals](doc/goals.md) — north star and what this cycle still owes
+- [Status](doc/status.md) — snapshot cross-linked to `bd` (`liferaft-` prefix)
+- [Decisions](doc/decisions/README.md) — proposed ADRs (`ADR-0001`, `ADR-0002`)
+- [Considerations](doc/considerations/boot-crash-and-capi-risks.md) — resolved spikes and open risks
+- [System Architecture](doc/architecture/system-overview.md) and [Control Plane](doc/architecture/control-plane.md) — topology, crates, profiles, REST API. The control-plane page still shows `liferaft-proto` and `liferaft-ctl` as the target shape; neither crate exists yet.
+- [QEMU UEFI and `kexec` spike](doc/development/2026-12-06-qemu-kexec-spike.md)
+- [Crash-kernel recovery spike](doc/development/2026-12-07-crashkernel-spike.md)
+- [LVM storage template spike](doc/development/2026-12-07-lvm-storage-spike.md)
+- [USB image build](doc/runbooks/build-usb-image.md) and [USB bootstrap](doc/runbooks/usb-bootstrap.md)
+- [Ecosystem analysis](doc/development/2026-12-06-ecosystem-analysis.md)
+- [AGENTS.md](AGENTS.md) — workflow, `bd`, and wiki conventions

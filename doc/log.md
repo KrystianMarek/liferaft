@@ -13,6 +13,20 @@ Timeline: `grep "^## \[" doc/log.md | head`.
 
 ---
 
+## [2026-12-10] lint | Wiki sync after the `soft-bmc` → `liferaft` rename
+
+Overall: 🟡 Yellow
+- Freshness: `status.md` and `goals.md` still described Phase 0 as the active cycle after the USB installer, bootloader, mTLS API, and crash-net fix had already landed. Brought both, plus `README.md` and `overview.md`, in line with `bd` (14 open, 0 in progress, 17 closed).
+- Contradictions: README implied a production CLI client and an optimized Raspberry Pi 5 path. CLI (`liferaft-ctl`) is design-only; RPi 5 is `liferaft-arch-arm64` and not started. `doc/architecture/control-plane.md` still draws `liferaft-proto` and `liferaft-ctl`; the workspace has `liferaft-core`, `liferaft-agent`, and `liferaft-crashloader` only. Left that page as the target design and said so from the README.
+- Rename leftovers: immutable `doc/sources/` still say `soft-bmc` (correct). Closed ticket titles `liferaft-usb-install` and `liferaft-usb-bootstrap` still say `soft-bmc` (historical, left alone). Open tickets `liferaft-controller-client` and `liferaft-controller-research` said `SOFTBMC-BOOT`; updated to `LIFERAFT-BOOT`.
+- Orphans: none found (every `doc/**/*.md` page has an inbound link).
+- Index/log integrity: rename decision entry was appended at the bottom of `log.md` instead of the top. Moved it up in this pass. `doc/plans/` index matches closed tickets (all Complete).
+- Ticket/wiki consistency: `status.md` "Blocked / Waiting: none" was wrong; four tasks are blocked inside `liferaft-controller` and `liferaft-crash-upload`. Fixed.
+
+## [2026-12-10] decision | Project renamed from `soft-bmc` to `liferaft`
+
+- Renamed repository `internal/soft-bmc` -> `internal/liferaft`, Rust workspace crates (`liferaft-core`, `liferaft-agent`, `liferaft-crashloader`), `LIFERAFT_*` env vars, `liferaft.*` kernel cmdline params, `/etc/liferaft` & `/liferaft/` ESP paths, `EFI/Linux/liferaft-*.efi` UKI naming, `liferaft.io/v1alpha1` schemas, and `bd` issue prefix (`liferaft-`) as a clean break.
+
 ## [2026-12-10] progress | Fixed crash-mode network discovery & read-only ESP config reload (`liferaft-crash-net-esp`)
 
 - Completed `liferaft-crash-net-esp` (`crates/liferaft-agent/src/main.rs`):
@@ -183,7 +197,3 @@ Timeline: `grep "^## \[" doc/log.md | head`.
 - Created initial `liferaft` repository.
 - Adopted `ai-assisted-development` template (`pre-commit`, `bd` + Dolt remote,
   LLM Wiki skeleton) and completed `AGENTS.md` initialization.
-
-## [2026-12-10] decision | Project renamed from `soft-bmc` to `liferaft`
-
-- Renamed repository `internal/soft-bmc` -> `internal/liferaft`, Rust workspace crates (`liferaft-core`, `liferaft-agent`, `liferaft-crashloader`), `LIFERAFT_*` env vars, `liferaft.*` kernel cmdline params, `/etc/liferaft` & `/liferaft/` ESP paths, `EFI/Linux/liferaft-*.efi` UKI naming, `liferaft.io/v1alpha1` schemas, and `bd` issue prefix (`liferaft-`) as a clean break.

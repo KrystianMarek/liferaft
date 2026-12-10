@@ -3,6 +3,11 @@
 The synthesis front page of the `liferaft` wiki. Kept current as architecture
 spikes land and decisions are promoted to ADRs.
 
+The project was renamed from `soft-bmc` to `liferaft` on 2026-12-10 (`1d7bef7`).
+Raw sources under [sources/](sources/README.md) still use the old name and are
+not rewritten. Live code, the wiki synthesis, and the `bd` prefix (`liferaft-`)
+use `liferaft`.
+
 ## What This Is
 
 **liferaft** is a **Rust**-implemented, Unified Kernel Image (UKI) based
