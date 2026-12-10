@@ -12,7 +12,7 @@ Status: ✅ live · 🚧 stub / planned
 |---|---|---|
 | [overview.md](overview.md) | High-level idea: UKI software-BMC loop, target fleet, CAPI/Tinkerbell/Talos vision | ✅ |
 | [goals.md](goals.md) | Long-horizon (north star) and Phase 0 architecture spike goals | ✅ |
-| [status.md](status.md) | Progress snapshot cross-linked to `bd`: Phase 0 QEMU spikes done; arm64, CAPI, controller, crash-upload, UKI upgrade, and USB pre-flight still open | ✅ |
+| [status.md](status.md) | Progress snapshot cross-linked to `bd`: Phase 0 QEMU spikes & RPi 5 `arm64` bring-up done; CAPI, controller, crash-upload, UKI upgrade, and USB pre-flight still open | ✅ |
 | [log.md](log.md) | Append-only chronological log of ingests / decisions / progress / lint | ✅ |
 | [index.md](index.md) | This catalog | ✅ |
 
@@ -25,6 +25,7 @@ Status: ✅ live · 🚧 stub / planned
 | [sources/2026-12-06-rest-api-cli-clarification.md](sources/2026-12-06-rest-api-cli-clarification.md) | Clarification: no web app — production REST API + dedicated CLI client only | ✅ |
 | [decisions/ADR-0001-rust-implementation-and-access-profiles.md](decisions/ADR-0001-rust-implementation-and-access-profiles.md) | Proposed ADR: Rust implementation and dev-SSH vs prod no-SSH REST API + CLI client access profiles | ✅ |
 | [decisions/ADR-0002-efi-only-grubless-os-agnostic-boot-and-lvm.md](decisions/ADR-0002-efi-only-grubless-os-agnostic-boot-and-lvm.md) | Proposed ADR: EFI-only GRUB-less boot paths, OS-agnostic Linux iPXE fronting, and generic LVM storage template | ✅ |
+| [decisions/ADR-0003-arm64-uefi-and-rpi5-boot-strategy.md](decisions/ADR-0003-arm64-uefi-and-rpi5-boot-strategy.md) | Accepted ADR: `arm64` UEFI firmware/kernel strategy, U-Boot UEFI + 4K/`VA_BITS=48` + `nr_cpus=1` + `crashkernel=512M` on RPi 5, and DGX Spark (GB10) posture | ✅ |
 | [architecture/system-overview.md](architecture/system-overview.md) | End-to-end `liferaft` system architecture with Mermaid topology, state machine, sequence, and disk layout diagrams | ✅ |
 | [architecture/control-plane.md](architecture/control-plane.md) | Rust UKI control plane design (`liferaft-arch-control`): crates, dev/prod profiles, REST API + `liferaft-ctl`, mTLS, and RAM budget | ✅ |
 | [plans/2026-12-06-qemu-kexec-spike.md](plans/2026-12-06-qemu-kexec-spike.md) | Implementation plan for QEMU UEFI virtual target (first test target) & EFI-only iPXE/`kexec` spike (`liferaft-arch-kexec`) | ✅ |
@@ -45,6 +46,7 @@ Status: ✅ live · 🚧 stub / planned
 | [development/2026-12-06-qemu-kexec-spike.md](development/2026-12-06-qemu-kexec-spike.md) | QEMU UEFI virtual target quick start, measured UKI sizes & E2E `kexec` results, and 6 kernel/platform findings (`liferaft-arch-kexec`) | ✅ |
 | [development/2026-12-07-crashkernel-spike.md](development/2026-12-07-crashkernel-spike.md) | UKI crash-kernel recovery spike report: `rdinit` pre-init arming, Talos `CAP_SYS_BOOT` findings, and `crashkernel=` RAM sweep (`liferaft-arch-crashkernel`) | ✅ |
 | [development/2026-12-07-lvm-storage-spike.md](development/2026-12-07-lvm-storage-spike.md) | Generic LVM storage template, OS positioning, safe resizing, Talos hybrid GPT+LVM E2E & UKI size delta (`liferaft-arch-lvm`) | ✅ |
+| [development/2026-12-10-rpi5-uefi-spike.md](development/2026-12-10-rpi5-uefi-spike.md) | Physical Raspberry Pi 5 EFI-only U-Boot UEFI, SD-less NVMe cold boot, 4-core `kexec`, and `crashkernel=512M` recovery (`liferaft-arch-arm64`) | ✅ |
 
 ## Raw sources (immutable)
 

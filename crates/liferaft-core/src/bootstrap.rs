@@ -150,6 +150,7 @@ pub struct CollectedBootstrapAssets {
     pub pki_present: bool,
     pub wifi_present: bool,
     pub authorized_keys_present: bool,
+    pub board_firmware_present: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -172,6 +173,8 @@ pub struct BootstrapInstallPlan {
     pub pki_staged: bool,
     pub wifi_staged: bool,
     pub authorized_keys_staged: bool,
+    #[serde(default)]
+    pub board_firmware_staged: bool,
     pub actions: Vec<String>,
     pub assets: Vec<BootstrapAssetDigest>,
     pub synthesized_config_env: String,
@@ -478,6 +481,86 @@ pub fn collect_source_assets_from_dir(
         }
     }
 
+    // 9) Optional Raspberry Pi 5 board firmware files on ESP root
+    // (config.txt, u-boot.bin, bcm2712*.dtb / *.dtb, overlays/*.dtbo + overlay_map.dtb)
+    // so NVMe Partition 1 can cold-boot directly without the microSD card inserted.
+    let mut board_firmware_present = false;
+    let config_txt_path = esp_root.join("config.txt");
+    let uboot_bin_path = esp_root.join("u-boot.bin");
+    if config_txt_path.exists() || uboot_bin_path.exists() {
+        if !config_txt_path.exists() || !uboot_bin_path.exists() {
+            return Err(BootstrapInstallError::VerificationFailed(
+                "partial board firmware bundle on source ESP: both config.txt and u-boot.bin are required"
+                    .to_string(),
+            ));
+        }
+        for rel in ["config.txt", "u-boot.bin"] {
+            let bytes = read_regular_file_bytes(&esp_root.join(rel))?;
+            if bytes.is_empty() {
+                return Err(BootstrapInstallError::VerificationFailed(format!(
+                    "source board firmware file {rel} is empty"
+                )));
+            }
+            files.insert(rel.to_string(), bytes);
+        }
+
+        let root_entries = std::fs::read_dir(esp_root).map_err(|e| {
+            BootstrapInstallError::ExecutionFailed(format!(
+                "failed to list source ESP root {}: {e}",
+                esp_root.display()
+            ))
+        })?;
+        let mut dtb_names: Vec<String> = Vec::new();
+        for entry in root_entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.ends_with(".dtb") {
+                dtb_names.push(name);
+            }
+        }
+        dtb_names.sort();
+        if dtb_names.is_empty() {
+            return Err(BootstrapInstallError::VerificationFailed(format!(
+                "source board firmware ESP {} contains config.txt + u-boot.bin but no *.dtb files",
+                esp_root.display()
+            )));
+        }
+        for name in dtb_names {
+            let bytes = read_regular_file_bytes(&esp_root.join(&name))?;
+            if bytes.is_empty() {
+                return Err(BootstrapInstallError::VerificationFailed(format!(
+                    "source DTB {name} is empty"
+                )));
+            }
+            files.insert(name, bytes);
+        }
+
+        let overlays_dir = esp_root.join("overlays");
+        if overlays_dir.is_dir() {
+            let overlay_entries = std::fs::read_dir(&overlays_dir).map_err(|e| {
+                BootstrapInstallError::ExecutionFailed(format!(
+                    "failed to list overlays dir {}: {e}",
+                    overlays_dir.display()
+                ))
+            })?;
+            let mut overlay_names: Vec<String> = Vec::new();
+            for entry in overlay_entries.flatten() {
+                let name = entry.file_name().to_string_lossy().to_string();
+                if name.ends_with(".dtbo") || name == "overlay_map.dtb" {
+                    overlay_names.push(name);
+                }
+            }
+            overlay_names.sort();
+            for name in overlay_names {
+                let rel = format!("overlays/{name}");
+                let bytes = read_regular_file_bytes(&esp_root.join(&rel))?;
+                if !bytes.is_empty() {
+                    files.insert(rel, bytes);
+                }
+            }
+        }
+        board_firmware_present = true;
+    }
+
     let digests = files
         .iter()
         .map(|(rel_path, bytes)| BootstrapAssetDigest {
@@ -493,6 +576,7 @@ pub fn collect_source_assets_from_dir(
         pki_present,
         wifi_present,
         authorized_keys_present,
+        board_firmware_present,
     })
 }
 
@@ -833,6 +917,7 @@ pub fn plan_bootstrap_install(
         pki_staged: collected_assets.pki_present,
         wifi_staged: collected_assets.wifi_present,
         authorized_keys_staged: collected_assets.authorized_keys_present,
+        board_firmware_staged: collected_assets.board_firmware_present,
         actions,
         assets: collected_assets.digests.clone(),
         synthesized_config_env,
@@ -1508,5 +1593,70 @@ mod tests {
             none_err,
             BootstrapInstallError::PolicyViolation(_)
         ));
+    }
+
+    #[test]
+    fn collects_and_verifies_rpi5_board_firmware_assets_and_fails_closed_on_partial() {
+        let src = make_mock_usb_esp_dir(false);
+        let dst = TestDir::new("rpi5-board-fw-dst");
+        std::fs::write(src.path().join("config.txt"), b"[pi5]\nkernel=u-boot.bin\n").unwrap();
+        std::fs::write(src.path().join("u-boot.bin"), b"UBOOT-BIN-BYTES").unwrap();
+        std::fs::write(src.path().join("bcm2712-rpi-5-b.dtb"), b"DTB-BYTES").unwrap();
+        std::fs::create_dir_all(src.path().join("overlays")).unwrap();
+        std::fs::write(src.path().join("overlays/overlay_map.dtb"), b"OVMAP").unwrap();
+        std::fs::write(src.path().join("overlays/uart0-pi5.dtbo"), b"DTBO").unwrap();
+
+        let req = default_req("/dev/nvme0n1");
+        let assets = collect_source_assets_from_dir(src.path(), &req).unwrap();
+        assert!(assets.board_firmware_present);
+        assert!(assets.files.contains_key("config.txt"));
+        assert!(assets.files.contains_key("u-boot.bin"));
+        assert!(assets.files.contains_key("bcm2712-rpi-5-b.dtb"));
+        assert!(assets.files.contains_key("overlays/overlay_map.dtb"));
+        assert!(assets.files.contains_key("overlays/uart0-pi5.dtbo"));
+
+        let verified = write_and_verify_esp_tree(dst.path(), &assets.files).unwrap();
+        assert_eq!(verified, assets.digests);
+        assert!(dst.path().join("u-boot.bin").exists());
+        assert!(dst.path().join("overlays/uart0-pi5.dtbo").exists());
+
+        // Partial board firmware (missing config.txt) must fail closed.
+        std::fs::remove_file(src.path().join("config.txt")).unwrap();
+        let err = collect_source_assets_from_dir(src.path(), &req).unwrap_err();
+        assert!(matches!(err, BootstrapInstallError::VerificationFailed(_)));
+    }
+
+    #[test]
+    fn mmc_bootstrap_selects_nvme_and_protects_booted_mmc() {
+        let mut state = base_state_with_usb_and_blank_nvme();
+        state.disks[0].path = "/dev/mmcblk0".to_string();
+        state.disks[0].name = "mmcblk0".to_string();
+        state.disks[0].removable = false;
+        state.disks[0].transport = DiskTransport::Mmc;
+        state.disks[0].partitions[0].path = "/dev/mmcblk0p1".to_string();
+        state.disks[0].partitions[0].name = "LIFERAFT-RPI5".to_string();
+
+        let mut mmc_boot = BootMediaStatus::Proven {
+            esp: crate::esp::BootedEsp {
+                disk_name: "mmcblk0".to_string(),
+                disk_path: PathBuf::from("/dev/mmcblk0"),
+                disk_guid: "11111111-2222-3333-4444-555555555555".to_string(),
+                part_path: PathBuf::from("/dev/mmcblk0p1"),
+                part_name: "LIFERAFT-RPI5".to_string(),
+                part_uuid: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee".to_string(),
+                sector_size: 512,
+                removable: false,
+                transport: DiskTransport::Mmc,
+                is_usb_bootstrap: false,
+                matched_by: "LoaderDevicePartUUID".to_string(),
+            },
+        };
+        mmc_boot.apply_mmc_bootstrap_opt_in(true);
+
+        let selected = select_install_target_disk(&state, &mmc_boot, None).unwrap();
+        assert_eq!(selected.path, "/dev/nvme0n1");
+
+        let err = select_install_target_disk(&state, &mmc_boot, Some("/dev/mmcblk0")).unwrap_err();
+        assert!(matches!(err, BootstrapInstallError::BootedUsbProtected(_)));
     }
 }

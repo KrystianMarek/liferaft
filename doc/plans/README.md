@@ -22,7 +22,7 @@ This directory contains implementation plans, feature roadmaps, and design docum
 | [2026-12-08-boot-target-usb-install-and-api-contract.md](2026-12-08-boot-target-usb-install-and-api-contract.md) | Verified local boot target, USB-to-NVMe self-install & versioned REST API contract (`liferaft-boot-target`, `liferaft-usb-install`, `liferaft-api-contract`) | Complete | 2026-12-08 |
 | [2026-12-09-usb-auto-installer-and-distinct-consoles.md](2026-12-09-usb-auto-installer-and-distinct-consoles.md) | Destructive USB auto-installer with build-time Enter/auto guard, auto-reboot, distinct USB vs internal-ESP console screens & removal of `/v1/bootstrap/install` (`liferaft-usb-autoflash`) | Complete | 2026-12-09 |
 | [2026-12-09-bootloader-smee-pull-and-countdown.md](2026-12-09-bootloader-smee-pull-and-countdown.md) | Phase 1.1 bootloader: Smee-direct `allowPXE` pull, persistent `/liferaft/boot-config.json`, 30s offline countdown, `/v1/boot/hold`, `/v1/boot/targets` & `/v1/power/reset` (`liferaft-bootloader`) | Complete | 2026-12-09 |
-| [2026-12-10-rpi5-uefi-bringup.md](2026-12-10-rpi5-uefi-bringup.md) | Raspberry Pi 5 EFI-only U-Boot UEFI + custom `rpi-6.12.y` 4K/`VA_BITS=48` UKI + GPIO 6/8/10 serial SD image & hardware validation (`liferaft-arch-arm64`) | Active | 2026-12-10 |
+| [2026-12-10-rpi5-uefi-bringup.md](2026-12-10-rpi5-uefi-bringup.md) | Raspberry Pi 5 EFI-only U-Boot UEFI + custom `rpi-6.12.y` 4K/`VA_BITS=48` UKI + GPIO 6/8/10 serial SD image & hardware validation (`liferaft-arch-arm64`) | Complete | 2026-12-10 |
 
 Status vocabulary: `Planning` → `Approved` → `Active` → `Complete` / `Superseded` / `Parked` / `Disabled`.
 

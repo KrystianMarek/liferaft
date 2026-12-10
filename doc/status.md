@@ -6,19 +6,17 @@ the live work queue, run `bd ready` and `bd status`.
 
 _Last updated: 2026-12-10_
 
-Phase 0 QEMU spikes are done. `liferaft-arch-arm64` is now claimed for
-Raspberry Pi 5 hardware bring-up and `arm64` UEFI feasibility research.
+Phase 0 QEMU spikes and physical Raspberry Pi 5 `arm64` UEFI bring-up (`liferaft-arch-arm64`) are complete. One Phase 0 design item (`liferaft-arch-capi`) remains open alongside the queued Phase 1+ feature epics.
 
 ## In Progress
 
-- `liferaft-arch-arm64` (P2, under `liferaft-arch`) — Raspberry Pi 5 EFI-only UEFI + `arm64` UKI / `kexec` / `crashkernel` feasibility & hardware bring-up (M1 + M2 complete: U-Boot `v2026.10` + `raspberrypi/linux` `6.12.121` 4K/`VA_BITS=48` UKI + serial-enabled microSD image built; ready for physical RPi 5 Gates 1–3).
+None.
 
 ## Open work (`bd ready` / blocked)
 
-Phase 0 leftovers (parent epic `liferaft-arch`, still open, 4/6 children closed):
+Phase 0 leftover (parent epic `liferaft-arch`, still open, 5/6 children closed):
 
-1. `liferaft-arch-arm64` (P2) — Raspberry Pi 5 / generic `arm64` UEFI UKI + `kexec`/crashkernel feasibility. **In progress** (primary-source research & RPi 5 serial bring-up).
-2. `liferaft-arch-capi` (P2, assignee Krystian Marek) — CAPI + Tinkerbell (`CAPT`) + Talos self-management and Rufio BMC surface. Not started. `started_at` is set from an earlier claim; `bd ready` still lists it, and there is no design page yet.
+1. `liferaft-arch-capi` (P2, assignee Krystian Marek) — CAPI + Tinkerbell (`CAPT`) + Talos self-management and Rufio BMC surface. Not started. `started_at` is set from an earlier claim; `bd ready` still lists it, and there is no design page yet.
 
 Ready, not part of Phase 0:
 
@@ -27,9 +25,16 @@ Ready, not part of Phase 0:
 - `liferaft-uki-upgrade` (P2) — signature/SHA-256 verified UKI upgrade from a running target OS.
 - `liferaft-crash-upload` (P2 epic) — two-tier crash upload to `liferaft-crash-analyzer` inside a 512M `crashkernel` budget. Ready children: `liferaft-crash-upload-uki`, `liferaft-crash-upload-context`. `liferaft-crash-upload-agent` is blocked on those two; `liferaft-crash-upload-qemu-test` is blocked on the agent.
 
-`bd status` on 2026-12-10: 31 issues, 13 open, 1 in progress (`liferaft-arch-arm64`), 4 blocked, 17 closed, 9 ready.
+`bd status` on 2026-12-10: 36 issues, 13 open, 0 in progress, 4 blocked, 23 closed, 9 ready.
 
 ## Done Recently
+
+- Completed `liferaft-arch-arm64` (and child tickets `liferaft-rpi5-console-wifi`, `liferaft-rpi5-nvme-bootstrap`, `liferaft-rpi5-uboot-nvme`, `liferaft-rpi5-hw-gates`, `liferaft-rpi5-docs-adr`) verified live on a physical 16 GiB Raspberry Pi 5 (BCM2712 D0) + 52Pi P33 M.2 NVMe HAT (Lexar NM620 1TB):
+  - Patched upstream U-Boot `v2026.10` (`tools/builder/patch-uboot-rpi5.py`) to skip internal RP1 PCIe (`pcie@1000120000`), inherit BCM2712 inbound `dma-ranges` onto NVMe PCI endpoints and `UCLASS_BLK` I/O queues (fixing `err=-110`), and mirror console output to RP1 `UART0` (`0x1c00030000`).
+  - Extended `liferaft-core` (`esp.rs`, `bootstrap.rs`) and `liferaft-agent` for microSD (`Mmc`) -> NVMe (`Nvme`) auto-install with SHA-256 verification of all 380 ESP + RPi 5 firmware files, proving **SD-less NVMe cold boot** with microSD removed.
+  - Dropped RPi 5 Wi-Fi bundling (UKI `31.4 MiB` -> `22.4 MiB`), fixed `ttyAMA0` console + `-v8-4k` localversion, and booted RPi 5 UKIs with `nr_cpus=1` to bypass stock EEPROM BL31 PSCI `CPU_OFF` so `SYS_kexec_file_load` boots targets with **4/4 CPUs (`ONLINE_CPUS=0-3`)**.
+  - Patched `drivers/mfd/rp1.c` (`tools/builder/patch-kernel-rpi5.py`) to NULL-guard `rp1->pcie_irqds[hwirq]` in `machine_crash_shutdown()`, and verified zero-touch `liferaft-preinit` + `KEXEC_FILE_ON_CRASH` inside `crashkernel=512M` recovering in 12 s into `boot_mode=crash` with a valid 15.5 GiB ELF `/proc/vmcore`, live `:8443` + dev SSH, and clean 10 s `POST /v1/power/reset`.
+  - Published [doc/development/2026-12-10-rpi5-uefi-spike.md](development/2026-12-10-rpi5-uefi-spike.md) and accepted [ADR-0003](decisions/ADR-0003-arm64-uefi-and-rpi5-boot-strategy.md).
 
 - Completed `liferaft-crash-net-esp` (verified live on bare-metal ThinkPad T490s `x86_64`):
   - In `liferaft.mode=crash`, kept `boot_media = BootMediaStatus::CrashRecovery` (hard-blocking all storage and ESP writes) while resolving the ESP read-only via `resolve_readonly_config_esp()` / `detect_booted_esp_with_retry(20, 250)` so Wi-Fi credentials, SSH `authorized_keys`, mTLS PKI, and `config.env` still load in crash recovery.
@@ -230,9 +235,8 @@ external wait.
 
 ## Next Up
 
-1. `liferaft-arch-arm64` — RPi 5 / generic `arm64` UEFI feasibility (the Phase 0 research gap).
-2. `liferaft-arch-capi` — CAPI + Tinkerbell + Talos BMC surface (the Phase 0 design gap).
-3. Promote proposed [ADR-0001](decisions/ADR-0001-rust-implementation-and-access-profiles.md) and [ADR-0002](decisions/ADR-0002-efi-only-grubless-os-agnostic-boot-and-lvm.md), then draft the Phase 1 plan. `liferaft-ctl` is still only a design crate in [control-plane.md](architecture/control-plane.md).
+1. `liferaft-arch-capi` — CAPI + Tinkerbell + Talos BMC surface (the last Phase 0 design gap).
+2. Promote proposed [ADR-0001](decisions/ADR-0001-rust-implementation-and-access-profiles.md) and [ADR-0002](decisions/ADR-0002-efi-only-grubless-os-agnostic-boot-and-lvm.md), then draft the Phase 1 plan. `liferaft-ctl` is still only a design crate in [control-plane.md](architecture/control-plane.md).
 
 ## Related
 

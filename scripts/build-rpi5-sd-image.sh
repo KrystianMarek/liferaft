@@ -18,9 +18,8 @@ set -euo pipefail
 #   --rebuild-uki                  Force rebuilding build/aarch64/liferaft-rpi5-<profile>.efi
 #   --ssh-keys <path>              Path to SSH authorized_keys / .pub file (dev only)
 #   --no-ssh-keys                  Disable SSH key auto-detection
-#   --wifi-file <path>             Path to Wi-Fi credentials file (e.g. .secret/wifi)
-#   --wpa-conf <path>              Path to raw wpa_supplicant.conf
-#   --no-wifi                      Disable .secret/wifi auto-detection
+#   --mmc-bootstrap <0|1>          Enable microSD -> NVMe bootstrap installer (default: 1)
+#   --install-guard <0|1>          Require Enter before wiping NVMe (default: 1; 0 = 5s auto-flash)
 #   --pki-dir <path>               Directory containing ca.crt (or ca.pem), node.crt, node.key
 #   --embed-pki                    Embed LIFERAFT_PKI_DIR into UKI initramfs
 #   --allow-no-pki                 Allow building a prod image without PKI (fail-closed testing)
@@ -58,9 +57,8 @@ ESP_SIZE_MIB="${LIFERAFT_ESP_SIZE_MIB:-512}"
 
 SSH_KEYS_FILE="${LIFERAFT_SSH_AUTHORIZED_KEYS:-}"
 DISABLE_SSH_KEYS=0
-WIFI_FILE="${LIFERAFT_WIFI_FILE:-}"
-WPA_CONF_FILE="${LIFERAFT_WPA_SUPPLICANT_CONF:-}"
-DISABLE_WIFI=0
+MMC_BOOTSTRAP="${LIFERAFT_MMC_BOOTSTRAP:-1}"
+INSTALL_GUARD="${LIFERAFT_USB_INSTALL_GUARD:-1}"
 PKI_DIR="${LIFERAFT_PKI_DIR:-}"
 EMBED_PKI="${LIFERAFT_EMBED_PKI:-0}"
 ALLOW_NO_PKI="${LIFERAFT_ALLOW_NO_PKI_IMAGE:-0}"
@@ -104,22 +102,15 @@ while [ "$#" -gt 0 ]; do
       DISABLE_SSH_KEYS=1
       shift
       ;;
-    --wifi-file)
+    --mmc-bootstrap)
       require_val "$@"
-      WIFI_FILE="$2"
-      DISABLE_WIFI=0
+      MMC_BOOTSTRAP="$2"
       shift 2
       ;;
-    --wpa-conf)
+    --install-guard)
       require_val "$@"
-      WPA_CONF_FILE="$2"
+      INSTALL_GUARD="$2"
       shift 2
-      ;;
-    --no-wifi)
-      WIFI_FILE=""
-      WPA_CONF_FILE=""
-      DISABLE_WIFI=1
-      shift
       ;;
     --pki-dir)
       require_val "$@"
@@ -234,12 +225,6 @@ if [ "${PROFILE}" = "prod" ] && [ -n "${SSH_KEYS_FILE}" ]; then
   SSH_KEYS_FILE=""
 fi
 
-if [ "${DISABLE_WIFI}" = "0" ] && [ -z "${WIFI_FILE}" ] && [ -z "${WPA_CONF_FILE}" ]; then
-  if [ -r "${REPO_ROOT}/.secret/wifi" ]; then
-    WIFI_FILE="${REPO_ROOT}/.secret/wifi"
-  fi
-fi
-
 if [ "${PROFILE}" = "prod" ] && [ -z "${PKI_DIR}" ] && [ "${ALLOW_NO_PKI}" != "1" ]; then
   if [ -d "${REPO_ROOT}/.secret/pki" ] && \
      { [ -r "${REPO_ROOT}/.secret/pki/ca.crt" ] || [ -r "${REPO_ROOT}/.secret/pki/ca.pem" ]; } && \
@@ -276,7 +261,7 @@ echo "    Serial console:      GPIO pins 6 (GND), 8 (TXD0), 10 (RXD0) -> ttyAMA0
 echo "    Wait mode:           ${WAIT_MODE}"
 echo "    Insecure dev API:    ${ALLOW_INSECURE_DEV_API}"
 echo "    SSH authorized_keys: ${SSH_KEYS_FILE:-<none>}"
-echo "    Wi-Fi credentials:   ${WIFI_FILE:-${WPA_CONF_FILE:-<none>}}"
+echo "    MMC -> NVMe install: ${MMC_BOOTSTRAP} (guard=${INSTALL_GUARD})"
 echo "    mTLS PKI dir:        ${PKI_DIR:-<none>} (embed=${EMBED_PKI})"
 
 if [ "${DRY_RUN}" = "1" ]; then
@@ -322,25 +307,30 @@ arm_64bit=1
 kernel=u-boot.bin
 
 # Initialize RP1 UART0 (GPIO 14/15, pins 8/10) at 115200 8n1 in late firmware
-# and keep RP1 out of reset across OS hand-off (enables earlycon + ttyAMA0).
+# and keep the RP1 PCIe x4 link out of reset across OS hand-off so U-Boot's
+# debug console mirror (0x1c00030000) stays live until Linux probes ttyAMA0.
 enable_rp1_uart=1
+pciex4_reset=0
 
 # Enable RP1 UART0 in firmware DTB and move the Linux console alias to it.
 dtparam=uart0=on
 dtparam=uart0_console
 
-# Enable second-stage firmware logging (routed to RP1 UART0 with enable_rp1_uart=1).
-uart_2ndstage=1
+# Enable the external M.2 PCIe HAT connector so NVMe SSDs are visible to Linux.
+dtparam=pciex1
 
-# Keep enable_uart=0 so newer EEPROMs (>= 2025-02-12) do not redirect U-Boot's
-# serial0 alias onto RP1 UART0 (which upstream U-Boot lacks a driver for).
-enable_uart=0
+# Enable second-stage firmware logging (routed to RP1 UART0 with enable_rp1_uart=1).
+# Do NOT set enable_uart=0 here: RPi 5 firmware maps enable_uart=0 to disabling
+# /axi/pcie@1000120000/rp1/serial@30000, which prevents Linux from creating /dev/ttyAMA0.
+uart_2ndstage=1
 [all]
 CFG
 
 cat > "${STAGE_DIR}/config.env" <<CFG
 # liferaft Raspberry Pi 5 runtime configuration (editable on FAT32 ESP)
 LIFERAFT_WAIT=${WAIT_MODE}
+LIFERAFT_MMC_BOOTSTRAP=${MMC_BOOTSTRAP}
+LIFERAFT_USB_INSTALL_GUARD=${INSTALL_GUARD}
 CFG
 
 if [ -n "${IPXE_URL}" ]; then
@@ -381,28 +371,6 @@ if [ -n "${SSH_KEYS_FILE}" ]; then
   HAS_KEYS=1
 fi
 
-HAS_WIFI=0
-if [ -n "${WIFI_FILE}" ]; then
-  if [ ! -r "${WIFI_FILE}" ]; then
-    echo "ERROR: Wi-Fi file not readable: ${WIFI_FILE}" >&2
-    exit 1
-  fi
-  cp -f "${WIFI_FILE}" "${STAGE_DIR}/wifi.env"
-  chmod 0600 "${STAGE_DIR}/wifi.env"
-  HAS_WIFI=1
-fi
-
-HAS_WPA_CONF=0
-if [ -n "${WPA_CONF_FILE}" ]; then
-  if [ ! -r "${WPA_CONF_FILE}" ]; then
-    echo "ERROR: wpa_supplicant.conf not readable: ${WPA_CONF_FILE}" >&2
-    exit 1
-  fi
-  cp -f "${WPA_CONF_FILE}" "${STAGE_DIR}/wpa_supplicant.conf"
-  chmod 0600 "${STAGE_DIR}/wpa_supplicant.conf"
-  HAS_WPA_CONF=1
-fi
-
 HAS_PKI=0
 if [ -n "${PKI_DIR}" ]; then
   CA_SRC=""
@@ -439,8 +407,6 @@ docker run --rm \
   -e "STAGE_REL=${STAGE_REL}" \
   -e "HAS_PKI=${HAS_PKI}" \
   -e "HAS_KEYS=${HAS_KEYS}" \
-  -e "HAS_WIFI=${HAS_WIFI}" \
-  -e "HAS_WPA_CONF=${HAS_WPA_CONF}" \
   -e "SD_IMG_REL=${SD_IMG_REL}" \
   "${BUILDER_IMAGE}" \
   bash -euxo pipefail -c '
@@ -472,12 +438,6 @@ docker run --rm \
 
     if [ "${HAS_KEYS}" = "1" ]; then
       mcopy -i "${ESP_IMG}" "${STAGE_REL}/authorized_keys" ::/liferaft/authorized_keys
-    fi
-    if [ "${HAS_WIFI}" = "1" ]; then
-      mcopy -i "${ESP_IMG}" "${STAGE_REL}/wifi.env" ::/liferaft/wifi.env
-    fi
-    if [ "${HAS_WPA_CONF}" = "1" ]; then
-      mcopy -i "${ESP_IMG}" "${STAGE_REL}/wpa_supplicant.conf" ::/liferaft/wpa_supplicant.conf
     fi
     if [ "${HAS_PKI}" = "1" ]; then
       mmd -i "${ESP_IMG}" ::/liferaft/pki

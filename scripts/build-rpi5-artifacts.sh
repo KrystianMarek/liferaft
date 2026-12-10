@@ -13,9 +13,21 @@ set -euo pipefail
 #   scripts/build-rpi5-artifacts.sh [--force]
 
 FORCE=0
+UBOOT_ONLY=0
+KERNEL_ONLY=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --force)
+      FORCE=1
+      shift
+      ;;
+    --uboot-only)
+      UBOOT_ONLY=1
+      FORCE=1
+      shift
+      ;;
+    --kernel-only)
+      KERNEL_ONLY=1
       FORCE=1
       shift
       ;;
@@ -72,6 +84,8 @@ docker run --rm \
   -w /workspace \
   -e "UBOOT_REF=${UBOOT_REF}" \
   -e "LINUX_BRANCH=${LINUX_BRANCH}" \
+  -e "UBOOT_ONLY=${UBOOT_ONLY}" \
+  -e "KERNEL_ONLY=${KERNEL_ONLY}" \
   "${BUILDER_IMAGE}" \
   bash -euxo pipefail -c '
     JOBS="$(nproc)"
@@ -81,6 +95,7 @@ docker run --rm \
     # -----------------------------------------------------------------------
     # 1) Upstream U-Boot UEFI (rpi_arm64_defconfig + NVMe/EFI fragment)
     # -----------------------------------------------------------------------
+    if [ "${KERNEL_ONLY}" != "1" ]; then
     if [ ! -d /src-cache/u-boot/.git ]; then
       git clone --depth 1 --branch "${UBOOT_REF}" https://github.com/u-boot/u-boot.git /src-cache/u-boot
     else
@@ -89,6 +104,13 @@ docker run --rm \
     fi
 
     cd /src-cache/u-boot
+    git checkout -- drivers/serial/serial_pl01x.c drivers/serial/serial-uclass.c drivers/pci/pcie_brcmstb.c drivers/nvme/nvme_pci.c drivers/nvme/nvme.c board/raspberrypi/rpi/rpi.env 2>/dev/null || true
+
+    # Patch U-Boot for RPi 5: mirror console to RP1 UART0 (0x1c00030000), skip internal
+    # RP1 PCIe bridge (0x1000120000) so NVMe scan probes only external pcie@1000110000,
+    # and add nvme to boot_targets (mmc nvme usb pxe dhcp).
+    python3 /workspace/tools/builder/patch-uboot-rpi5.py
+
     make mrproper
     make rpi_arm64_defconfig
     ./scripts/config --enable CONFIG_NVME
@@ -96,7 +118,16 @@ docker run --rm \
     ./scripts/config --enable CONFIG_CMD_NVME
     ./scripts/config --enable CONFIG_BOOTSTD
     ./scripts/config --enable CONFIG_BOOTMETH_EFILOADER
+    ./scripts/config --disable CONFIG_EFI_BOOTMGR
+    ./scripts/config --disable CONFIG_BOOTMETH_EFI_BOOTMGR
     ./scripts/config --disable CONFIG_CMD_BOOTEFI_BOOTMGR
+    ./scripts/config --disable CONFIG_USE_PREBOOT
+    ./scripts/config --enable CONFIG_DEBUG_UART
+    ./scripts/config --enable CONFIG_DEBUG_UART_PL011
+    ./scripts/config --enable CONFIG_DEBUG_UART_SKIP_INIT
+    ./scripts/config --enable CONFIG_DEBUG_UART_ANNOUNCE
+    ./scripts/config --set-val CONFIG_DEBUG_UART_BASE 0x1c00030000
+    ./scripts/config --set-val CONFIG_DEBUG_UART_CLOCK 48000000
     ./scripts/config --set-val CONFIG_BOOTDELAY 2
     make olddefconfig
     make -j"${JOBS}"
@@ -105,20 +136,40 @@ docker run --rm \
     cp -f .config "${OUT}/u-boot.config"
     ls -lh "${OUT}/u-boot.bin"
 
+    if [ "${UBOOT_ONLY}" = "1" ]; then
+      echo "==> --uboot-only complete; keeping cached kernel/modules/dtbs."
+      exit 0
+    fi
+    fi
+
     # -----------------------------------------------------------------------
     # 2) raspberrypi/linux (4K pages, VA_BITS=48, EFI_ZBOOT, KEXEC_FILE, CRASH_DUMP)
     # -----------------------------------------------------------------------
     if [ ! -d /src-cache/linux/.git ]; then
       git clone --depth 1 --branch "${LINUX_BRANCH}" https://github.com/raspberrypi/linux.git /src-cache/linux
-    else
+    elif [ "${KERNEL_ONLY}" != "1" ]; then
       git -C /src-cache/linux fetch --depth 1 origin "${LINUX_BRANCH}"
       git -C /src-cache/linux checkout -f FETCH_HEAD
     fi
 
     cd /src-cache/linux
+    git checkout -- drivers/mfd/rp1.c 2>/dev/null || true
+    python3 /workspace/tools/builder/patch-kernel-rpi5.py
+
+    if [ "${KERNEL_ONLY}" = "1" ] && [ -f .config ]; then
+      echo "==> --kernel-only incremental rebuild (reusing existing .config)..."
+      make -j"${JOBS}" vmlinuz.efi
+      KVER="$(make -s kernelrelease)"
+      cp -f arch/arm64/boot/vmlinuz.efi "${OUT}/vmlinuz.efi"
+      printf "%s\n" "${KVER}" > "${OUT}/kver"
+      ls -lh "${OUT}/vmlinuz.efi"
+      exit 0
+    fi
+
     make bcm2712_defconfig
 
     # 4K pages + 48-bit VA (avoids arm64 VA_BITS=52/LPA2 kexec panic and matches Talos/QEMU)
+    ./scripts/config --set-str CONFIG_LOCALVERSION "-v8-4k"
     ./scripts/config --disable CONFIG_ARM64_16K_PAGES
     ./scripts/config --disable CONFIG_ARM64_64K_PAGES
     ./scripts/config --enable CONFIG_ARM64_4K_PAGES
@@ -184,20 +235,9 @@ docker run --rm \
     ./scripts/config --enable CONFIG_USB_HID
     ./scripts/config --enable CONFIG_HID_GENERIC
 
-    # Wi-Fi (Broadcom CYW43455 + mac80211 crypto)
-    ./scripts/config --enable CONFIG_RFKILL
-    ./scripts/config --enable CONFIG_CFG80211
-    ./scripts/config --enable CONFIG_MAC80211
-    ./scripts/config --module CONFIG_BRCMFMAC
-    ./scripts/config --enable CONFIG_BRCMFMAC_SDIO
-    ./scripts/config --enable CONFIG_CRYPTO_CCM
-    ./scripts/config --enable CONFIG_CRYPTO_CMAC
-    ./scripts/config --enable CONFIG_CRYPTO_GCM
-    ./scripts/config --enable CONFIG_CRYPTO_SEQIV
-    ./scripts/config --enable CONFIG_CRYPTO_MICHAEL_MIC
-    ./scripts/config --enable CONFIG_CRYPTO_AES_ARM64_CE_BLK
-    ./scripts/config --enable CONFIG_CRYPTO_GHASH_ARM64_CE
-    ./scripts/config --enable CONFIG_CRYPTO_SHA2_ARM64_CE
+    # RPi 5 is wired Ethernet-only (RP1 macb); disable Broadcom Wi-Fi and expose EEPROM blconfig nvmem.
+    ./scripts/config --disable CONFIG_BRCMFMAC
+    ./scripts/config --enable CONFIG_NVMEM_RMEM
 
     # Fast lean build (no multi-GB DWARF debug info)
     ./scripts/config --disable CONFIG_DEBUG_INFO
@@ -227,9 +267,10 @@ docker run --rm \
       fi
     done
 
-    KVER="$(make -s kernelrelease)"
-    echo "==> Compiling raspberrypi/linux (${KVER}) with ${JOBS} jobs..."
+    echo "==> Compiling raspberrypi/linux with ${JOBS} jobs..."
     make -j"${JOBS}" vmlinuz.efi modules dtbs
+    KVER="$(make -s kernelrelease)"
+    echo "==> Built raspberrypi/linux (${KVER})"
 
     cp -f arch/arm64/boot/vmlinuz.efi "${OUT}/vmlinuz.efi"
     cp -f .config "${OUT}/kernel.config"

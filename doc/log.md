@@ -13,6 +13,15 @@ Timeline: `grep "^## \[" doc/log.md | head`.
 
 ---
 
+## [2026-12-10] decision | Completed Raspberry Pi 5 EFI-only UEFI hardware bring-up & accepted `ADR-0003` (`liferaft-arch-arm64`)
+
+- Verified all hardware gates (Gates 1, 1b, 2, and 3) on a physical 16 GiB Raspberry Pi 5 (BCM2712 D0, 52Pi P33 M.2 NVMe HAT, Lexar NM620 1TB, wired RP1 Gigabit Ethernet, GPIO 6/8/10 `ttyAMA0`):
+  - Patched upstream U-Boot `v2026.10` (`tools/builder/patch-uboot-rpi5.py`) to skip internal RP1 PCIe (`pcie@1000120000`), inherit BCM2712 inbound `dma-ranges` onto NVMe PCI endpoints and `UCLASS_BLK` I/O queues (fixing `err=-110`), and mirror console output to RP1 `UART0`.
+  - Extended `liferaft-core` (`esp.rs`, `bootstrap.rs`) and `liferaft-agent` for microSD (`Mmc`) -> NVMe (`Nvme`) auto-install with SHA-256 verification of all 380 ESP + RPi 5 board firmware files; proved **SD-less NVMe cold boot** with microSD removed.
+  - Dropped RPi 5 Wi-Fi bundling (UKI `31.4 MiB` -> `22.4 MiB`), fixed `ttyAMA0` console + `-v8-4k` localversion, and added `nr_cpus=1` for RPi 5 UKIs to bypass stock EEPROM BL31 PSCI `CPU_OFF` so `SYS_kexec_file_load` boots target kernels with **4/4 CPUs (`ONLINE_CPUS=0-3`)**.
+  - Patched `drivers/mfd/rp1.c` (`tools/builder/patch-kernel-rpi5.py`) to NULL-guard `rp1->pcie_irqds[hwirq]` during `machine_crash_shutdown()`, and verified zero-touch `liferaft-preinit` + `KEXEC_FILE_ON_CRASH` inside `crashkernel=512M` recovering in 12 s into `boot_mode=crash` with a valid 15.5 GiB ELF `/proc/vmcore`, live `:8443` + SSH, and 10 s clean `POST /v1/power/reset`.
+- Published [doc/development/2026-12-10-rpi5-uefi-spike.md](development/2026-12-10-rpi5-uefi-spike.md) and accepted [ADR-0003](decisions/ADR-0003-arm64-uefi-and-rpi5-boot-strategy.md); synced [doc/considerations/arm64-rpi5-uefi-feasibility.md](considerations/arm64-rpi5-uefi-feasibility.md), [doc/considerations/boot-crash-and-capi-risks.md](considerations/boot-crash-and-capi-risks.md), [doc/plans/2026-12-10-rpi5-uefi-bringup.md](plans/2026-12-10-rpi5-uefi-bringup.md), [doc/status.md](status.md), [doc/goals.md](goals.md), and [doc/index.md](index.md).
+
 ## [2026-12-10] ingest | Primary-source `arm64` / Raspberry Pi 5 UEFI research & bring-up plan (`liferaft-arch-arm64`)
 
 - Claimed `liferaft-arch-arm64` in `bd` and published primary-source research in [doc/considerations/arm64-rpi5-uefi-feasibility.md](considerations/arm64-rpi5-uefi-feasibility.md):

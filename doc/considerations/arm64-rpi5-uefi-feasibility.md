@@ -1,6 +1,6 @@
 # Consideration: ARM64 UEFI Bring-Up Feasibility — Raspberry Pi 5 & NVIDIA DGX Spark (GB10)
 
-_Status: Leaning · Ticket: `liferaft-arch-arm64` · Researched against primary sources_
+_Status: Resolved (→ [ADR-0003](../decisions/ADR-0003-arm64-uefi-and-rpi5-boot-strategy.md)) · Ticket: `liferaft-arch-arm64` · Hardware report: [2026-12-10-rpi5-uefi-spike.md](../development/2026-12-10-rpi5-uefi-spike.md)_
 
 ## Context
 

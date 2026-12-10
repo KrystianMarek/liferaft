@@ -67,7 +67,11 @@ case "${ARCH}" in
     EFI_STUB="/usr/lib/systemd/boot/efi/linuxaa64.efi.stub"
     if [ "${BOARD}" = "rpi5" ]; then
       CONSOLE_ARG="console=tty0 console=ttyAMA0,115200"
-      EXTRA_KARGS="earlycon=pl011,mmio32,0x1f00030000"
+      # Stock RPi 5 EEPROM BL31 permanently powers down secondary CPUs on PSCI CPU_OFF
+      # (fixed upstream in raspberrypi/arm-trusted-firmware#2). Booting the liferaft BMC
+      # UKI with nr_cpus=1 leaves CPUs 1-3 parked in the cold-boot hold pen so the target
+      # OS booted via kexec wakes all 4 cores cleanly on any stock EEPROM.
+      EXTRA_KARGS="nr_cpus=1"
       DEFAULT_CUSTOM_KERNEL=".cache/rpi5/vmlinuz.efi"
     elif [ "${TARGET}" = "baremetal" ]; then
       CONSOLE_ARG="console=tty0 console=ttyAMA0,115200"
@@ -336,12 +340,15 @@ LVMCONF
       done
 
       BASE_MODS="virtio virtio_ring virtio_pci virtio_pci_modern_dev virtio_pci_legacy_dev virtio_mmio virtio_net virtio_blk virtio_scsi virtio_rng failover net_failover efivarfs vfat fat nls_cp437 nls_ascii nls_iso8859_1 nls_utf8 dm_mod dm_snapshot ext4 xfs crc32c_generic libcrc32c"
-      if [ "${TARGET}" = "baremetal" ]; then
+      if [ "${BOARD}" = "rpi5" ]; then
+        # RPi 5 is wired RP1 Gigabit Ethernet + NVMe/microSD/USB only (no Wi-Fi drivers or firmware).
+        RPI5_MODS="macb pcie_brcmstb sdhci_brcmstb mmc_block nvme nvme_core sd_mod usb_storage uas xhci_pci xhci_hcd usbhid hid_generic r8152 cdc_ether cdc_ncm ax88179_178a asix simpledrm efifb fbcon nvmem_rmem"
+        ALL_MODS="${BASE_MODS} ${RPI5_MODS}"
+      elif [ "${TARGET}" = "baremetal" ]; then
         # Wi-Fi crypto transforms (ccm/cmac/gcm/ghash/seqiv/michael_mic) are requested dynamically
         # by mac80211 at key installation time, so modprobe --show-depends mac80211 does not pull them.
         WIFI_CRYPTO_MODS="ccm cmac gcm ghash_generic ghash_clmulni_intel seqiv echainiv michael_mic aesni_intel sha256_ssse3 aes_ce_blk aes_ce_cipher ghash_ce sha2_ce af_alg algif_hash algif_skcipher algif_aead"
-        RPI5_MODS="macb pcie_brcmstb sdhci_brcmstb mmc_block brcmfmac brcmfmac-cyw brcmfmac-wcc brcmfmac-bca brcmutil"
-        BM_MODS="nvme nvme_core ahci libahci sd_mod sr_mod usb_storage uas xhci_pci xhci_hcd ehci_pci ehci_hcd ohci_pci uhci_hcd usbhid hid_generic hid_multitouch e1000e e1000 igb igc ixgbe r8169 r8152 cdc_ether cdc_ncm ax88179_178a asix aqc111 smsc95xx alx tg3 bnx2 simpledrm efifb fbcon atkbd i8042 psmouse crc32c_intel ${WIFI_CRYPTO_MODS} ${RPI5_MODS} rfkill cfg80211 mac80211 iwlwifi iwlmvm iwldvm ath9k ath10k_pci ath11k_pci rtw88_pci rtw88_8822ce mt7921e"
+        BM_MODS="nvme nvme_core ahci libahci sd_mod sr_mod usb_storage uas xhci_pci xhci_hcd ehci_pci ehci_hcd ohci_pci uhci_hcd usbhid hid_generic hid_multitouch e1000e e1000 igb igc ixgbe r8169 r8152 cdc_ether cdc_ncm ax88179_178a asix aqc111 smsc95xx alx tg3 bnx2 simpledrm efifb fbcon atkbd i8042 psmouse crc32c_intel ${WIFI_CRYPTO_MODS} rfkill cfg80211 mac80211 iwlwifi iwlmvm iwldvm ath9k ath10k_pci ath11k_pci rtw88_pci rtw88_8822ce mt7921e"
         ALL_MODS="${BASE_MODS} ${BM_MODS}"
       else
         ALL_MODS="${BASE_MODS}"
@@ -357,7 +364,7 @@ LVMCONF
       depmod -b "${ROOTFS}" "${KVER}"
     fi
 
-    if [ "${TARGET}" = "baremetal" ]; then
+    if [ "${TARGET}" = "baremetal" ] && [ "${BOARD}" != "rpi5" ]; then
       mkdir -p "${ROOTFS}/lib/firmware"
       for reg in /lib/firmware/regulatory.db /lib/firmware/regulatory.db.p7s; do
         [ -e "${reg}" ] && cp -fL "${reg}" "${ROOTFS}/lib/firmware/$(basename "${reg}")"
@@ -383,13 +390,25 @@ LVMCONF
       fi
     fi
 
-    if [ "${TARGET}" = "baremetal" ]; then
+    if [ "${BOARD}" = "rpi5" ]; then
       cat > "${ROOTFS}/sbin/init-modules.sh" <<'"'"'MODSH'"'"'
 #!/bin/busybox sh
-for m in xhci_pci ehci_pci usb_storage uas sd_mod nvme ahci mmc_block sdhci_brcmstb pcie_brcmstb macb virtio_pci virtio_mmio virtio_blk virtio_scsi virtio_rng efivarfs vfat nls_cp437 nls_ascii nls_utf8 dm_mod crc32c_generic ext4 xfs simpledrm efifb fbcon i8042 atkbd usbhid hid_generic e1000e e1000 igb igc ixgbe r8169 r8152 cdc_ether cdc_ncm ax88179_178a asix tg3 virtio_net ccm cmac gcm ghash_generic seqiv michael_mic aesni_intel aes_ce_blk ghash_ce sha2_ce rfkill cfg80211 mac80211 iwlwifi iwlmvm brcmfmac brcmfmac-cyw brcmfmac-wcc brcmfmac-bca; do
+for m in pcie_brcmstb nvme mmc_block sdhci_brcmstb macb xhci_pci usb_storage uas sd_mod efivarfs vfat nls_cp437 nls_ascii nls_utf8 dm_mod crc32c_generic ext4 xfs simpledrm efifb fbcon usbhid hid_generic nvmem_rmem r8152 cdc_ether cdc_ncm ax88179_178a asix; do
   /sbin/modprobe -b "$m" 2>/dev/null || true
 done
-for bus in pci platform sdio; do
+for bus in pci platform; do
+  for alias in $(/bin/busybox cat /sys/bus/"$bus"/devices/*/modalias 2>/dev/null); do
+    /sbin/modprobe -b "$alias" 2>/dev/null || true
+  done
+done
+MODSH
+    elif [ "${TARGET}" = "baremetal" ]; then
+      cat > "${ROOTFS}/sbin/init-modules.sh" <<'"'"'MODSH'"'"'
+#!/bin/busybox sh
+for m in xhci_pci ehci_pci usb_storage uas sd_mod nvme ahci virtio_pci virtio_mmio virtio_blk virtio_scsi virtio_rng efivarfs vfat nls_cp437 nls_ascii nls_utf8 dm_mod crc32c_generic ext4 xfs simpledrm efifb fbcon i8042 atkbd usbhid hid_generic e1000e e1000 igb igc ixgbe r8169 r8152 cdc_ether cdc_ncm ax88179_178a asix tg3 virtio_net ccm cmac gcm ghash_generic seqiv michael_mic aesni_intel aes_ce_blk ghash_ce sha2_ce rfkill cfg80211 mac80211 iwlwifi iwlmvm; do
+  /sbin/modprobe -b "$m" 2>/dev/null || true
+done
+for bus in pci; do
   for alias in $(/bin/busybox cat /sys/bus/"$bus"/devices/*/modalias 2>/dev/null); do
     /sbin/modprobe -b "$alias" 2>/dev/null || true
   done

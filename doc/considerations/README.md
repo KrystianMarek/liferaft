@@ -18,7 +18,7 @@ This is the thinking space that precedes a decision.
 | Document | Summary | Status |
 |----------|---------|--------|
 | [boot-crash-and-capi-risks.md](boot-crash-and-capi-risks.md) | Core technical unknowns across UKI crashkernel, iPXE/`kexec`, RPi 5/arm64, and self-managed CAPI/Tinkerbell/Talos | Open |
-| [arm64-rpi5-uefi-feasibility.md](arm64-rpi5-uefi-feasibility.md) | Primary-source research for `liferaft-arch-arm64`: RPi 5 U-Boot UEFI vs EDK2, mainline vs `raspberrypi/linux`, GPIO 6/8/10 UART0, and NVIDIA DGX Spark (GB10) | Leaning |
+| [arm64-rpi5-uefi-feasibility.md](arm64-rpi5-uefi-feasibility.md) | Primary-source research for `liferaft-arch-arm64`: RPi 5 U-Boot UEFI vs EDK2, mainline vs `raspberrypi/linux`, GPIO 6/8/10 UART0, and NVIDIA DGX Spark (GB10) | Resolved (→ ADR-0003) |
 
 Status vocabulary: `Open` → `Leaning` → `Resolved (→ ADR-NNNN)` / `Dropped`.
 

@@ -49,9 +49,12 @@ Epic: `liferaft-arch`
   and initramfs size budget (`liferaft-arch-control` — see
   [control-plane.md](architecture/control-plane.md) and
   [system-overview.md](architecture/system-overview.md)).
-- [ ] Assess `arm64` UEFI platforms — including Raspberry Pi 5 as our initial
-  `arm64` SBC test target (active EDK2 `rpi5-uefi` forks vs U-Boot UEFI) — for
-  EFI-only UKI + `kexec`/crash-kernel feasibility (`liferaft-arch-arm64`).
+- [x] Assess `arm64` UEFI platforms — including Raspberry Pi 5 as our initial
+  `arm64` SBC test target (U-Boot UEFI vs EDK2) — and verify EFI-only UKI +
+  SD-less NVMe boot + `kexec` + `crashkernel=512M` on physical RPi 5 hardware
+  (`liferaft-arch-arm64` — results:
+  [2026-12-10-rpi5-uefi-spike.md](development/2026-12-10-rpi5-uefi-spike.md),
+  decision: [ADR-0003](decisions/ADR-0003-arm64-uefi-and-rpi5-boot-strategy.md)).
 - [ ] Design the CAPI + Tinkerbell (`CAPT`) + Talos (`CABPT`/`CACPPT`)
   self-management architecture, Rufio BMC bridge (Redfish shim vs native Rufio
   `rpc` webhook), and cold-start recovery story (`liferaft-arch-capi`).
@@ -83,6 +86,10 @@ Epic: `liferaft-arch`
   boot config, 30s countdown).
 - **2026-12-10:** Closed `liferaft-crash-net-esp` (crash-mode ESP config
   and late USB NIC discovery, verified on a ThinkPad T490s).
+- **2026-12-10:** Closed `liferaft-arch-arm64` (physical 16 GiB Raspberry Pi 5
+  EFI-only U-Boot UEFI bring-up, microSD-to-NVMe auto-install, SD-less NVMe
+  cold boot, 4-core `SYS_kexec_file_load`, `crashkernel=512M` panic recovery
+  with 15.5 GiB ELF `/proc/vmcore`, and accepted `ADR-0003`).
 
 ## Related
 

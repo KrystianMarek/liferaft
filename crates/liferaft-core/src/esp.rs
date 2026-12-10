@@ -85,6 +85,22 @@ impl BootMediaStatus {
         matches!(self, BootMediaStatus::Proven { .. })
     }
 
+    /// Promote a proven MMC boot ESP (for example a Raspberry Pi 5 microSD
+    /// bootstrap card) into bootstrap-installer mode when explicitly opted in
+    /// via `LIFERAFT_MMC_BOOTSTRAP=1` or `liferaft.mmc_bootstrap=1`.
+    ///
+    /// Never promotes NVMe, SATA, SCSI, or Virtio internal disks.
+    pub fn apply_mmc_bootstrap_opt_in(&mut self, enabled: bool) {
+        if !enabled {
+            return;
+        }
+        if let BootMediaStatus::Proven { esp } = self {
+            if esp.transport == DiskTransport::Mmc {
+                esp.is_usb_bootstrap = true;
+            }
+        }
+    }
+
     pub fn mutation_refusal_reason(&self) -> Option<String> {
         match self {
             BootMediaStatus::Proven { .. } => None,
@@ -177,6 +193,7 @@ pub struct EspBootstrapConfig {
     pub usb_install_countdown_secs: Option<u64>,
     pub usb_install_disk: Option<String>,
     pub usb_install_esp_mib: Option<u64>,
+    pub mmc_bootstrap: Option<bool>,
     pub boot_config: Option<crate::boot_config::BootConfig>,
     pub tls: EspTlsMaterials,
 }
@@ -622,6 +639,9 @@ pub fn parse_config_env(raw: &str) -> EspBootstrapConfig {
                 if let Ok(mib) = val.parse::<u64>() {
                     cfg.usb_install_esp_mib = Some(mib);
                 }
+            }
+            "LIFERAFT_MMC_BOOTSTRAP" => {
+                cfg.mmc_bootstrap = Some(val == "1" || val.eq_ignore_ascii_case("true"));
             }
             _ => {}
         }
@@ -1116,6 +1136,7 @@ LIFERAFT_USB_INSTALL_GUARD=0
 LIFERAFT_USB_INSTALL_COUNTDOWN_SECS=3
 LIFERAFT_INSTALL_DISK="/dev/nvme0n1"
 LIFERAFT_INSTALL_ESP_MIB=1024
+LIFERAFT_MMC_BOOTSTRAP=1
 IGNORED_KEY=foo
 "#;
         let cfg = parse_config_env(raw);
@@ -1133,6 +1154,48 @@ IGNORED_KEY=foo
         assert_eq!(cfg.usb_install_countdown_secs, Some(3));
         assert_eq!(cfg.usb_install_disk.as_deref(), Some("/dev/nvme0n1"));
         assert_eq!(cfg.usb_install_esp_mib, Some(1024));
+        assert_eq!(cfg.mmc_bootstrap, Some(true));
+    }
+
+    #[test]
+    fn mmc_bootstrap_opt_in_promotes_only_proven_mmc_never_nvme() {
+        let mut mmc_status = BootMediaStatus::Proven {
+            esp: BootedEsp {
+                disk_name: "mmcblk0".to_string(),
+                disk_path: PathBuf::from("/dev/mmcblk0"),
+                disk_guid: "11111111-2222-3333-4444-555555555555".to_string(),
+                part_path: PathBuf::from("/dev/mmcblk0p1"),
+                part_name: "LIFERAFT-RPI5".to_string(),
+                part_uuid: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee".to_string(),
+                sector_size: 512,
+                removable: false,
+                transport: DiskTransport::Mmc,
+                is_usb_bootstrap: false,
+                matched_by: "LoaderDevicePartUUID".to_string(),
+            },
+        };
+        mmc_status.apply_mmc_bootstrap_opt_in(false);
+        assert!(!mmc_status.proven_esp().unwrap().is_usb_bootstrap);
+        mmc_status.apply_mmc_bootstrap_opt_in(true);
+        assert!(mmc_status.proven_esp().unwrap().is_usb_bootstrap);
+
+        let mut nvme_status = BootMediaStatus::Proven {
+            esp: BootedEsp {
+                disk_name: "nvme0n1".to_string(),
+                disk_path: PathBuf::from("/dev/nvme0n1"),
+                disk_guid: "22222222-2222-3333-4444-555555555555".to_string(),
+                part_path: PathBuf::from("/dev/nvme0n1p1"),
+                part_name: "EFI System Partition".to_string(),
+                part_uuid: "bbbbbbbb-bbbb-cccc-dddd-eeeeeeeeeeee".to_string(),
+                sector_size: 512,
+                removable: false,
+                transport: DiskTransport::Nvme,
+                is_usb_bootstrap: false,
+                matched_by: "LoaderDevicePartUUID".to_string(),
+            },
+        };
+        nvme_status.apply_mmc_bootstrap_opt_in(true);
+        assert!(!nvme_status.proven_esp().unwrap().is_usb_bootstrap);
     }
 
     #[test]

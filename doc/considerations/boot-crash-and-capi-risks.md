@@ -176,13 +176,12 @@ Original pre-spike notes retained for context:
     (`/proc/vmcore` summary, `pstore`/ramoops, last dmesg, network status, disk
     health)?
 
-### 5. EFI-Only Uniformity on `arm64` Platforms (Initial Test Target: Raspberry Pi 5)
+### 5. EFI-Only Uniformity on `arm64` Platforms (Initial Test Target: Raspberry Pi 5) — Resolved in Phase 0
 
-> **Status: Research complete (Leaning U-Boot UEFI), hardware validation next** — see [ARM64 UEFI Bring-Up Feasibility (RPi 5 & DGX Spark)](arm64-rpi5-uefi-feasibility.md) and [RPi 5 Bring-Up Plan](../plans/2026-12-10-rpi5-uefi-bringup.md).
+> **Status: Resolved** in `liferaft-arch-arm64` (→ [ADR-0003](../decisions/ADR-0003-arm64-uefi-and-rpi5-boot-strategy.md)) — see [Raspberry Pi 5 UEFI Bring-Up Spike Report](../development/2026-12-10-rpi5-uefi-spike.md) and [ARM64 UEFI Bring-Up Feasibility](arm64-rpi5-uefi-feasibility.md).
 >
-> - **Firmware leaning:** Upstream **U-Boot `v2026.10`** (`rpi_arm64_defconfig` + `CONFIG_NVME_PCI=y` / `CONFIG_BOOTMETH_EFILOADER=y`) already includes BCM2712 PCIe inbound DMA translation in `drivers/pci/pcie_brcmstb.c`, supports both C1 and D0 silicon, aligns with Talos (`siderolabs/sbc-raspberrypi v0.3.0`), and launches `EFI/BOOT/BOOTAA64.EFI` (`systemd-boot`) -> Type #2 UKI cleanly. EDK2 `rpi5-uefi` forks (`worproject` archived, `farjanatech` 404, `eotics-com` active) lack EEPROM NVRAM, have partial ACPI quirks, and hard-code firmware serial output to the 3-pin JST-SH debug header (`UART10`).
-> - **Kernel leaning:** Stock Debian Trixie 6.12 lacks RPi 5 BCM2712/RP1 support, and mainline Linux through `7.3` lacks RP1 `UART0` DT nodes (GPIO 8/10 `ttyAMA0`). First hardware bring-up uses custom `raspberrypi/linux` (`rpi-6.12.y`, `4K` pages + `VA_BITS=48` + `EFI_STUB` + `KEXEC_FILE` + `CRASH_DUMP`) with `config.txt` configured for GPIO 6/8/10 `ttyAMA0`; physical `kexec` and `kexec -p` validation on silicon is next.
-> - **NVIDIA DGX Spark (GB10):** Native UEFI + ACPI + SMBIOS (Secure Boot on by default); a 4 KB `VA_BITS=48` `liferaft` UKI with `mlx5_core` + `nvme` can boot natively and `kexec` into either 4 KB or 64 KB Ubuntu DGX OS kernels.
+> - **Verified on physical 16 GiB RPi 5 (BCM2712 D0) + Lexar NM620 1TB NVMe HAT:** Upstream **U-Boot `v2026.10`** (with `tools/builder/patch-uboot-rpi5.py` for BCM2712 NVMe inbound DMA + RP1 PCIe skip) -> `systemd-boot` -> `liferaft-rpi5-dev.efi` (`22.4 MiB`, Ethernet-only, `4K` + `VA_BITS=48` `raspberrypi/linux` `6.12.121-v8-4k+`) passed microSD-to-NVMe auto-install, **SD-less NVMe cold boot**, 4-core `SYS_kexec_file_load` (`ONLINE_CPUS=0-3` via `nr_cpus=1` BMC UKI workaround for stock EEPROM BL31 PSCI `CPU_OFF`), and zero-touch `liferaft-preinit` + `KEXEC_FILE_ON_CRASH` recovery inside `crashkernel=512M` (with `tools/builder/patch-kernel-rpi5.py` fixing `rp1.c` crash-shutdown NULL dereference) yielding a valid 15.5 GiB ELF `/proc/vmcore`, live `:8443` API, dev SSH, and clean `POST /v1/power/reset`.
+> - **NVIDIA DGX Spark (GB10):** Native UEFI + ACPI + SMBIOS; covered by the generic `4K` + `VA_BITS=48` `arm64` UKI design in [ADR-0003](../decisions/ADR-0003-arm64-uefi-and-rpi5-boot-strategy.md) (physical silicon validation deferred until hardware access).
 
 ### 6. Self-Managing CAPI + Tinkerbell (`CAPT`) + Talos
 
@@ -216,17 +215,14 @@ Original pre-spike notes retained for context:
 - **Boot & storage model:** EFI-only, GRUB-less, OS-agnostic iPXE fronting +
   generic LVM partitioning template (proposed in
   [ADR-0002](../decisions/ADR-0002-efi-only-grubless-os-agnostic-boot-and-lvm.md)).
-- **Open empirical choices:** Rufio Redfish shim vs native `rpc` webhook
-  (`liferaft-arch-capi`) and RPi 5 UEFI firmware viability across BCM2712
-  C1/D0 boards (`liferaft-arch-arm64`).
+- **ARM64 / Raspberry Pi 5 boot strategy:** Upstream U-Boot UEFI + 4K/`VA_BITS=48`
+  kernel + `nr_cpus=1` BMC UKI + `crashkernel=512M` (accepted in
+  [ADR-0003](../decisions/ADR-0003-arm64-uefi-and-rpi5-boot-strategy.md)).
+- **Open empirical choice:** Rufio Redfish shim vs native `rpc` webhook
+  (`liferaft-arch-capi`).
 
 ## Open Questions
 
-- Can maintained EDK2 `rpi5-uefi` forks (e.g., `farjanatech/rpi5-uefi`) or
-  U-Boot UEFI reliably run EFI-only `liferaft` + `kexec` + `crashkernel=` on
-  Raspberry Pi 5 (C1 and D0 silicon) with NVMe, and what generic `arm64` kernel
-  config / firmware defaults should ship out of the box?
-  *(Queued in `liferaft-arch-arm64`.)*
 - Should the Tinkerbell Rufio bridge expose a portable Redfish shim or Rufio's
   native HMAC-signed `rpc` webhook? *(Queued in `liferaft-arch-capi`.)*
 

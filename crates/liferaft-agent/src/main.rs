@@ -258,7 +258,7 @@ fn main() {
             .map(|v| v == "crash")
             .unwrap_or(false);
 
-    let boot_media: BootMediaStatus = if crash_mode {
+    let mut boot_media: BootMediaStatus = if crash_mode {
         BootMediaStatus::CrashRecovery {
             reason: "node booted into crash-recovery kernel".to_string(),
         }
@@ -306,6 +306,16 @@ fn main() {
             }
         })
         .unwrap_or_default();
+
+    let mmc_bootstrap = esp_cfg.mmc_bootstrap.unwrap_or_else(|| {
+        params
+            .get("liferaft.mmc_bootstrap")
+            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            .unwrap_or(false)
+    });
+    if !crash_mode {
+        boot_media.apply_mmc_bootstrap_opt_in(mmc_bootstrap);
+    }
 
     let proven_esp = boot_media.proven_esp();
     let is_usb_bootstrap = proven_esp.map(|e| e.is_usb_bootstrap).unwrap_or(false);
@@ -869,11 +879,16 @@ fn run_usb_installer(
 
     let existing_summary = describe_existing_disk_contents(&state, &target_disk);
     let assets_summary = format!(
-        "{} files (pki={}, wifi={}, ssh-keys={})",
+        "{} files (pki={}, wifi={}, ssh-keys={}, board-fw={})",
         assets.digests.len(),
         if assets.pki_present { "yes" } else { "no" },
         if assets.wifi_present { "yes" } else { "no" },
         if assets.authorized_keys_present {
+            "yes"
+        } else {
+            "no"
+        },
+        if assets.board_firmware_present {
             "yes"
         } else {
             "no"
@@ -942,23 +957,30 @@ fn run_usb_installer(
                 .raw_sha256
                 .as_deref()
                 .unwrap_or("unavailable");
+            let remove_media_hint =
+                if source_esp.transport == liferaft_core::esp::DiskTransport::Mmc {
+                    "(Remove microSD card so firmware boots directly from NVMe)"
+                } else {
+                    "(Unplug USB stick if UEFI boots USB before NVMe)"
+                };
             write_console(&format!(
                 concat!(
                     "[3/3] Install VERIFIED!\n\n",
                     "############################################################\n",
-                    "#         LIFERAFT USB INSTALL COMPLETE  [VERIFIED]        #\n",
+                    "#       LIFERAFT BOOTSTRAP INSTALL COMPLETE [VERIFIED]     #\n",
                     "############################################################\n",
                     "  Installed : {esp} on {disk}\n",
                     "  ESP SHA256: {sha}\n",
                     "  Files     : {count} verified (SHA-256 match)\n",
                     "  Next      : Auto-rebooting into {disk} in 5s...\n",
-                    "              (Unplug USB stick if UEFI boots USB before NVMe)\n",
+                    "              {hint}\n",
                     "############################################################\n",
                 ),
                 esp = report.target_esp_part_path,
                 disk = report.target_disk,
                 sha = esp_sha,
                 count = report.verified_files.len(),
+                hint = remove_media_hint,
             ));
             println!(
                 "[LIFERAFT] USB_INSTALL_COMPLETE target={} esp={} esp_sha256={} files={}",
