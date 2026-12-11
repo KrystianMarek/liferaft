@@ -224,6 +224,8 @@ components:
           type: string
         useDefaultIpxeUrl:
           type: boolean
+        dtbUrl:
+          type: string
         fallbackToLocal:
           type: boolean
         local:
@@ -255,6 +257,8 @@ components:
           type: array
           items:
             type: string
+        dtbUrl:
+          type: string
         cmdline:
           type: string
         extraCmdline:
@@ -263,6 +267,9 @@ components:
           type: string
           pattern: '^[0-9a-fA-F]{64}$'
         expectedUkiSha256:
+          type: string
+          pattern: '^[0-9a-fA-F]{64}$'
+        expectedDtbSha256:
           type: string
           pattern: '^[0-9a-fA-F]{64}$'
         signatureBase64:

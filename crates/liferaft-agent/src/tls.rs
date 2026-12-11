@@ -109,6 +109,9 @@ pub fn discover_tls_bundle(
 
 /// Build a strict mTLS `rustls::ServerConfig` backed by the `ring` crypto provider.
 /// Clients MUST present a valid certificate chaining to `ca_pem`.
+// `rustls 0.23.48+` deprecates `ring::default_provider()` due to lack of post-quantum
+// key exchange, but `ring` is retained intentionally so static musl UKI cross-builds
+// for x86_64/aarch64 avoid CMake/bindgen toolchains (`aws-lc-rs`).
 #[allow(deprecated)]
 pub(crate) fn ring_crypto_provider() -> Arc<rustls::crypto::CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())

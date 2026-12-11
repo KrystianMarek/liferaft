@@ -318,8 +318,14 @@ devices {
 }
 LVMCONF
 
-    # Copy storage management binaries (GPT, LVM2, ext4, xfs, FAT32 ESP) + kexec (for --dtb loads) + shared libs
-    for tool in lvm sgdisk mke2fs e2fsck resize2fs dumpe2fs mkfs.xfs xfs_growfs mkfs.vfat kexec; do
+    # Copy storage management binaries (GPT, LVM2, ext4, xfs, FAT32 ESP) + shared libs.
+    # On non-aarch64 hosts, also bundle kexec-tools for external --dtb fallback; aarch64
+    # uses native Rust SYS_kexec_load in liferaft-core exclusively.
+    tools_to_copy="lvm sgdisk mke2fs e2fsck resize2fs dumpe2fs mkfs.xfs xfs_growfs mkfs.vfat"
+    if [ "${ARCH}" != "aarch64" ]; then
+      tools_to_copy="${tools_to_copy} kexec"
+    fi
+    for tool in ${tools_to_copy}; do
       src="$(command -v "${tool}")"
       cp -fL "${src}" "${ROOTFS}/sbin/${tool}"
       chmod 0755 "${ROOTFS}/sbin/${tool}"

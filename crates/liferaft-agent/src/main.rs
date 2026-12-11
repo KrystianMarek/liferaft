@@ -5393,8 +5393,8 @@ spec:
         // 1) Parse openapi.yaml and verify every endpoint & every API_ERROR_CODES entry is documented.
         let openapi_raw = std::fs::read_to_string(api_dir.join("openapi.yaml"))
             .expect("api/v1/openapi.yaml must exist");
-        let openapi: serde_yaml::Value =
-            serde_yaml::from_str(&openapi_raw).expect("openapi.yaml must be valid YAML");
+        let openapi: serde_yaml_ng::Value =
+            serde_yaml_ng::from_str(&openapi_raw).expect("openapi.yaml must be valid YAML");
         assert_eq!(openapi["openapi"].as_str(), Some("3.1.0"));
 
         let dummy_status = AgentStatus {
@@ -5422,12 +5422,12 @@ spec:
             let path = ep["path"].as_str().unwrap();
             let method = ep["method"].as_str().unwrap().to_ascii_lowercase();
             let path_obj = openapi_paths
-                .get(serde_yaml::Value::String(path.to_string()))
+                .get(serde_yaml_ng::Value::String(path.to_string()))
                 .unwrap_or_else(|| panic!("openapi.yaml missing path {path}"));
             assert!(
                 path_obj
                     .as_mapping()
-                    .and_then(|m| m.get(serde_yaml::Value::String(method.clone())))
+                    .and_then(|m| m.get(serde_yaml_ng::Value::String(method.clone())))
                     .is_some(),
                 "openapi.yaml missing method {method} on {path}"
             );
@@ -5483,6 +5483,42 @@ spec:
         parsed_bt
             .validate("x86_64")
             .expect("valid boot-target fixture must pass schema validation");
+
+        let valid_dtb_bt =
+            std::fs::read_to_string(fixtures.join("boot-target.valid-dtb.json")).unwrap();
+        let parsed_dtb_bt: BootTargetManifest =
+            serde_json::from_str(&valid_dtb_bt).expect("valid DTB boot-target fixture must parse");
+        parsed_dtb_bt
+            .validate("aarch64")
+            .expect("valid DTB boot-target fixture must pass schema validation");
+        assert!(parsed_dtb_bt.dtb.is_some(), "DTB fixture must populate dtb");
+
+        // Lockstep check: DTB fields exist in JSON Schema and OpenAPI schemas.
+        let bt_schema: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(api_dir.join("schemas/boot-target.v1alpha1.schema.json"))
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(
+            bt_schema["properties"]["dtb"].is_object(),
+            "boot-target.v1alpha1.schema.json must document dtb"
+        );
+        let kexec_props = openapi["components"]["schemas"]["KexecRequest"]["properties"]
+            .as_mapping()
+            .expect("KexecRequest properties");
+        assert!(
+            kexec_props.contains_key(serde_yaml_ng::Value::String("dtbUrl".to_string())),
+            "openapi.yaml KexecRequest must document dtbUrl"
+        );
+        let stage_props = openapi["components"]["schemas"]["StageBootTargetRequest"]["properties"]
+            .as_mapping()
+            .expect("StageBootTargetRequest properties");
+        for field in ["dtbUrl", "expectedDtbSha256"] {
+            assert!(
+                stage_props.contains_key(serde_yaml_ng::Value::String(field.to_string())),
+                "openapi.yaml StageBootTargetRequest must document {field}"
+            );
+        }
         let invalid_bt =
             std::fs::read_to_string(fixtures.join("boot-target.invalid-unknown-field.json"))
                 .unwrap();

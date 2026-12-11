@@ -32,6 +32,9 @@
       "type": "array",
       "items": { "$ref": "#/$defs/artifactRef" }
     },
+    "dtb": {
+      "$ref": "#/$defs/artifactRef"
+    },
     "cmdline": {
       "type": "string"
     },

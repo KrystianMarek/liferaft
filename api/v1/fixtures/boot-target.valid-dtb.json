@@ -1,0 +1,21 @@
+{
+  "apiVersion": "liferaft.io/v1alpha1",
+  "kind": "BootTarget",
+  "name": "talos-rpi5-arm64",
+  "arch": "aarch64",
+  "kernel": {
+    "path": "vmlinuz",
+    "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  },
+  "initrds": [
+    {
+      "path": "initramfs.xz",
+      "sha256": "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+    }
+  ],
+  "dtb": {
+    "path": "bcm2712-rpi-5-b.dtb",
+    "sha256": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
+  },
+  "cmdline": "console=ttyAMA0,115200 talos.platform=metal"
+}
