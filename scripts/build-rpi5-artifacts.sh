@@ -3,7 +3,7 @@ set -euo pipefail
 
 # Build and cache Raspberry Pi 5 EFI-only boot artifacts under .cache/rpi5/:
 #   - u-boot.bin (upstream U-Boot v2026.10, rpi_arm64_defconfig + NVMe/EFI)
-#   - vmlinuz.efi (raspberrypi/linux rpi-6.12.y, 4K pages, VA_BITS=48,
+#   - vmlinuz.efi (raspberrypi/linux rpi-6.18.y, 4K pages, VA_BITS=48,
 #                  EFI_STUB + EFI_ZBOOT, KEXEC_FILE, CRASH_DUMP, DM_MOD, RP1/MACB/NVMe)
 #   - kver (kernel release string)
 #   - modules/lib/modules/<kver>/... (stripped loadable modules)
@@ -43,7 +43,7 @@ while [ "$#" -gt 0 ]; do
 done
 
 UBOOT_REF="${RPI5_UBOOT_REF:-v2026.10}"
-LINUX_BRANCH="${RPI5_LINUX_BRANCH:-rpi-6.12.y}"
+LINUX_BRANCH="${RPI5_LINUX_BRANCH:-rpi-6.18.y}"
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CACHE_DIR="${REPO_ROOT}/.cache/rpi5"
@@ -153,7 +153,7 @@ docker run --rm \
     fi
 
     cd /src-cache/linux
-    git checkout -- drivers/mfd/rp1.c 2>/dev/null || true
+    git checkout -- drivers/mfd/rp1.c drivers/misc/rp1/rp1_pci.c 2>/dev/null || true
     python3 /workspace/tools/builder/patch-kernel-rpi5.py
 
     if [ "${KERNEL_ONLY}" = "1" ] && [ -f .config ]; then
@@ -286,6 +286,8 @@ docker run --rm \
       "CONFIG_CRASH_DUMP=y" \
       "CONFIG_PROC_VMCORE=y" \
       "CONFIG_BLK_DEV_DM=y" \
+      "CONFIG_MFD_RP1=y" \
+      "CONFIG_MISC_RP1=y" \
       "CONFIG_SERIAL_AMBA_PL011_CONSOLE=y" \
       "CONFIG_MACB=y" \
       "CONFIG_BLK_DEV_NVME=y"; do

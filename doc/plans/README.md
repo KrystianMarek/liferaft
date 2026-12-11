@@ -26,6 +26,7 @@ This directory contains implementation plans, feature roadmaps, and design docum
 | [2026-12-10-per-target-dtb-kexec.md](2026-12-10-per-target-dtb-kexec.md) | Per-target Device Tree (`dtb`) `kexec_load` support with live FDT board-property merge & RPi 5 CaptainOS kernel parity (`liferaft-per-target-dtb`) | Complete | 2026-12-10 |
 | [2026-12-11-ai-assisted-engineering-integration.md](2026-12-11-ai-assisted-engineering-integration.md) | Integrate `ai-assisted-engineering` (`factory-gate` v0.2.0) policy-as-code verification, workspace `llvm-cov`, threat model & isolated R2 container CI (`liferaft-eng-baseline`) | Complete | 2026-12-11 |
 | [2026-12-11-codebase-audit-and-refinement.md](2026-12-11-codebase-audit-and-refinement.md) | CodeGraph-driven codebase refinement: decompose `liferaft-agent/src/main.rs` & oversized `liferaft-core` fns, eliminate PID 1 `.unwrap()` panics, wrap/document `unsafe`, close test gaps & clean up build/QEMU scripts (`liferaft-refine`) | Complete | 2026-12-11 |
+| [2026-12-11-rpi5-crashkernel-rp1-nexus.md](2026-12-11-rpi5-crashkernel-rp1-nexus.md) | Upgrade RPi 5 UKI kernel to `rpi-6.18.y` with dual `CONFIG_MFD_RP1` + `CONFIG_MISC_RP1` (`rp1_nexus`) runtime handoff & `liferaft-crashloader` `clk_ignore_unused` fix (`liferaft-rpi5-talos-crash-drill`) | Complete | 2026-12-11 |
 
 Status vocabulary: `Planning` → `Approved` → `Active` → `Complete` / `Superseded` / `Parked` / `Disabled`.
 

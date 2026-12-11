@@ -20,7 +20,6 @@ Phase 0 leftover (parent epic `liferaft-arch`, still open, 5/6 children closed):
 
 Ready, not part of Phase 0:
 
-- `liferaft-rpi5-talos-crash-drill` (P1 task, discovered from `liferaft-rpi5-talos-kexec`) — physical RPi 5 kernel panic recovery drill from running `6.18.65-talos` (`rp1_pci.c`) into crash-mode `liferaft` (`/proc/vmcore`, RP1 `eth0`, `ttyAMA0`, NVMe/ESP, clean `POST /v1/power/reset`).
 - `liferaft-rpi5-prod-uki` (P1 task, discovered from `liferaft-rpi5-talos-kexec`) — build, verify, and roll out production `liferaft-rpi5-prod.efi` (mTLS `:8443` only, no dev SSH/API, `LIFERAFT_WAIT=0`) and verify crash UKI PE signing behavior; coordinates with `liferaft-uki-upgrade` and T490s migration off `soft-bmc@3de7cd5`.
 - `liferaft-arm64-kexec-uefi-smbios` (P2 bug, discovered from `liferaft-rpi5-talos-kexec`) — preserve `/chosen/linux,uefi-*` across native `arm64` `SYS_kexec_load` so kexec'd Talos populates `/sys/firmware/dmi/tables` and `hardware.SystemInfoController` stops logging `open /dev/mem: no such file or directory`. See [arm64-kexec-and-fdt.md](architecture/arm64-kexec-and-fdt.md#known-limitations--active-follow-ups).
 - `liferaft-arm64-fdt-kaslr-seed` (P2 feature, discovered from `liferaft-rpi5-talos-kexec`) — inject fresh random `/chosen/kaslr-seed` and `/chosen/rng-seed` during `fdt.rs` `kexec` merge so `6.18.65-talos` enables KASLR and early entropy.
@@ -33,6 +32,8 @@ Ready, not part of Phase 0:
 `bd status` on 2026-12-11: 59 issues, 18 open, 0 in progress, 4 blocked, 41 closed, 14 ready.
 
 ## Done Recently
+
+- Completed `liferaft-rpi5-talos-crash-drill` (report: [2026-12-11-rpi5-talos-crash-drill.md](development/2026-12-11-rpi5-talos-crash-drill.md), plan: [2026-12-11-rpi5-crashkernel-rp1-nexus.md](plans/2026-12-11-rpi5-crashkernel-rp1-nexus.md)): upgraded the RPi 5 UKI kernel to `rpi-6.18.y` (`6.18.67-v8-4k+`) with dual `CONFIG_MFD_RP1=y` + `CONFIG_MISC_RP1=y` runtime `rp1_nexus` DT handoff + kdump NULL guards and `liferaft-crashloader` `adjust_cmdline_for_dtb()` (`clk_ignore_unused`), passing the live physical RPi 5 `6.18.65-talos` `sysrq c` crash drill end-to-end (13.5 s boot into crash mode, `16,713,920,512`-byte valid ELF64 `/proc/vmcore`, `:8443` API + SSH, zero ESP writes, and hands-free `POST :8443/v1/power/reset` recovery to healthy `talos-lab`).
 
 - Completed `liferaft-eng-baseline` (`961195b`, plan: [2026-12-11-ai-assisted-engineering-integration.md](plans/2026-12-11-ai-assisted-engineering-integration.md)) and `liferaft-refine` (all 6 subtasks, plan: [2026-12-11-codebase-audit-and-refinement.md](plans/2026-12-11-codebase-audit-and-refinement.md)):
   - Integrated `factory-gate` `v0.2.0` (`AGENTS.engineering.md`, `THREAT_MODEL.md`, `mise.toml`, `gate.toml`, `policy.toml` with `55.0%` floor, `scripts/coverage.sh`, `scripts/run-factory-gate.sh`, `factory_gate_suite.rs`, `ci/{Containerfile,container-prepare.sh,verify-isolated.sh}`, `.forgejo/workflows/ci.yml`).

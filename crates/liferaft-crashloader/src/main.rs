@@ -4,7 +4,8 @@ use liferaft_core::esp::{
     unmount_path,
 };
 use liferaft_core::kexec::{
-    build_crash_cmdline, crash_reserved_bytes, is_crash_kernel_loaded, kexec_file_load_crash,
+    adjust_cmdline_for_dtb, build_crash_cmdline, crash_reserved_bytes, is_crash_kernel_loaded,
+    kexec_file_load_crash,
 };
 use liferaft_core::uki::extract_uki;
 use serde::Serialize;
@@ -306,7 +307,9 @@ fn arm_from_uki(uki_path: &Path, reserved: u64, args: &Args) -> Result<(), Strin
     let uki = extract_uki(&pe_bytes).map_err(|e| format!("failed to extract UKI: {e}"))?;
 
     let extra_refs: Vec<&str> = args.extra_cmdline.iter().map(String::as_str).collect();
-    let crash_cmdline = build_crash_cmdline(&uki.cmdline, &extra_refs);
+    let live_fdt = std::fs::read("/sys/firmware/fdt").ok();
+    let crash_cmdline =
+        build_effective_crash_cmdline(&uki.cmdline, &extra_refs, live_fdt.as_deref());
 
     let source_cmdline = std::fs::read_to_string("/proc/cmdline")
         .unwrap_or_default()
@@ -343,6 +346,18 @@ fn arm_from_uki(uki_path: &Path, reserved: u64, args: &Args) -> Result<(), Strin
         crash_cmdline
     );
     Ok(())
+}
+
+fn build_effective_crash_cmdline(
+    uki_cmdline: &str,
+    extra_args: &[&str],
+    live_fdt: Option<&[u8]>,
+) -> String {
+    let base = build_crash_cmdline(uki_cmdline, extra_args);
+    match live_fdt {
+        Some(fdt) => adjust_cmdline_for_dtb(&base, fdt),
+        None => base,
+    }
 }
 
 fn build_crash_context_bytes(
@@ -592,5 +607,100 @@ mod tests {
         let err = arm_from_uki(&bogus, 512 * 1024 * 1024, &args).unwrap_err();
         let _ = std::fs::remove_file(&bogus);
         assert!(err.contains("failed to extract UKI"));
+    }
+
+    #[test]
+    fn effective_crash_cmdline_appends_clk_ignore_unused_for_rp1_nexus_sbsa_uart() {
+        // Without live FDT, crash cmdline is unchanged.
+        let no_fdt =
+            build_effective_crash_cmdline("console=tty0 console=ttyAMA0,115200", &[], None);
+        assert!(!no_fdt.contains("clk_ignore_unused"));
+        assert!(no_fdt.contains("liferaft.mode=crash"));
+
+        // Invalid/non-matching FDT leaves crash cmdline unchanged.
+        let non_fdt = build_effective_crash_cmdline(
+            "console=tty0 console=ttyAMA0,115200",
+            &[],
+            Some(b"nope"),
+        );
+        assert_eq!(non_fdt, no_fdt);
+
+        // Minimal FDT with rp1_nexus -> rp1 -> serial@30000 (arm,sbsa-uart, status=okay).
+        fn push_u32(buf: &mut Vec<u8>, v: u32) {
+            buf.extend_from_slice(&v.to_be_bytes());
+        }
+        fn pad4(buf: &mut Vec<u8>) {
+            while !buf.len().is_multiple_of(4) {
+                buf.push(0);
+            }
+        }
+        fn push_node_begin(buf: &mut Vec<u8>, name: &[u8]) {
+            push_u32(buf, 1); // FDT_BEGIN_NODE
+            buf.extend_from_slice(name);
+            buf.push(0);
+            pad4(buf);
+        }
+        fn push_prop(buf: &mut Vec<u8>, strings: &mut Vec<u8>, name: &[u8], val: &[u8]) {
+            let nameoff = strings.len() as u32;
+            strings.extend_from_slice(name);
+            strings.push(0);
+            push_u32(buf, 3); // FDT_PROP
+            push_u32(buf, val.len() as u32);
+            push_u32(buf, nameoff);
+            buf.extend_from_slice(val);
+            pad4(buf);
+        }
+        let mut dt_struct = Vec::new();
+        let mut dt_strings = Vec::new();
+        push_node_begin(&mut dt_struct, b"");
+        push_node_begin(&mut dt_struct, b"rp1_nexus");
+        push_node_begin(&mut dt_struct, b"rp1");
+        push_node_begin(&mut dt_struct, b"serial@30000");
+        push_prop(
+            &mut dt_struct,
+            &mut dt_strings,
+            b"compatible",
+            b"arm,sbsa-uart\0",
+        );
+        push_prop(&mut dt_struct, &mut dt_strings, b"status", b"okay\0");
+        for _ in 0..4 {
+            push_u32(&mut dt_struct, 2); // FDT_END_NODE
+        }
+        push_u32(&mut dt_struct, 9); // FDT_END
+
+        let header_size = 40u32;
+        let mem_rsvmap_size = 16u32;
+        let off_mem_rsvmap = header_size;
+        let off_dt_struct = off_mem_rsvmap + mem_rsvmap_size;
+        let off_dt_strings = off_dt_struct + dt_struct.len() as u32;
+        let totalsize = off_dt_strings + dt_strings.len() as u32;
+
+        let mut fdt = Vec::with_capacity(totalsize as usize);
+        for v in [
+            0xd00d_feed,
+            totalsize,
+            off_dt_struct,
+            off_dt_strings,
+            off_mem_rsvmap,
+            17,
+            16,
+            0,
+            dt_strings.len() as u32,
+            dt_struct.len() as u32,
+        ] {
+            push_u32(&mut fdt, v);
+        }
+        fdt.extend_from_slice(&[0u8; 16]);
+        fdt.extend_from_slice(&dt_struct);
+        fdt.extend_from_slice(&dt_strings);
+
+        let with_sbsa =
+            build_effective_crash_cmdline("console=tty0 console=ttyAMA0,115200", &[], Some(&fdt));
+        assert!(
+            with_sbsa
+                .split_whitespace()
+                .any(|t| t == "clk_ignore_unused"),
+            "expected clk_ignore_unused for rp1_nexus arm,sbsa-uart, got: {with_sbsa}"
+        );
     }
 }

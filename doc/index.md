@@ -42,6 +42,7 @@ Status: ✅ live · 🚧 stub / planned
 | [plans/2026-12-10-per-target-dtb-kexec.md](plans/2026-12-10-per-target-dtb-kexec.md) | Implementation plan (Complete) for per-target Device Tree (`dtb`) `kexec` support, live FDT merge & RPi 5 CaptainOS kernel parity (`liferaft-per-target-dtb`) | ✅ |
 | [plans/2026-12-11-ai-assisted-engineering-integration.md](plans/2026-12-11-ai-assisted-engineering-integration.md) | Implementation plan (Complete) for adopting `ai-assisted-engineering` (`factory-gate` v0.2.0), workspace `llvm-cov`, threat model & isolated R2 CI (`liferaft-eng-baseline`) | ✅ |
 | [plans/2026-12-11-codebase-audit-and-refinement.md](plans/2026-12-11-codebase-audit-and-refinement.md) | Implementation plan (Complete) for CodeGraph-driven codebase decomposition, PID 1 panic/`unsafe` hardening, test coverage & script cleanup (`liferaft-refine`) | ✅ |
+| [plans/2026-12-11-rpi5-crashkernel-rp1-nexus.md](plans/2026-12-11-rpi5-crashkernel-rp1-nexus.md) | Implementation plan (Complete) for RPi 5 `rpi-6.18.y` dual-RP1 (`rp1_nexus` + downstream) crash kernel & `liferaft-crashloader` `clk_ignore_unused` fix (`liferaft-rpi5-talos-crash-drill`) | ✅ |
 | [benchmarks/2026-12-11-coverage-baseline.md](benchmarks/2026-12-11-coverage-baseline.md) | Measured workspace `llvm-cov` coverage baseline (`58.72%` -> `62.50%` lines, `61.7%` Linux R2) and `aarch64` QEMU E2E regression summary (`liferaft-refine-test-gaps`) | ✅ |
 | [runbooks/build-usb-image.md](runbooks/build-usb-image.md) | Operational runbook: build `liferaft-usb-<profile>.img` using `scripts/build-usb.sh` defaults and overrides | ✅ |
 | [runbooks/usb-bootstrap.md](runbooks/usb-bootstrap.md) | Operational runbook: flash, boot, verify the bare-metal USB auto-installer, and upgrade Partition 1 ESP in place | ✅ |
@@ -53,6 +54,7 @@ Status: ✅ live · 🚧 stub / planned
 | [development/2026-12-07-lvm-storage-spike.md](development/2026-12-07-lvm-storage-spike.md) | Generic LVM storage template, OS positioning, safe resizing, Talos hybrid GPT+LVM E2E & UKI size delta (`liferaft-arch-lvm`) | ✅ |
 | [development/2026-12-10-rpi5-uefi-spike.md](development/2026-12-10-rpi5-uefi-spike.md) | Physical Raspberry Pi 5 EFI-only U-Boot UEFI, SD-less NVMe cold boot, 4-core `kexec`, and `crashkernel=512M` recovery (`liferaft-arch-arm64`) | ✅ |
 | [development/2026-12-10-rpi5-talos-kexec-investigation.md](development/2026-12-10-rpi5-talos-kexec-investigation.md) | Resolved hardware investigation log (Runs #1–#8C-2, Gate 5, F13 UEFI/SMBIOS `/dev/mem` root cause) for RPi 5 `kexec` -> Talos v1.14.7 (`liferaft-rpi5-talos-kexec`) | ✅ |
+| [development/2026-12-11-rpi5-talos-crash-drill.md](development/2026-12-11-rpi5-talos-crash-drill.md) | Physical RPi 5 live `6.18.65-talos` crash-kernel drill report: `mfd/rp1.c` `rp1_nexus` root cause, `rpi-6.18.y` dual-RP1 fix, 16.71 GB valid ELF `/proc/vmcore`, and hands-free recovery (`liferaft-rpi5-talos-crash-drill`) | ✅ |
 
 ## Raw sources (immutable)
 

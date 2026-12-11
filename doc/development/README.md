@@ -24,6 +24,7 @@ Descriptive kebab-case filenames (e.g., `test-strategy.md`, `dependency-upgrade-
 | [2026-12-07-lvm-storage-spike.md](2026-12-07-lvm-storage-spike.md) | Generic LVM template engine, OS positioning, safe resizing, Talos hybrid GPT+LVM E2E, and UKI size delta (`liferaft-arch-lvm`) |
 | [2026-12-10-rpi5-uefi-spike.md](2026-12-10-rpi5-uefi-spike.md) | Physical Raspberry Pi 5 EFI-only U-Boot UEFI, SD-less NVMe cold boot, 4-core `kexec`, and `crashkernel=512M` recovery (`liferaft-arch-arm64`) |
 | [2026-12-10-rpi5-talos-kexec-investigation.md](2026-12-10-rpi5-talos-kexec-investigation.md) | Investigation log & resolution (Runs #1–#8C-2 + Gate 5 hands-free reboot, `arm,sbsa-uart` console fix, Talos `pti=on` KSPP root cause, F13 UEFI/SMBIOS `/dev/mem` caveat) for RPi 5 `kexec` -> Talos `6.18.65-talos` (`liferaft-rpi5-talos-kexec`) |
+| [2026-12-11-rpi5-talos-crash-drill.md](2026-12-11-rpi5-talos-crash-drill.md) | Physical RPi 5 live `6.18.65-talos` `sysrq c` crash-kernel drill: `mfd/rp1.c` `rp1_nexus` NULL deref root cause, `rpi-6.18.y` dual-RP1 fix, and end-to-end 16.71 GB ELF `/proc/vmcore` + hands-free recovery verification (`liferaft-rpi5-talos-crash-drill`) |
 
 ## Bugs & Post-Mortems
 

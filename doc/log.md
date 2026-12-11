@@ -13,6 +13,13 @@ Timeline: `grep "^## \[" doc/log.md | head`.
 
 ---
 
+## [2026-12-11] progress | Completed `liferaft-rpi5-talos-crash-drill` (`rpi-6.18.y` dual-RP1 crash kernel verified on physical RPi 5)
+
+- Ran live physical RPi 5 (`rpi5-cp-01`, `192.168.10.127`) `sysrq c` panic drill on running Talos v1.14.7 (`6.18.65-talos`) in coordination with `home-lab` (`t14`).
+- Drill #1 uncovered a real hardware bug: Talos only enables `CONFIG_KEXEC_FILE=y`, so `KEXEC_FILE_ON_CRASH` passes Talos's upstream `6.18` `rp1_nexus` DTB into the crash kernel, causing `rpi-6.12.y` `drivers/mfd/rp1.c` to dereference `NULL` (`of_find_device_by_node(rp1_nexus)`) before `ttyAMA0` or `eth0` probes; `liferaft-crashloader` also omitted `clk_ignore_unused` for `arm,sbsa-uart`.
+- Upgraded `scripts/build-rpi5-artifacts.sh` to `rpi-6.18.y` (`6.18.67-v8-4k+`, enforcing `CONFIG_MFD_RP1=y` + `CONFIG_MISC_RP1=y` while preserving all CaptainOS containerd built-ins), patched `tools/builder/patch-kernel-rpi5.py` for runtime `rp1_nexus` handoff + kdump NULL `pcie_irqd` guards across both drivers, and updated `crates/liferaft-crashloader/src/main.rs` to apply `adjust_cmdline_for_dtb()` against `/sys/firmware/fdt`.
+- Drill #2 passed end-to-end on physical RPi 5: `6.18.65-talos` panic -> `6.18.67-v8-4k+` crash-mode `liferaft` in 13.5 s (`rp1_pci`, `ttyAMA0` `SBSA`, `eth0` `1Gbps/Full`, `16,713,920,512`-byte valid ELF64 `/proc/vmcore`, `:8443/v1/status`, `:8443/v1/diagnostics/crash`, SSH `:22`, `343 MiB` free inside `crashkernel=512M`, zero ESP writes) -> hands-free `POST :8443/v1/power/reset` recovery back to healthy `talos-lab`. Published [doc/development/2026-12-11-rpi5-talos-crash-drill.md](development/2026-12-11-rpi5-talos-crash-drill.md) and marked [doc/plans/2026-12-11-rpi5-crashkernel-rp1-nexus.md](plans/2026-12-11-rpi5-crashkernel-rp1-nexus.md) `Complete`.
+
 ## [2026-12-11] progress | Completed `liferaft-eng-baseline` & `liferaft-refine` (factory-gate R2, module decomposition, PID 1 safety & coverage baseline)
 
 - Completed **Epic 1 (`liferaft-eng-baseline`, `961195b`)**: integrated `factory-gate` `v0.2.0` (`AGENTS.engineering.md`, `THREAT_MODEL.md`, `mise.toml`, `gate.toml`, `policy.toml` with `55.0%` coverage floor, `scripts/coverage.sh`, `scripts/run-factory-gate.sh`, `factory_gate_suite.rs` in `liferaft-core` and `liferaft-agent`, `ci/{Containerfile,container-prepare.sh,verify-isolated.sh}`, `.forgejo/workflows/ci.yml`, `Makefile` targets) and marked [doc/plans/2026-12-11-ai-assisted-engineering-integration.md](plans/2026-12-11-ai-assisted-engineering-integration.md) `Complete`.
