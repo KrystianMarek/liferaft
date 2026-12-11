@@ -27,7 +27,7 @@ flowchart TB
     READY -. "kernel panic" .-> CRASH["liferaft crash mode (/proc/vmcore + :8443)"]
 ```
 
-Measured hands-free cold boot time (Gate 5): **~33 s** from power-on / reset through U-Boot NVMe UEFI -> `liferaft` Smee `403` -> `LIFERAFT-BOOT` local fallback -> `6.18.65-talos` `machine is running and ready` (`kubelet` healthy, `192.168.10.127:50000` live, GPIO 14/15 `ttyAMA0` streaming, crashkernel armed).
+Measured hands-free cold boot time (Gate 5): **~33 s** from power-on / reset through U-Boot NVMe UEFI -> `liferaft` Smee `403` -> `LIFERAFT-BOOT` local fallback -> `6.18.65-talos` `machine is running and ready` (`kubelet` healthy, `192.168.10.127:50000` live, GPIO 14/15 `ttyAMA0` streaming, `kexec_crash_loaded=1` with `512M` reserved). Validated end-to-end in `home-lab` Phase 2 via full clean-wipe CAPT reprovisioning into a live mixed-arch CAPI/Talos control plane (`rpi5-cp-01`, VIP `192.168.10.250:6443`, `thinkpad-t490s` `amd64` worker).
 
 ---
 
@@ -122,6 +122,12 @@ Getting live serial output on the 40-pin GPIO header (pins 6/8/10 -> RP1 `UART0`
   - **Degraded / blocked features:** `talosctl get systeminformations` / `processors` / `memorymodules` remain empty (early return before `procfs` fallback), console dashboard hardware fields stay blank, `metal` `PlatformMetadata.InstanceID` is unset, and features requiring `SystemInformation` (**SideroLink/Omni** and **nodeID-based disk encryption**) cannot operate.
 - **Tracked fix (`bd` `liferaft-arm64-kexec-uefi-smbios`):** Investigate preserving `/chosen/linux,uefi-*` across native `arm64` `SYS_kexec_load` (matching Linux's `drivers/of/kexec.c` and `efi-init.c:271-272` `memblock_reserve`), ensuring `plan_arm64_kexec_layout()` avoids U-Boot reserved EFI/SMBIOS ranges and validating `efi_init()` -> `reserve_regions()` on physical RPi 5.
 
+### Other Active Follow-Ups & Invariants (Synced with `home-lab` Phase 2)
+
+- **Physical RPi 5 `6.18.65-talos` crashkernel panic drill (`liferaft-rpi5-talos-crash-drill`, P1):** `kexec_crash_loaded=1` (`536870912` bytes / `512M`) is verified armed on live `rpi5-cp-01`, but a live panic drill from upstream `6.18.65-talos` (`rp1_pci.c`) into crash-mode `liferaft` (verifying RP1 `eth0`, `ttyAMA0`, NVMe/ESP, `/proc/vmcore`, and `POST /v1/power/reset`) has not yet been executed (Gate 3 tested `rpi-6.12.y` only).
+- **RPi 5 production mTLS UKI & PE signing check (`liferaft-rpi5-prod-uki`, P1):** `rpi5-cp-01` currently runs `liferaft-rpi5-dev.efi` (`LIFERAFT_ALLOW_INSECURE_DEV_API=1`, dev SSH) and logs `PEFILE: Unsigned PE binary` when `liferaft-preinit` arms the crash UKI. Building, staging PKI for, and rolling out `liferaft-rpi5-prod.efi` (mTLS `:8443` only, no SSH, `LIFERAFT_WAIT=0`) plus verifying PE signing behavior is tracked in `liferaft-rpi5-prod-uki` (coordinated with `liferaft-uki-upgrade`).
+- **Fresh `/chosen/kaslr-seed` and `/chosen/rng-seed` (`liferaft-arm64-fdt-kaslr-seed`, P2):** `patch_chosen_for_kexec()` currently strips stale `kaslr-seed` without generating a fresh random seed, so kexec'd `6.18.65-talos` logs `KASLR disabled due to lack of seed`.
+- **CaptainOS kernel built-ins invariant (`scripts/build-rpi5-artifacts.sh:241-262`):** Until `liferaft-native-tink-agent` eliminates the CaptainOS `kexec` hop, `home-lab` CAPT provisioning depends on `.cache/rpi5/vmlinuz.efi` built with built-in containerd features (`CONFIG_SQUASHFS`, `CONFIG_OVERLAY_FS`, `CONFIG_FUSE_FS`, `CONFIG_VETH`, `CONFIG_BRIDGE`, `CONFIG_BRIDGE_NETFILTER`, `CONFIG_NF_TABLES`, `CONFIG_NF_NAT`, `CONFIG_IP_NF_IPTABLES`, `CONFIG_NETFILTER_XT_*`, cgroups) because stock CaptainOS `v0.1.0` `arm64` lacks BCM2712/RP1 drivers. Keep these options intact until `liferaft-native-tink-agent` lands.
 ---
 
 ## References
@@ -132,4 +138,4 @@ Getting live serial output on the 40-pin GPIO header (pins 6/8/10 -> RP1 `UART0`
 - [Investigation Log: RPi 5 `kexec` -> Talos v1.14.7 (`6.18.65-talos`)](../development/2026-12-10-rpi5-talos-kexec-investigation.md)
 - [Plan: Per-Target Device Tree (`dtb`) `kexec` Support](../plans/2026-12-10-per-target-dtb-kexec.md)
 - Source modules: `crates/liferaft-core/src/fdt.rs`, `crates/liferaft-core/src/kexec.rs`, `crates/liferaft-core/src/boot_target.rs`, `crates/liferaft-agent/src/boot.rs`, `tools/builder/patch-uboot-rpi5.py`, `tools/builder/patch-kernel-rpi5.py`
-- `bd` tickets: `liferaft-arch-arm64` (closed), `liferaft-per-target-dtb` (closed), `liferaft-rpi5-talos-kexec` (closed), `liferaft-arm64-kexec-uefi-smbios` (open)
+- `bd` tickets: `liferaft-arch-arm64` (closed), `liferaft-per-target-dtb` (closed), `liferaft-rpi5-talos-kexec` (closed); open follow-ups: `liferaft-rpi5-talos-crash-drill` (P1), `liferaft-rpi5-prod-uki` (P1), `liferaft-arm64-kexec-uefi-smbios` (P2), `liferaft-arm64-fdt-kaslr-seed` (P2), `liferaft-native-tink-agent` (P2)

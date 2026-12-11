@@ -55,8 +55,9 @@ ThinkPad T490s (`x86_64`), and on a physical 16 GiB Raspberry Pi 5 (`arm64`):
 
 ## Not done yet
 
-- Preserve UEFI/SMBIOS tables across `arm64` `SYS_kexec_load` to resolve Talos
-  `hardware.SystemInfoController` `/dev/mem` warning (`liferaft-arm64-kexec-uefi-smbios`).
+- Physical RPi 5 `6.18.65-talos` crashkernel panic recovery drill (`liferaft-rpi5-talos-crash-drill`).
+- RPi 5 production mTLS UKI rollout (`liferaft-rpi5-prod-uki`) and verified in-place UKI upgrade (`liferaft-uki-upgrade`).
+- Preserve UEFI/SMBIOS tables (`liferaft-arm64-kexec-uefi-smbios`) and inject fresh `/chosen/kaslr-seed` + `rng-seed` (`liferaft-arm64-fdt-kaslr-seed`) across `arm64` `SYS_kexec_load`.
 - CAPI + Tinkerbell + Talos BMC surface and cold-start design (`liferaft-arch-capi`).
 - Native CaptainOS / `tink-agent` compatibility investigation (`liferaft-native-tink-agent`).
 - Promoting proposed ADR-0001 and ADR-0002, and writing the Phase 1 plan.

@@ -68,7 +68,10 @@ Epic: `liferaft-arch`
 
 ### Follow-on (filed, not started)
 
+- [ ] `liferaft-rpi5-talos-crash-drill` (P1) — verify live `6.18.65-talos` panic -> crash-mode `liferaft` -> `/proc/vmcore` + clean reset on physical RPi 5.
+- [ ] `liferaft-rpi5-prod-uki` (P1) — build and roll out production mTLS `liferaft-rpi5-prod.efi` (no dev SSH/API) and check crash UKI PE signing.
 - [ ] `liferaft-arm64-kexec-uefi-smbios` — preserve `/chosen/linux,uefi-*` across native `arm64` `SYS_kexec_load` so kexec'd Talos exposes `/sys/firmware/dmi/tables` and `hardware.SystemInfoController` succeeds cleanly.
+- [ ] `liferaft-arm64-fdt-kaslr-seed` — inject fresh `/chosen/kaslr-seed` and `/chosen/rng-seed` during `fdt.rs` `kexec` merge.
 - [ ] `liferaft-native-tink-agent` — investigate native CaptainOS / `tink-agent` compatibility inside `liferaft` to eliminate the CaptainOS `kexec` hop.
 - [ ] `liferaft-usb-preflight` — network and hardware gate before a destructive USB flash, plus a non-destructive discovery boot.
 - [ ] `liferaft-controller` — controller check-in boot mode (research, then client, then home-lab integration).

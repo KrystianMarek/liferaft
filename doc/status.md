@@ -20,14 +20,17 @@ Phase 0 leftover (parent epic `liferaft-arch`, still open, 5/6 children closed):
 
 Ready, not part of Phase 0:
 
+- `liferaft-rpi5-talos-crash-drill` (P1 task, discovered from `liferaft-rpi5-talos-kexec`) — physical RPi 5 kernel panic recovery drill from running `6.18.65-talos` (`rp1_pci.c`) into crash-mode `liferaft` (`/proc/vmcore`, RP1 `eth0`, `ttyAMA0`, NVMe/ESP, clean `POST /v1/power/reset`).
+- `liferaft-rpi5-prod-uki` (P1 task, discovered from `liferaft-rpi5-talos-kexec`) — build, verify, and roll out production `liferaft-rpi5-prod.efi` (mTLS `:8443` only, no dev SSH/API, `LIFERAFT_WAIT=0`) and verify crash UKI PE signing behavior; coordinates with `liferaft-uki-upgrade` and T490s migration off `soft-bmc@3de7cd5`.
 - `liferaft-arm64-kexec-uefi-smbios` (P2 bug, discovered from `liferaft-rpi5-talos-kexec`) — preserve `/chosen/linux,uefi-*` across native `arm64` `SYS_kexec_load` so kexec'd Talos populates `/sys/firmware/dmi/tables` and `hardware.SystemInfoController` stops logging `open /dev/mem: no such file or directory`. See [arm64-kexec-and-fdt.md](architecture/arm64-kexec-and-fdt.md#known-limitations--active-follow-ups).
-- `liferaft-native-tink-agent` (P2 epic) — investigate native CaptainOS / `tink-agent` compatibility inside `liferaft` to eliminate the CaptainOS `kexec` hop on `arm64` boards.
+- `liferaft-arm64-fdt-kaslr-seed` (P2 feature, discovered from `liferaft-rpi5-talos-kexec`) — inject fresh random `/chosen/kaslr-seed` and `/chosen/rng-seed` during `fdt.rs` `kexec` merge so `6.18.65-talos` enables KASLR and early entropy.
+- `liferaft-native-tink-agent` (P2 epic) — investigate native CaptainOS / `tink-agent` compatibility inside `liferaft` to eliminate the CaptainOS `kexec` hop on `arm64` boards (preserve CaptainOS containerd built-ins in `scripts/build-rpi5-artifacts.sh` until landed).
 - `liferaft-usb-preflight` (P2 feature) — refuse to flash until network and hardware self-check pass; non-destructive discovery mode.
 - `liferaft-controller` (P2 epic) — controller check-in boot mode. Ready child: `liferaft-controller-research`. `liferaft-controller-client` is blocked on that research; `liferaft-controller-integrate` is blocked on the client.
-- `liferaft-uki-upgrade` (P2) — signature/SHA-256 verified UKI upgrade from a running target OS.
+- `liferaft-uki-upgrade` (P2) — signature/SHA-256 verified UKI upgrade from a running target OS (coordinating RPi 5 3-path ESP update + T490s migration off `soft-bmc@3de7cd5`).
 - `liferaft-crash-upload` (P2 epic) — two-tier crash upload to `liferaft-crash-analyzer` inside a 512M `crashkernel` budget. Ready children: `liferaft-crash-upload-uki`, `liferaft-crash-upload-context`. `liferaft-crash-upload-agent` is blocked on those two; `liferaft-crash-upload-qemu-test` is blocked on the agent.
 
-`bd status` on 2026-12-11: 44 issues, 15 open, 0 in progress, 4 blocked, 29 closed, 11 ready.
+`bd status` on 2026-12-11: 47 issues, 18 open, 0 in progress, 4 blocked, 29 closed, 14 ready.
 
 ## Done Recently
 

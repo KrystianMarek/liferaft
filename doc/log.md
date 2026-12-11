@@ -13,6 +13,15 @@ Timeline: `grep "^## \[" doc/log.md | head`.
 
 ---
 
+## [2026-12-11] progress | Synced `bd` backlog & docs with `home-lab` Phase 2 CAPI/Talos RPi 5 control-plane milestone
+
+- Synced `liferaft` `bd` backlog against `home-lab` Phase 2 (`rpi5-cp-01` live as mixed-arch CAPI/Talos v1.14.7 control plane with `thinkpad-t490s` worker):
+  - Created P1 `liferaft-rpi5-talos-crash-drill` (live `6.18.65-talos` panic recovery drill on physical RPi 5).
+  - Created P1 `liferaft-rpi5-prod-uki` (RPi 5 production mTLS UKI build/rollout without dev SSH/API + crash UKI PE signing check).
+  - Created P2 `liferaft-arm64-fdt-kaslr-seed` (inject fresh `/chosen/kaslr-seed` and `rng-seed` during `fdt.rs` kexec merge).
+  - Annotated `liferaft-uki-upgrade` (RPi 5 prod + T490s `soft-bmc@3de7cd5` migration + 3-path RPi 5 ESP update), `liferaft-native-tink-agent` (preserve CaptainOS containerd built-ins in `scripts/build-rpi5-artifacts.sh` until native `tink-agent` lands), and `liferaft-arch-capi` / `liferaft-controller` (automated CAPT/Rufio reboot & power-cycle of running Talos nodes).
+- Updated [doc/architecture/arm64-kexec-and-fdt.md](architecture/arm64-kexec-and-fdt.md), [doc/status.md](status.md) (`bd status`: 47 total, 18 open, 0 in progress, 4 blocked, 29 closed, 14 ready), [doc/goals.md](goals.md), and [README.md](../README.md).
+
 ## [2026-12-11] lint | Wiki & `bd` sync + `arm64` `kexec`/FDT architecture docs
 
 Overall: 🟢 Green
