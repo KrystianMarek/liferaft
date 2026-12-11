@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://liferaft.io/schemas/cli-contract.v1.schema.json",
+  "title": "liferaft-agent CLI Contract Check Output (v1)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["project", "status", "component", "version", "apiVersion", "arch", "os"],
+  "properties": {
+    "project": { "type": "string", "const": "liferaft" },
+    "status": { "type": "string", "enum": ["ok", "error"] },
+    "component": { "type": "string", "const": "liferaft-agent" },
+    "version": { "type": "string", "minLength": 1 },
+    "apiVersion": { "type": "string", "const": "v1" },
+    "arch": { "type": "string", "minLength": 1 },
+    "os": { "type": "string", "minLength": 1 }
+  }
+}

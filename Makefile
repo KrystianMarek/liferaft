@@ -1,11 +1,20 @@
 ARCH ?= aarch64
 PROFILE ?= dev
 
-.PHONY: help lint test-unit build-uki build-disk build-usb build-usb-img build-rpi5-artifacts build-rpi5-sd flash-usb qemu-boot test-qemu-generic test-qemu-talos test-qemu-crash-generic test-qemu-crash-talos test-qemu-lvm test-qemu-usb test-qemu-usb-install test-qemu-prod-mtls test-qemu-boot-target test-qemu-bootloader clean
+.PHONY: help lint lint-all test-unit coverage verify verify-r2 probe audit build-uki build-disk build-usb build-usb-img build-rpi5-artifacts build-rpi5-sd flash-usb qemu-boot test-qemu-generic test-qemu-talos test-qemu-crash-generic test-qemu-crash-talos test-qemu-lvm test-qemu-usb test-qemu-usb-install test-qemu-prod-mtls test-qemu-boot-target test-qemu-bootloader clean
+
+INTENT ?= local-dev
 
 help:
-	@echo "liferaft development & QEMU virtual target pipeline"
-	@echo "  make test-unit                     Run Rust workspace unit tests"
+	@echo "liferaft development, factory-gate verification & QEMU virtual target pipeline"
+	@echo "  make lint                          Run cargo fmt --check & workspace clippy -D warnings"
+	@echo "  make lint-all                      Run pre-commit (fmt, clippy, shellcheck, markdownlint)"
+	@echo "  make test-unit                     Run Rust workspace unit & taxonomy tests"
+	@echo "  make coverage                      Run workspace LLVM source-based coverage report"
+	@echo "  make verify INTENT=<id>            Run factory-gate R1 verification via clean staging"
+	@echo "  make verify-r2 INTENT=<id>         Run isolated R2 verification in ephemeral container"
+	@echo "  make probe                         Run isolated seeded-defect falsifiability probe"
+	@echo "  make audit                         Run cargo-audit (or locked metadata check if absent)"
 	@echo "  make build-uki ARCH=aarch64|x86_64 Build liferaft UKI via Docker builder"
 	@echo "  make build-disk ARCH=aarch64|x86_64 Build EFI-only GRUB-less GPT ESP disk"
 	@echo "  make build-usb ARCH=x86_64|aarch64 Build hermetic bare-metal UKI + USB image (CI/QEMU)"
@@ -27,8 +36,26 @@ lint:
 	cargo fmt --all -- --check
 	cargo clippy --workspace --all-targets -- -D warnings
 
+lint-all:
+	pre-commit run --all-files
+
 test-unit:
 	cargo test --workspace
+
+coverage:
+	./scripts/coverage.sh
+
+verify:
+	./scripts/run-factory-gate.sh verify --tier R1 --intent $(INTENT)
+
+verify-r2:
+	./ci/verify-isolated.sh R2 $(INTENT)
+
+probe:
+	./scripts/run-factory-gate.sh probe
+
+audit:
+	@if command -v cargo-audit >/dev/null 2>&1; then cargo audit; else cargo metadata --locked --no-deps --format-version 1 >/dev/null && echo "cargo-audit not installed; Cargo.lock integrity verified"; fi
 
 build-uki:
 	./scripts/build-uki.sh $(ARCH)

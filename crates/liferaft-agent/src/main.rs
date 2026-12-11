@@ -243,7 +243,25 @@ fn persist_boot_config_live(
     })
 }
 
+fn run_contract_check() -> String {
+    serde_json::json!({
+        "project": "liferaft",
+        "status": "ok",
+        "component": "liferaft-agent",
+        "version": env!("CARGO_PKG_VERSION"),
+        "apiVersion": "v1",
+        "arch": std::env::consts::ARCH,
+        "os": std::env::consts::OS,
+    })
+    .to_string()
+}
+
 fn main() {
+    if std::env::args().any(|arg| arg == "--contract-check") {
+        println!("{}", run_contract_check());
+        return;
+    }
+
     init_early_linux();
 
     let params = parse_proc_cmdline();

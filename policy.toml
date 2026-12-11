@@ -1,0 +1,509 @@
+# Versioned Risk-Tiered Quality-Gate Policy (ADR-0001)
+# Explicitly accounts for all 42 entries from the @poteto / Cindy Sridharan
+# Testing in Production diagram + all 14 Factory-Required Extensions (= 56 total).
+# Rule: No entry may be silently omitted; every not_applicable entry carries a rationale.
+
+[meta]
+policy_version = "1.0.0"
+schema_version = "1.0"
+default_project_kind = "cli-lib"
+
+[tiers.R0]
+description = "Reversible research, docs, or fast local iteration"
+autonomy = "autonomous_local"
+allow_waivers = true
+
+[tiers.R1]
+description = "Low-risk isolated code changes with automated pre-merge verification"
+autonomy = "autonomous_pr"
+allow_waivers = true
+
+[tiers.R2]
+description = "Reversible operational changes requiring full falsification, mutation, vuln, and threat-model evidence"
+autonomy = "gated_promotion"
+allow_waivers = true
+
+[tiers.R3]
+description = "High-impact or irreversible changes requiring explicit human authorization and production controls"
+autonomy = "human_authorized"
+allow_waivers = false
+
+# ============================================================================
+# PRE-PRODUCTION (20 entries from @poteto / Cindy Sridharan diagram)
+# ============================================================================
+
+[gates.unit_tests]
+stage = "pre-production"
+source = "poteto-diagram"
+gate_type = "verification"
+non_waivable = true
+tiers = { R0 = "required", R1 = "required", R2 = "required", R3 = "required" }
+thresholds = { min_tests = 1 }
+rationale = "Baseline isolated domain logic verification required at every tier."
+
+[gates.functional_tests]
+stage = "pre-production"
+source = "poteto-diagram"
+gate_type = "verification"
+non_waivable = false
+tiers = { R0 = "advisory", R1 = "required", R2 = "required", R3 = "required" }
+thresholds = { min_tests = 1 }
+rationale = "Verifies externally visible CLI/API behavior against specifications."
+
+[gates.component_tests]
+stage = "pre-production"
+source = "poteto-diagram"
+gate_type = "verification"
+non_waivable = false
+tiers = { R0 = "advisory", R1 = "required", R2 = "required", R3 = "required" }
+thresholds = { min_tests = 1 }
+rationale = "Verifies service boundaries with controlled fake/double collaborators."
+
+[gates.fuzz_tests]
+stage = "pre-production"
+source = "poteto-diagram"
+gate_type = "verification"
+non_waivable = false
+tiers = { R0 = "not_applicable", R1 = "advisory", R2 = "required", R3 = "required" }
+thresholds = { max_crashes = 0 }
+rationale = "Not applicable to fast R0 draft loops; required at R2+ for untrusted input parsers."
+
+[gates.property_based_tests]
+stage = "pre-production"
+source = "poteto-diagram"
+gate_type = "verification"
+non_waivable = false
+tiers = { R0 = "advisory", R1 = "required", R2 = "required", R3 = "required" }
+thresholds = { min_examples = 50 }
+rationale = "Checks mathematical invariants and metamorphic relations over generated inputs."
+
+[gates.formal_verification]
+stage = "pre-production"
+source = "poteto-diagram"
+gate_type = "verification"
+non_waivable = false
+tiers = { R0 = "not_applicable", R1 = "not_applicable", R2 = "not_applicable", R3 = "advisory" }
+rationale = "Not applicable to standard CRUD/CLI templates without formal state-machine models; enable for R3 consensus/auth protocols."
+
+[gates.static_analysis]
+stage = "pre-production"
+source = "poteto-diagram"
+gate_type = "verification"
+non_waivable = true
+tiers = { R0 = "required", R1 = "required", R2 = "required", R3 = "required" }
+thresholds = { max_errors = 0 }
+rationale = "Strict type checking and security static analysis (SAST) block defects before execution."
+
+[gates.mutation_tests]
+stage = "pre-production"
+source = "poteto-diagram"
+gate_type = "verification-of-tests"
+non_waivable = false
+tiers = { R0 = "not_applicable", R1 = "advisory", R2 = "required", R3 = "required" }
+thresholds = { min_kill_rate_pct = 75.0 }
+rationale = "Not applicable at R0; required at R2+ to prove tests kill real code mutants."
+
+[gates.coverage_tests]
+stage = "pre-production"
+source = "poteto-diagram"
+gate_type = "verification-of-tests"
+non_waivable = false
+tiers = { R0 = "advisory", R1 = "required", R2 = "required", R3 = "required" }
+thresholds = { min_coverage_pct = 55.0 }
+rationale = "Honest workspace-wide non-regression floor (all 3 crates measured, including Linux PID 1 / sgdisk / LVM / mount syscall paths verified by QEMU UEFI E2E). Ratchet upward as liferaft-refine-test-gaps closes host-testable gaps."
+
+[gates.benchmark_tests]
+stage = "pre-production"
+source = "poteto-diagram"
+gate_type = "verification"
+non_waivable = false
+tiers = { R0 = "not_applicable", R1 = "advisory", R2 = "required", R3 = "required" }
+rationale = "Not applicable at R0; captures repeatable microbenchmark timings at R1+."
+
+[gates.contract_tests]
+stage = "pre-production"
+source = "poteto-diagram"
+gate_type = "verification"
+non_waivable = true
+tiers = { R0 = "advisory", R1 = "required", R2 = "required", R3 = "required" }
+rationale = "Validates CLI/API output against shared JSON Schema to prevent breaking consumers."
+
+[gates.lint_tests]
+stage = "pre-production"
+source = "poteto-diagram"
+gate_type = "verification"
+non_waivable = true
+tiers = { R0 = "required", R1 = "required", R2 = "required", R3 = "required" }
+thresholds = { max_warnings = 0 }
+rationale = "Enforces deterministic formatting and mechanical maintainability rules."
+
+[gates.acceptance_tests]
+stage = "pre-production"
+source = "poteto-diagram"
+gate_type = "verification"
+non_waivable = false
+tiers = { R0 = "advisory", R1 = "required", R2 = "required", R3 = "required" }
+rationale = "Demonstrates intent-linked acceptance criteria independently of implementation."
+
+[gates.regression_tests]
+stage = "pre-production"
+source = "poteto-diagram"
+gate_type = "verification"
+non_waivable = true
+tiers = { R0 = "advisory", R1 = "required", R2 = "required", R3 = "required" }
+rationale = "Preserves documented historical bug reproducers (e.g., REG-001 exact-zero debit)."
+
+[gates.smoke_tests]
+stage = "pre-production"
+source = "poteto-diagram"
+gate_type = "verification"
+non_waivable = true
+tiers = { R0 = "required", R1 = "required", R2 = "required", R3 = "required" }
+rationale = "Executes the built artifact directly and binds pass evidence to its SHA-256 digest."
+
+[gates.usability_tests]
+stage = "pre-production"
+source = "poteto-diagram"
+gate_type = "practice"
+non_waivable = false
+tiers = { R0 = "not_applicable", R1 = "not_applicable", R2 = "not_applicable", R3 = "not_applicable" }
+rationale = "Not applicable to headless CLI/library templates with no interactive human workflow."
+
+[gates.ui_ux_tests]
+stage = "pre-production"
+source = "poteto-diagram"
+gate_type = "verification"
+non_waivable = false
+tiers = { R0 = "not_applicable", R1 = "not_applicable", R2 = "not_applicable", R3 = "not_applicable" }
+rationale = "Not applicable to headless CLI/library templates; enable Playwright/visual gates when surface=ui."
+
+[gates.penetration_tests]
+stage = "pre-production"
+source = "poteto-diagram"
+gate_type = "verification"
+non_waivable = false
+tiers = { R0 = "not_applicable", R1 = "not_applicable", R2 = "not_applicable", R3 = "required" }
+rationale = "Not applicable to offline CLI/library templates at R0-R2; required via authorized external pentest artifact for R3 exposed services."
+
+[gates.threat_modeling]
+stage = "pre-production"
+source = "poteto-diagram"
+gate_type = "practice"
+non_waivable = false
+tiers = { R0 = "not_applicable", R1 = "advisory", R2 = "required", R3 = "required" }
+rationale = "Requires a dated THREAT_MODEL.md documenting assets, actors, trust boundaries, and mitigations at R2+."
+
+[gates.performance_tests]
+stage = "pre-production"
+source = "poteto-diagram"
+gate_type = "verification"
+non_waivable = false
+tiers = { R0 = "not_applicable", R1 = "advisory", R2 = "required", R3 = "required" }
+thresholds = { max_duration_ms = 2000 }
+rationale = "Verifies workload latency/throughput stays within explicit budget thresholds at R2+."
+
+# ============================================================================
+# DEPLOY (6 entries from @poteto / Cindy Sridharan diagram)
+# ============================================================================
+
+[gates.integration_tests]
+stage = "deploy"
+source = "poteto-diagram"
+gate_type = "verification"
+non_waivable = true
+tiers = { R0 = "advisory", R1 = "required", R2 = "required", R3 = "required" }
+rationale = "Cross-process integration suite executing built artifacts end to end."
+
+[gates.tap_compare]
+stage = "deploy"
+source = "poteto-diagram"
+gate_type = "verification"
+non_waivable = false
+tiers = { R0 = "not_applicable", R1 = "not_applicable", R2 = "not_applicable", R3 = "not_applicable" }
+rationale = "Not applicable to standalone CLI/library templates without live request-routing traffic."
+
+[gates.load_tests]
+stage = "deploy"
+source = "poteto-diagram"
+gate_type = "verification"
+non_waivable = false
+tiers = { R0 = "not_applicable", R1 = "not_applicable", R2 = "not_applicable", R3 = "advisory" }
+rationale = "Not applicable to stateless CLI/library templates; enable k6/vegeta load profile for deployed network services."
+
+[gates.shadowing]
+stage = "deploy"
+source = "poteto-diagram"
+gate_type = "control"
+non_waivable = false
+tiers = { R0 = "not_applicable", R1 = "not_applicable", R2 = "not_applicable", R3 = "not_applicable" }
+rationale = "Not applicable to offline CLI/library templates without mirrored production traffic."
+
+[gates.config_tests]
+stage = "deploy"
+source = "poteto-diagram"
+gate_type = "verification"
+non_waivable = true
+tiers = { R0 = "required", R1 = "required", R2 = "required", R3 = "required" }
+rationale = "Validates mise.toml, policy.toml, gate.toml, and runtime configs with zero secret leakage."
+
+[gates.soak_tests]
+stage = "deploy"
+source = "poteto-diagram"
+gate_type = "verification"
+non_waivable = false
+tiers = { R0 = "not_applicable", R1 = "not_applicable", R2 = "not_applicable", R3 = "advisory" }
+rationale = "Not applicable to short-lived CLI invocations; required for long-running daemon/service workloads."
+
+# ============================================================================
+# RELEASE (5 entries from @poteto / Cindy Sridharan diagram)
+# ============================================================================
+
+[gates.canarying]
+stage = "release"
+source = "poteto-diagram"
+gate_type = "control"
+non_waivable = false
+tiers = { R0 = "not_applicable", R1 = "not_applicable", R2 = "not_applicable", R3 = "not_applicable" }
+rationale = "Runtime release control outside local/CI build plane; not applicable to pre-merge CLI/library templates."
+
+[gates.release_monitoring]
+stage = "release"
+source = "poteto-diagram"
+gate_type = "signal"
+non_waivable = false
+tiers = { R0 = "not_applicable", R1 = "not_applicable", R2 = "not_applicable", R3 = "not_applicable" }
+rationale = "Runtime release SLO signal outside local/CI build plane; bound at deployment time for services."
+
+[gates.traffic_shaping]
+stage = "release"
+source = "poteto-diagram"
+gate_type = "control"
+non_waivable = false
+tiers = { R0 = "not_applicable", R1 = "not_applicable", R2 = "not_applicable", R3 = "not_applicable" }
+rationale = "Ingress routing control outside local/CI build plane; not applicable to CLI/library templates."
+
+[gates.feature_flagging]
+stage = "release"
+source = "poteto-diagram"
+gate_type = "control"
+non_waivable = false
+tiers = { R0 = "not_applicable", R1 = "not_applicable", R2 = "not_applicable", R3 = "not_applicable" }
+rationale = "Runtime exposure control outside local/CI build plane; not applicable to CLI/library templates."
+
+[gates.exception_tracking]
+stage = "release"
+source = "poteto-diagram"
+gate_type = "signal"
+non_waivable = false
+tiers = { R0 = "not_applicable", R1 = "not_applicable", R2 = "not_applicable", R3 = "not_applicable" }
+rationale = "Live release telemetry outside local/CI build plane; wired in runtime services."
+
+# ============================================================================
+# POST-RELEASE (11 entries from @poteto / Cindy Sridharan diagram)
+# ============================================================================
+
+[gates.teeing]
+stage = "post-release"
+source = "poteto-diagram"
+gate_type = "control"
+non_waivable = false
+tiers = { R0 = "not_applicable", R1 = "not_applicable", R2 = "not_applicable", R3 = "not_applicable" }
+rationale = "Post-release traffic duplication outside local/CI build plane."
+
+[gates.profiling]
+stage = "post-release"
+source = "poteto-diagram"
+gate_type = "signal"
+non_waivable = false
+tiers = { R0 = "not_applicable", R1 = "not_applicable", R2 = "not_applicable", R3 = "not_applicable" }
+rationale = "Live production profiling outside local/CI build plane."
+
+[gates.logs_events]
+stage = "post-release"
+source = "poteto-diagram"
+gate_type = "signal"
+non_waivable = false
+tiers = { R0 = "not_applicable", R1 = "not_applicable", R2 = "not_applicable", R3 = "not_applicable" }
+rationale = "Production observability pipeline outside local/CI build plane."
+
+[gates.chaos_testing]
+stage = "post-release"
+source = "poteto-diagram"
+gate_type = "practice"
+non_waivable = false
+tiers = { R0 = "not_applicable", R1 = "not_applicable", R2 = "not_applicable", R3 = "not_applicable" }
+rationale = "Production resilience fault injection outside local/CI build plane."
+
+[gates.post_release_monitoring]
+stage = "post-release"
+source = "poteto-diagram"
+gate_type = "signal"
+non_waivable = false
+tiers = { R0 = "not_applicable", R1 = "not_applicable", R2 = "not_applicable", R3 = "not_applicable" }
+rationale = "Long-term production SLO/error-budget monitoring outside local/CI build plane."
+
+[gates.ab_tests]
+stage = "post-release"
+source = "poteto-diagram"
+gate_type = "practice"
+non_waivable = false
+tiers = { R0 = "not_applicable", R1 = "not_applicable", R2 = "not_applicable", R3 = "not_applicable" }
+rationale = "Product cohort experimentation outside local/CI build plane."
+
+[gates.tracing]
+stage = "post-release"
+source = "poteto-diagram"
+gate_type = "signal"
+non_waivable = false
+tiers = { R0 = "not_applicable", R1 = "not_applicable", R2 = "not_applicable", R3 = "not_applicable" }
+rationale = "Distributed production tracing outside local/CI build plane."
+
+[gates.dynamic_exploration]
+stage = "post-release"
+source = "poteto-diagram"
+gate_type = "practice"
+non_waivable = false
+tiers = { R0 = "not_applicable", R1 = "not_applicable", R2 = "not_applicable", R3 = "not_applicable" }
+rationale = "Bounded production exploratory testing outside local/CI build plane."
+
+[gates.real_user_monitoring]
+stage = "post-release"
+source = "poteto-diagram"
+gate_type = "signal"
+non_waivable = false
+tiers = { R0 = "not_applicable", R1 = "not_applicable", R2 = "not_applicable", R3 = "not_applicable" }
+rationale = "End-user client telemetry outside local/CI build plane."
+
+[gates.auditing]
+stage = "post-release"
+source = "poteto-diagram"
+gate_type = "practice"
+non_waivable = true
+tiers = { R0 = "advisory", R1 = "required", R2 = "required", R3 = "required" }
+rationale = "Append-only Evidence Envelope + Policy Decision Record integrity digest emitted on every run."
+
+[gates.oncall_experience]
+stage = "post-release"
+source = "poteto-diagram"
+gate_type = "practice"
+non_waivable = false
+tiers = { R0 = "not_applicable", R1 = "not_applicable", R2 = "not_applicable", R3 = "not_applicable" }
+rationale = "Operational paging/toil review outside local/CI build plane."
+
+# ============================================================================
+# FACTORY-REQUIRED EXTENSIONS (14 entries from quality-gate-catalog.md)
+# ============================================================================
+
+[gates.intent_traceability]
+stage = "factory-extension"
+source = "factory-extension"
+gate_type = "verification"
+non_waivable = true
+tiers = { R0 = "advisory", R1 = "required", R2 = "required", R3 = "required" }
+rationale = "Requires non-empty intent_id / ticket reference bound to Subject and acceptance tests."
+
+[gates.independent_review]
+stage = "factory-extension"
+source = "factory-extension"
+gate_type = "practice"
+non_waivable = true
+tiers = { R0 = "not_applicable", R1 = "advisory", R2 = "required", R3 = "required" }
+rationale = "Producer agent cannot solely certify R2+ promotion; requires independent executor or reviewer attestation."
+
+[gates.secret_scanning]
+stage = "factory-extension"
+source = "factory-extension"
+gate_type = "verification"
+non_waivable = true
+tiers = { R0 = "required", R1 = "required", R2 = "required", R3 = "required" }
+thresholds = { max_findings = 0 }
+rationale = "Scans tracked files and command logs for credentials/tokens and redacts evidence."
+
+[gates.dependency_vulnerability_policy]
+stage = "factory-extension"
+source = "factory-extension"
+gate_type = "verification"
+non_waivable = true
+tiers = { R0 = "required", R1 = "required", R2 = "required", R3 = "required" }
+rationale = "Enforces committed lockfile integrity at R0+ and vulnerability scanner checks at R2+."
+
+[gates.license_sbom_provenance]
+stage = "factory-extension"
+source = "factory-extension"
+gate_type = "verification"
+non_waivable = false
+tiers = { R0 = "advisory", R1 = "required", R2 = "required", R3 = "required" }
+rationale = "Generates CycloneDX-compatible JSON SBOM and records dependency manifest provenance digests."
+
+[gates.agent_identity_least_privilege]
+stage = "factory-extension"
+source = "factory-extension"
+gate_type = "control"
+non_waivable = true
+tiers = { R0 = "advisory", R1 = "advisory", R2 = "required", R3 = "required" }
+rationale = "Verifies executor identity is explicitly attributed and denies ambient production credentials at R2+."
+
+[gates.hostile_code_isolation]
+stage = "factory-extension"
+source = "factory-extension"
+gate_type = "control"
+non_waivable = true
+tiers = { R0 = "not_applicable", R1 = "advisory", R2 = "required", R3 = "required" }
+rationale = "R2+ promotion must execute inside an ephemeral isolated container/worktree (see ci/Containerfile)."
+
+[gates.reproducible_build_artifact_identity]
+stage = "factory-extension"
+source = "factory-extension"
+gate_type = "verification"
+non_waivable = true
+tiers = { R0 = "required", R1 = "required", R2 = "required", R3 = "required" }
+rationale = "Records immutable SHA-256 artifact digests in Subject and validates downstream tests run against that exact digest."
+
+[gates.data_change_rollback_readiness]
+stage = "factory-extension"
+source = "factory-extension"
+gate_type = "control"
+non_waivable = false
+tiers = { R0 = "not_applicable", R1 = "not_applicable", R2 = "not_applicable", R3 = "required" }
+rationale = "Not applicable to stateless CLI/library templates with no persistent database migrations."
+
+[gates.slo_error_budget_policy]
+stage = "factory-extension"
+source = "factory-extension"
+gate_type = "signal"
+non_waivable = false
+tiers = { R0 = "not_applicable", R1 = "not_applicable", R2 = "not_applicable", R3 = "not_applicable" }
+rationale = "Runtime service SLO policy outside local/CI build plane."
+
+[gates.cost_resource_budgets]
+stage = "factory-extension"
+source = "factory-extension"
+gate_type = "control"
+non_waivable = false
+tiers = { R0 = "advisory", R1 = "required", R2 = "required", R3 = "required" }
+thresholds = { max_total_duration_ms = 300000 }
+rationale = "Enforces explicit execution duration/timeout budgets across every gate invocation."
+
+[gates.gate_falsification]
+stage = "factory-extension"
+source = "factory-extension"
+gate_type = "verification-of-gates"
+non_waivable = true
+tiers = { R0 = "advisory", R1 = "required", R2 = "required", R3 = "required" }
+rationale = "Traps vacuous/empty suites at R1+ and proves via isolated seeded-defect probe that tests actually fail on broken code."
+
+[gates.concurrent_change_collision_control]
+stage = "factory-extension"
+source = "factory-extension"
+gate_type = "control"
+non_waivable = false
+tiers = { R0 = "not_applicable", R1 = "advisory", R2 = "advisory", R3 = "required" }
+rationale = "Managed by bd claims and git worktrees at the repository orchestration plane."
+
+[gates.waiver_governance]
+stage = "factory-extension"
+source = "factory-extension"
+gate_type = "practice"
+non_waivable = true
+tiers = { R0 = "advisory", R1 = "required", R2 = "required", R3 = "required" }
+rationale = "Prohibits waivers on non_waivable controls and requires explicit expiry + authorization metadata."

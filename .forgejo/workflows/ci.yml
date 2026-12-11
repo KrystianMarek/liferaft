@@ -1,0 +1,29 @@
+name: CI Verification
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+jobs:
+  lint-scripts-docs:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run shellcheck on all repository scripts
+        run: shellcheck ci/*.sh scripts/*.sh scripts/lib/*.sh tools/builder/*.sh 2>/dev/null || shellcheck ci/*.sh scripts/*.sh
+
+  verify-r2:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run isolated R2 factory-gate verification
+        run: ./ci/verify-isolated.sh R2 "ci-${GITHUB_SHA:-local}"
+
+      - name: Run isolated falsifiability probe
+        run: ./scripts/run-factory-gate.sh probe

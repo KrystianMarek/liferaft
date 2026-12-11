@@ -22,8 +22,10 @@
 # Cloned external reference repositories
 external/
 
-# Rust & UKI / QEMU build artifacts and downloaded test images
+# Rust, factory-gate & UKI / QEMU build artifacts and downloaded test images
 target/
+dist/
+.factory-gate/
 build/
 .cache/
 

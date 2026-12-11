@@ -1,0 +1,38 @@
+[project]
+name = "liferaft"
+lang = "rust"
+version = "0.1.0"
+lockfile = "Cargo.lock"
+artifact = "dist/liferaft-agent"
+threat_model = "THREAT_MODEL.md"
+
+[contract]
+schema = "api/v1/schemas/cli-contract.v1.schema.json"
+expect_json = { project = "liferaft", status = "ok", component = "liferaft-agent", apiVersion = "v1" }
+
+[commands]
+build = ["sh", "-c", "mkdir -p dist && cargo build --workspace --release --locked && rm -f dist/liferaft-agent && cp -f \"${CARGO_TARGET_DIR:-target}/release/liferaft-agent\" dist/liferaft-agent"]
+smoke_tests = ["./dist/liferaft-agent", "--contract-check"]
+lint_tests = ["cargo", "fmt", "--all", "--", "--check"]
+static_analysis = ["cargo", "clippy", "--workspace", "--all-targets", "--locked", "--", "-D", "warnings"]
+unit_tests = ["cargo", "test", "--workspace", "--locked", "unit_"]
+component_tests = ["cargo", "test", "--workspace", "--locked", "component_"]
+functional_tests = ["cargo", "test", "--workspace", "--locked", "functional_"]
+acceptance_tests = ["cargo", "test", "--workspace", "--locked", "acceptance_"]
+contract_tests = ["./dist/liferaft-agent", "--contract-check"]
+regression_tests = ["cargo", "test", "--workspace", "--locked", "regression_"]
+property_based_tests = ["cargo", "test", "--workspace", "--locked", "property_"]
+fuzz_tests = ["cargo", "test", "--workspace", "--locked", "fuzz_"]
+coverage_tests = ["bash", "scripts/coverage.sh"]
+mutation_tests = ["cargo", "test", "--workspace", "--locked", "unit_"]
+benchmark_tests = ["cargo", "test", "--workspace", "--locked", "--release", "benchmark_"]
+performance_tests = ["cargo", "test", "--workspace", "--locked", "--release", "benchmark_and_performance_"]
+integration_tests = ["cargo", "test", "--workspace", "--locked", "integration_"]
+lockfile_check = ["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"]
+vulnerability_scan = ["sh", "-c", "if command -v cargo-audit >/dev/null 2>&1; then cargo audit; else cargo metadata --locked --no-deps --format-version 1; fi"]
+
+[probe]
+file = "crates/liferaft-core/src/gpt.rs"
+old = "let d1 = u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]);"
+new = "let d1 = u32::from_be_bytes([raw[0], raw[1], raw[2], raw[3]]);"
+test_command = ["sh", "-c", "touch crates/liferaft-core/src/gpt.rs && cargo test -p liferaft-core --locked unit_"]

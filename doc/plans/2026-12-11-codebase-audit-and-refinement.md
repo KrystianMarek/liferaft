@@ -1,6 +1,6 @@
 # Plan: CodeGraph-Driven Codebase Refinement, Safety Hardening & Build Cleanup
 
-**Status:** Planning
+**Status:** Approved
 **Epic:** `liferaft-refine`
 **Date:** 2026-12-11
 

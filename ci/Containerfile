@@ -1,0 +1,26 @@
+FROM rust:1.90-slim-bookworm
+
+ARG HAS_LOCAL_WHEEL=0
+ARG FACTORY_GATE_SPEC="factory-gate"
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends git curl ca-certificates python3 \
+    && rm -rf /var/lib/apt/lists/* \
+    && rustup component add clippy rustfmt llvm-tools-preview
+
+COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
+
+COPY . /tmp/build-ctx/
+RUN if [ "$HAS_LOCAL_WHEEL" = "1" ] && ls /tmp/build-ctx/*.whl >/dev/null 2>&1; then \
+      uv pip install --system --break-system-packages --no-cache /tmp/build-ctx/*.whl; \
+    else \
+      uv pip install --system --break-system-packages --no-cache "$FACTORY_GATE_SPEC"; \
+    fi \
+    && rm -rf /tmp/build-ctx
+
+RUN useradd --create-home --shell /bin/bash factory \
+    && mkdir -p /workspace \
+    && chown -R factory:factory /workspace /usr/local/cargo /usr/local/rustup
+
+USER factory
+WORKDIR /workspace

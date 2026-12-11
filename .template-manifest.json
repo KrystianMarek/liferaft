@@ -1,0 +1,46 @@
+{
+  "base_commit": "bae767e0d436781b2e54b2067a51c4c8c3d705ee",
+  "engineering_commit": "c763fc08b3a15ae38e72f57bfd9f3904b6275513",
+  "files": {
+    "AGENTS.engineering.md": {
+      "ownership": "template",
+      "sha256": "sha256:ef4329f2f709d51c52400bc3474611064c4e99bff026448465fc81689bd59127"
+    },
+    "THREAT_MODEL.md": {
+      "ownership": "scaffold",
+      "sha256": "sha256:b0d5c17b50ef93c6e77d71d8f05daedff97cd6e31f0b1feffbb7b81f09f4369e"
+    },
+    "ci/Containerfile": {
+      "ownership": "template",
+      "sha256": "sha256:1f7169ad67d584c1f946569dca1a5b6257966d774777c801995d89e78e49e236"
+    },
+    "ci/container-prepare.sh": {
+      "ownership": "template",
+      "sha256": "sha256:5e056858d5b6096f99d892916b03f4545e9807eb1531cbc340cc2f4b3a839256"
+    },
+    "ci/verify-isolated.sh": {
+      "ownership": "template",
+      "sha256": "sha256:9bcd90b1d5ae2afe565ae735024e1eb3015d981b03b8028f611ec71ebac40578"
+    },
+    "gate.toml": {
+      "ownership": "scaffold",
+      "sha256": "sha256:a9304550e7063655ccc7cf1e44ece49c9b139f6333d7ee50f5e54d565bfa5619"
+    },
+    "mise.toml": {
+      "ownership": "scaffold",
+      "sha256": "sha256:94f165c6d17275c0235990c61e55c6223ce5c9af37c2a007d0b4e0024babd8bf"
+    },
+    "policy.toml": {
+      "ownership": "scaffold",
+      "sha256": "sha256:dbb70a266aef0028d1bb5b76343dfa3c670d103cdc253a17bfdc0f8c609eed33"
+    },
+    "scripts/coverage.sh": {
+      "ownership": "template",
+      "sha256": "sha256:11f61e0712aa35c18b121ce461ea70b23c0addaedea02228429f0490fd678193"
+    }
+  },
+  "package_name": "liferaft",
+  "profile": "rust",
+  "project_name": "liferaft",
+  "schema_version": "1.0"
+}

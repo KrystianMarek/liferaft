@@ -317,6 +317,13 @@ apt-get -y ...
 HOMEBREW_NO_AUTO_UPDATE=1 brew ...
 ```
 
+## Engineering Conventions
+
+Language-specific build, verification (`factory-gate`), container CI, and safe
+upgrade conventions live in [`AGENTS.engineering.md`](./AGENTS.engineering.md).
+Keep project-specific governance edits here in `AGENTS.md` so engineering
+guidelines can upgrade cleanly without conflicts.
+
 <!-- BEADS-INTEGRATION:BEGIN -->
 <!-- Managed by bd (beads). Do not hand-edit between these markers. -->
 <!-- Region reserved by adopt.sh because 'bd init' updateAgentFile panicked; -->

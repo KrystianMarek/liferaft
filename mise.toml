@@ -1,0 +1,30 @@
+[tools]
+rust = "1.90"
+
+[tasks.build]
+description = "Build release workspace binaries and stage dist/liferaft-agent"
+run = "mkdir -p dist && cargo build --workspace --release --locked && cp -f target/release/liferaft-agent dist/liferaft-agent"
+
+[tasks.lint]
+description = "Run cargo fmt check and workspace clippy"
+run = "cargo fmt --all -- --check && cargo clippy --workspace --all-targets --locked -- -D warnings"
+
+[tasks.test]
+description = "Run Rust workspace test suite"
+run = "cargo test --workspace --locked"
+
+[tasks.coverage]
+description = "Run workspace LLVM coverage report"
+run = "sh scripts/coverage.sh"
+
+[tasks.verify]
+description = "Run factory-gate R1 verification via clean git-tracked staging"
+run = "./scripts/run-factory-gate.sh verify --tier R1 --intent local-dev"
+
+[tasks.verify-r2]
+description = "Run isolated R2 verification inside ephemeral non-root container"
+run = "./ci/verify-isolated.sh R2 local-r2"
+
+[tasks.probe]
+description = "Run isolated seeded-defect falsifiability probe"
+run = "./scripts/run-factory-gate.sh probe"
