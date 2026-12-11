@@ -176,6 +176,7 @@ pub struct EspBootstrapConfig {
     pub static_ip: Option<String>,
     pub gateway: Option<String>,
     pub dns: Option<String>,
+    pub ntp_servers: Vec<String>,
     pub authorized_keys: Option<String>,
     pub wifi: Option<WifiConfig>,
     pub raw_wpa_supplicant_conf: Option<String>,
@@ -590,6 +591,13 @@ pub fn parse_config_env(raw: &str) -> EspBootstrapConfig {
             "LIFERAFT_STATIC_IP" => cfg.static_ip = Some(val),
             "LIFERAFT_GATEWAY" => cfg.gateway = Some(val),
             "LIFERAFT_DNS" => cfg.dns = Some(val),
+            "LIFERAFT_NTP_SERVERS" => {
+                cfg.ntp_servers = val
+                    .split(',')
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+            }
             "LIFERAFT_PROTECTED_VGS" => {
                 cfg.protected_vgs = val
                     .split(',')

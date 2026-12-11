@@ -5,6 +5,7 @@ mod installer;
 mod network;
 mod orchestrator;
 mod state;
+mod time;
 mod tls;
 
 #[cfg(test)]
@@ -211,6 +212,10 @@ fn main() {
         crash_mode,
         prepared_wifi.as_ref(),
     );
+
+    if net_status.ipv4.is_some() {
+        time::sync_clock_with_background_retry(esp_cfg.ntp_servers.clone());
+    }
 
     let ssh_mode = if profile == "dev" {
         start_dropbear_if_present(esp_cfg.authorized_keys.as_deref())

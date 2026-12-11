@@ -13,6 +13,17 @@ Timeline: `grep "^## \[" doc/log.md | head`.
 
 ---
 
+## [2026-12-11] progress | Completed `liferaft-rpi5-prod-uki` (RPi 5 production mTLS UKI, RTC-less SNTP/floor hardening & live cutover)
+
+- Implemented two-layer RTC-less clock hardening to prevent 1970-clock mTLS lockouts on Raspberry Pi 5 cold boots and crashkernel boots:
+  - `crates/liferaft-core/src/sys.rs` (`set_realtime_clock()`), `crates/liferaft-core/src/esp.rs` (`LIFERAFT_NTP_SERVERS`), and `crates/liferaft-agent/src/time.rs` (zero-dep pure-Rust RFC 4330 SNTPv4 UDP `:123` client + `/proc/net/route` default-gateway discovery + background retry), wired in `crates/liferaft-agent/src/main.rs`.
+  - `crates/liferaft-agent/src/tls.rs`: X.509 `validity.notBefore` parser (`UTCTime`/`GeneralizedTime`) + `MonotonicFloorTimeProvider` wired into `ServerConfig::builder_with_details` (`floor = notBefore + 3600s` when wall clock lags behind `floor`, real `SystemTime::now()` otherwise), verified by live in-memory TLS 1.3 mTLS handshake unit tests under a simulated 1970 clock.
+- Verified with `make verify` (`factory-gate` R1), `make test-qemu-prod-mtls ARCH=aarch64`, and `make test-qemu-bootloader ARCH=aarch64`.
+- Built generic `build/aarch64/liferaft-rpi5-prod.efi` (`24,104,448` B, `sha256: 3664c14d7dcf6f26d30fc72783a331fae3be0c5efb732f15eceeba7bb1cf17b6`, `6.18.67-v8-4k+`, zero `dropbear`/SSH binaries, zero embedded PKI, `liferaft.profile=prod liferaft.wait=0`) and completed live Option A cutover on physical `rpi5-cp-01` (`192.168.10.127`) with `home-lab` (`t14`) GitOps `cert-manager` PKI (`728f4ac`):
+  - Verified TCP `:22` closed/refused, plaintext HTTP `:8443` rejected, unauthenticated HTTPS rejected, HTTPS+mTLS OU RBAC (`readonly`: `200`/`403`; `bmc-automation`: `200`/`403`; `admin`: full R/W), and live SNTPv4 sync (`162.159.200.1:123` -> `1796991932` from `1970-01-01T01:23:57Z`).
+  - Verified hands-free `OU=bmc-automation` mTLS `POST /v1/power/reset` -> Smee `403` -> `LIFERAFT-BOOT` -> `6.18.65-talos` (`EFI v2.11`, `SMBIOS 3.7.0`, `KASLR enabled`, `kexec_crash_loaded=1` armed with `liferaft-rpi5-prod.efi`, `Cluster/talos-lab` `AVAILABLE=True`, both nodes `Ready`, `9/9` `kube-system` pods Running, all 12 Talos services OK, `etcd` `0` errors).
+- Documented `PEFILE: Unsigned PE binary` (`CONFIG_KEXEC_SIG=y`, `# CONFIG_KEXEC_SIG_FORCE is not set`, `LOCKDOWN_KEXEC`) in [doc/architecture/arm64-kexec-and-fdt.md](architecture/arm64-kexec-and-fdt.md), marked [doc/plans/2026-12-11-rpi5-prod-uki.md](plans/2026-12-11-rpi5-prod-uki.md) `Complete`, updated [doc/plans/README.md](plans/README.md) and [doc/status.md](status.md), and closed `liferaft-rpi5-prod-uki` in `bd` (`bd status`: 59 total, 14 open, 0 in progress, 4 blocked, 45 closed, 10 ready).
+
 ## [2026-12-11] progress | Completed `liferaft-arm64-kexec-uefi-smbios` & `liferaft-arm64-fdt-kaslr-seed` (UEFI/SMBIOS + KASLR verified on physical RPi 5)
 
 - Implemented validated all-or-nothing `/chosen/linux,uefi-*` + `smbios3-entrypoint` preservation in `crates/liferaft-core/src/fdt.rs` (`merge_live_board_fdt()` and `patch_chosen_for_kexec()`) and page-aligned physical range exclusion (`extract_uefi_reserved_ranges()` + `subtract_reserved_ranges()` in `crates/liferaft-core/src/kexec.rs`) before `plan_arm64_kexec_layout()`.

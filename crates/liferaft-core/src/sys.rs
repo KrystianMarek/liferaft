@@ -125,3 +125,38 @@ pub fn unmount_fs(target: &Path) -> io::Result<()> {
         Ok(())
     }
 }
+
+/// Set the Linux `CLOCK_REALTIME` wall clock (used on RTC-less boards such as
+/// Raspberry Pi 5 after SNTP synchronization).
+pub fn set_realtime_clock(unix_secs: u64, nanos: u32) -> io::Result<()> {
+    if unix_secs == 0 || nanos >= 1_000_000_000 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid wall-clock timestamp",
+        ));
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let tv_sec = libc::time_t::try_from(unix_secs)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "unix_secs out of range"))?;
+        let ts = libc::timespec {
+            tv_sec,
+            tv_nsec: libc::c_long::from(nanos),
+        };
+        // SAFETY: `ts` is a valid initialized `libc::timespec` alive for the
+        // duration of `libc::clock_settime(CLOCK_REALTIME, &ts)`.
+        let rc = unsafe { libc::clock_settime(libc::CLOCK_REALTIME, &ts) };
+        if rc != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (unix_secs, nanos);
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "clock_settime is only supported on Linux",
+        ))
+    }
+}
