@@ -12,7 +12,7 @@ Status: ✅ live · 🚧 stub / planned
 |---|---|---|
 | [overview.md](overview.md) | High-level idea: UKI software-BMC loop, target fleet, CAPI/Tinkerbell/Talos vision | ✅ |
 | [goals.md](goals.md) | Long-horizon (north star) and Phase 0 architecture spike goals | ✅ |
-| [status.md](status.md) | Progress snapshot cross-linked to `bd`: Phase 0 QEMU spikes & RPi 5 `arm64` bring-up done; CAPI, controller, crash-upload, UKI upgrade, and USB pre-flight still open | ✅ |
+| [status.md](status.md) | Progress snapshot cross-linked to `bd`: Phase 0 QEMU spikes, RPi 5 UEFI bring-up & native `arm64` `SYS_kexec_load` -> Talos v1.14.7 done; CAPI, UEFI/SMBIOS preservation, native tink-agent, controller, crash-upload, UKI upgrade, and USB pre-flight open | ✅ |
 | [log.md](log.md) | Append-only chronological log of ingests / decisions / progress / lint | ✅ |
 | [index.md](index.md) | This catalog | ✅ |
 
@@ -28,6 +28,7 @@ Status: ✅ live · 🚧 stub / planned
 | [decisions/ADR-0003-arm64-uefi-and-rpi5-boot-strategy.md](decisions/ADR-0003-arm64-uefi-and-rpi5-boot-strategy.md) | Accepted ADR: `arm64` UEFI firmware/kernel strategy, U-Boot UEFI + 4K/`VA_BITS=48` + `nr_cpus=1` + `crashkernel=512M` on RPi 5, and DGX Spark (GB10) posture | ✅ |
 | [architecture/system-overview.md](architecture/system-overview.md) | End-to-end `liferaft` system architecture with Mermaid topology, state machine, sequence, and disk layout diagrams | ✅ |
 | [architecture/control-plane.md](architecture/control-plane.md) | Rust UKI control plane design (`liferaft-arch-control`): crates, dev/prod profiles, REST API + `liferaft-ctl`, mTLS, and RAM budget | ✅ |
+| [architecture/arm64-kexec-and-fdt.md](architecture/arm64-kexec-and-fdt.md) | Current working `arm64` / Raspberry Pi 5 end-to-end boot architecture: U-Boot UEFI, live FDT merge, RP1 `arm,sbsa-uart` console, native `SYS_kexec_load`, `liferaft-preinit`, and UEFI/SMBIOS caveat | ✅ |
 | [plans/2026-12-06-qemu-kexec-spike.md](plans/2026-12-06-qemu-kexec-spike.md) | Implementation plan for QEMU UEFI virtual target (first test target) & EFI-only iPXE/`kexec` spike (`liferaft-arch-kexec`) | ✅ |
 | [plans/2026-12-07-crashkernel-spike.md](plans/2026-12-07-crashkernel-spike.md) | Implementation plan for UKI crash-kernel recovery (`crashkernel=` + `KEXEC_FILE_ON_CRASH`) spike (`liferaft-arch-crashkernel`) | ✅ |
 | [plans/2026-12-07-lvm-storage-spike.md](plans/2026-12-07-lvm-storage-spike.md) | Implementation plan for generic LVM partitioning template, OS positioning, resizing & Talos hybrid GPT+LVM spike (`liferaft-arch-lvm`) | ✅ |
@@ -38,6 +39,7 @@ Status: ✅ live · 🚧 stub / planned
 | [plans/2026-12-09-usb-auto-installer-and-distinct-consoles.md](plans/2026-12-09-usb-auto-installer-and-distinct-consoles.md) | Implementation plan for destructive USB auto-installer, build-gated Enter/auto guard, auto-reboot & distinct console screens (`liferaft-usb-autoflash`) | ✅ |
 | [plans/2026-12-09-bootloader-smee-pull-and-countdown.md](plans/2026-12-09-bootloader-smee-pull-and-countdown.md) | Implementation plan for Phase 1.1 bootloader: Smee-direct `allowPXE` pull, persistent `/liferaft/boot-config.json`, 30s offline countdown, `/v1/boot/hold`, `/v1/boot/targets` & `/v1/power/reset` (`liferaft-bootloader`) | ✅ |
 | [plans/2026-12-10-rpi5-uefi-bringup.md](plans/2026-12-10-rpi5-uefi-bringup.md) | Implementation plan for Raspberry Pi 5 U-Boot UEFI + custom `rpi-6.12.y` UKI + GPIO 6/8/10 serial SD card bring-up (`liferaft-arch-arm64`) | ✅ |
+| [plans/2026-12-10-per-target-dtb-kexec.md](plans/2026-12-10-per-target-dtb-kexec.md) | Implementation plan (Complete) for per-target Device Tree (`dtb`) `kexec` support, live FDT merge & RPi 5 CaptainOS kernel parity (`liferaft-per-target-dtb`) | ✅ |
 | [runbooks/build-usb-image.md](runbooks/build-usb-image.md) | Operational runbook: build `liferaft-usb-<profile>.img` using `scripts/build-usb.sh` defaults and overrides | ✅ |
 | [runbooks/usb-bootstrap.md](runbooks/usb-bootstrap.md) | Operational runbook: flash, boot, verify the bare-metal USB auto-installer, and upgrade Partition 1 ESP in place | ✅ |
 | [considerations/boot-crash-and-capi-risks.md](considerations/boot-crash-and-capi-risks.md) | Open technical unknowns and Phase 0 spikes across crashkernel, kexec, LVM, control plane, RPi 5/arm64, and CAPI/Tinkerbell | ✅ |
@@ -47,7 +49,7 @@ Status: ✅ live · 🚧 stub / planned
 | [development/2026-12-07-crashkernel-spike.md](development/2026-12-07-crashkernel-spike.md) | UKI crash-kernel recovery spike report: `rdinit` pre-init arming, Talos `CAP_SYS_BOOT` findings, and `crashkernel=` RAM sweep (`liferaft-arch-crashkernel`) | ✅ |
 | [development/2026-12-07-lvm-storage-spike.md](development/2026-12-07-lvm-storage-spike.md) | Generic LVM storage template, OS positioning, safe resizing, Talos hybrid GPT+LVM E2E & UKI size delta (`liferaft-arch-lvm`) | ✅ |
 | [development/2026-12-10-rpi5-uefi-spike.md](development/2026-12-10-rpi5-uefi-spike.md) | Physical Raspberry Pi 5 EFI-only U-Boot UEFI, SD-less NVMe cold boot, 4-core `kexec`, and `crashkernel=512M` recovery (`liferaft-arch-arm64`) | ✅ |
-| [development/2026-12-10-rpi5-talos-kexec-investigation.md](development/2026-12-10-rpi5-talos-kexec-investigation.md) | Living investigation log for RPi 5 `kexec` -> Talos `6.18.65-talos` (`liferaft-rpi5-talos-kexec`) | ✅ |
+| [development/2026-12-10-rpi5-talos-kexec-investigation.md](development/2026-12-10-rpi5-talos-kexec-investigation.md) | Resolved hardware investigation log (Runs #1–#8C-2, Gate 5, F13 UEFI/SMBIOS `/dev/mem` root cause) for RPi 5 `kexec` -> Talos v1.14.7 (`liferaft-rpi5-talos-kexec`) | ✅ |
 
 ## Raw sources (immutable)
 

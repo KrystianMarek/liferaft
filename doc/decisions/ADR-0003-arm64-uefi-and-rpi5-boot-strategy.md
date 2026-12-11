@@ -137,7 +137,9 @@ and validated the chosen stack end-to-end on a physical 16 GiB Raspberry Pi 5
 
 ## References
 
+- [`arm64` / Raspberry Pi 5 End-to-End Boot, FDT Merge & Native `SYS_kexec_load`](../architecture/arm64-kexec-and-fdt.md)
 - [Raspberry Pi 5 UEFI Bring-Up Spike Report](../development/2026-12-10-rpi5-uefi-spike.md)
+- [RPi 5 `kexec` -> Talos v1.14.7 Investigation Log](../development/2026-12-10-rpi5-talos-kexec-investigation.md)
 - [ARM64 UEFI Bring-Up Feasibility (RPi 5 & DGX Spark)](../considerations/arm64-rpi5-uefi-feasibility.md)
 - [ADR-0002: EFI-Only GRUB-less OS-Agnostic Boot and LVM Storage](ADR-0002-efi-only-grubless-os-agnostic-boot-and-lvm.md)
 - [Plan: Raspberry Pi 5 EFI-Only UEFI Bring-Up](../plans/2026-12-10-rpi5-uefi-bringup.md)

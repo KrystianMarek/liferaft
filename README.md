@@ -3,8 +3,9 @@
 A **Rust**-implemented, Unified Kernel Image (UKI) based software BMC for
 **consumer-grade UEFI hardware that has no built-in BMC and no BIOS/UEFI iPXE**.
 It targets **`amd64` (`x86_64`)** and
-**`arm64` (`aarch64`)** on an **EFI-only, GRUB-less** path. Raspberry Pi 5 is
-the planned first `arm64` SBC, not a board that has been brought up yet.
+**`arm64` (`aarch64`)** on an **EFI-only, GRUB-less** path. Raspberry Pi 5
+(16 GiB, BCM2712 D0 + NVMe HAT) is brought up and verified end-to-end as the
+initial `arm64` SBC reference target.
 
 On every boot the UKI is the initial target. It can partition, position, and
 resize disks through a generic LVM template, front iPXE (or a direct HTTPS
@@ -24,28 +25,40 @@ cluster itself. That integration is still a design task (`liferaft-arch-capi`).
 
 ## What works today
 
-Proven in QEMU UEFI (`aarch64` AAVMF and `x86_64` OVMF) and, where noted, on a
-ThinkPad T490s:
+Proven in QEMU UEFI (`aarch64` AAVMF and `x86_64` OVMF), on a bare-metal
+ThinkPad T490s (`x86_64`), and on a physical 16 GiB Raspberry Pi 5 (`arm64`):
 
 - EFI-only UKI boot, Smee-compatible iPXE fronting, and `kexec` into generic
-  Linux and Talos Linux v1.9.5.
-- Crash-kernel recovery (`rdinit=/liferaft-preinit`) with a live REST API and
-  dev SSH after panic. Bare-metal `TARGET=baremetal` needs `crashkernel=384M`.
+  Linux and Talos Linux (`v1.9.5` in QEMU; `v1.14.7` / `6.18.65-talos` on
+  physical Raspberry Pi 5).
+- **Raspberry Pi 5 `arm64` production boot path:** Patched U-Boot `v2026.10`
+  UEFI, SD-less NVMe cold boot, pure-Rust live FDT board-property merge, native
+  `arm64` `SYS_kexec_load` (48-byte trampoline), automatic RP1 `arm,sbsa-uart`
+  GPIO 14/15 `ttyAMA0` console fix, and hands-free Smee -> `LIFERAFT-BOOT`
+  fallback into Talos v1.14.7 (~33 s cold boot; see
+  [arm64 architecture](doc/architecture/arm64-kexec-and-fdt.md)).
+- Crash-kernel recovery (`rdinit=/liferaft-preinit`) with a live REST API, dev
+  SSH, and valid ELF `/proc/vmcore` after panic (`crashkernel=384M` on
+  `x86_64` bare metal; `crashkernel=512M` on Raspberry Pi 5).
 - Declarative LVM template: inspect, plan, apply, OS positioning, safe resize,
   and a Talos hybrid GPT+LVM layout.
-- `dd`-able USB stick that destructively installs onto an internal disk
-  (Enter guard or unattended), then cold-boots from that disk. Wired and Wi-Fi
-  bootstrap, key-only SSH, and prod mTLS PKI staging are included.
+- `dd`-able USB / microSD bootstrap media that destructively installs onto an
+  internal NVMe disk (Enter guard or unattended), then cold-boots from NVMe.
+  Wired and Wi-Fi bootstrap (`x86_64`), key-only SSH, and prod mTLS PKI
+  staging are included.
 - Versioned REST API (`api/v1/openapi.yaml`) with typed errors, bounded
   concurrency, and OU RBAC (`readonly`, `bmc-automation`, `admin`).
 - Boot policy: persistent `/liferaft/boot-config.json`, fast Smee `allowPXE`
-  probe, 30s interruptible local-boot countdown, verified local boot target,
-  and `POST /v1/power/reset`.
+  probe, 30s interruptible local-boot countdown, Ed25519 + SHA-256 verified
+  local boot target (`LIFERAFT-BOOT`, including optional `dtb`), and
+  `POST /v1/power/reset`.
 
 ## Not done yet
 
-- Raspberry Pi 5 / generic `arm64` UEFI feasibility (`liferaft-arch-arm64`).
+- Preserve UEFI/SMBIOS tables across `arm64` `SYS_kexec_load` to resolve Talos
+  `hardware.SystemInfoController` `/dev/mem` warning (`liferaft-arm64-kexec-uefi-smbios`).
 - CAPI + Tinkerbell + Talos BMC surface and cold-start design (`liferaft-arch-capi`).
+- Native CaptainOS / `tink-agent` compatibility investigation (`liferaft-native-tink-agent`).
 - Promoting proposed ADR-0001 and ADR-0002, and writing the Phase 1 plan.
 - Operator CLI (`liferaft-ctl`).
 - Controller check-in boot mode (`liferaft-controller`, not started).
@@ -118,12 +131,13 @@ Design and status live in the wiki under [`doc/`](doc/index.md):
 - [Overview](doc/overview.md) — architecture synthesis and hardware targets
 - [Goals](doc/goals.md) — north star and what this cycle still owes
 - [Status](doc/status.md) — snapshot cross-linked to `bd` (`liferaft-` prefix)
-- [Decisions](doc/decisions/README.md) — proposed ADRs (`ADR-0001`, `ADR-0002`)
+- [Decisions](doc/decisions/README.md) — accepted `ADR-0003` (`arm64` / RPi 5) and proposed `ADR-0001`, `ADR-0002`
 - [Considerations](doc/considerations/boot-crash-and-capi-risks.md) — resolved spikes and open risks
-- [System Architecture](doc/architecture/system-overview.md) and [Control Plane](doc/architecture/control-plane.md) — topology, crates, profiles, REST API. The control-plane page still shows `liferaft-proto` and `liferaft-ctl` as the target shape; neither crate exists yet.
+- [System Architecture](doc/architecture/system-overview.md), [`arm64` / RPi 5 Boot & FDT `kexec`](doc/architecture/arm64-kexec-and-fdt.md), and [Control Plane](doc/architecture/control-plane.md) — topology, working `arm64` boot path, crates, profiles, REST API. The control-plane page still shows `liferaft-proto` and `liferaft-ctl` as the target shape; neither crate exists yet.
 - [QEMU UEFI and `kexec` spike](doc/development/2026-12-06-qemu-kexec-spike.md)
 - [Crash-kernel recovery spike](doc/development/2026-12-07-crashkernel-spike.md)
 - [LVM storage template spike](doc/development/2026-12-07-lvm-storage-spike.md)
+- [Raspberry Pi 5 UEFI bring-up spike](doc/development/2026-12-10-rpi5-uefi-spike.md) and [RPi 5 -> Talos v1.14.7 `kexec` investigation](doc/development/2026-12-10-rpi5-talos-kexec-investigation.md)
 - [USB image build](doc/runbooks/build-usb-image.md) and [USB bootstrap](doc/runbooks/usb-bootstrap.md)
 - [Ecosystem analysis](doc/development/2026-12-06-ecosystem-analysis.md)
 - [AGENTS.md](AGENTS.md) — workflow, `bd`, and wiki conventions

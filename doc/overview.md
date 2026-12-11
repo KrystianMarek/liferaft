@@ -75,7 +75,7 @@ support**. It delivers a modern
 | **QEMU virtual target** *(first test target)* | `aarch64` & `x86_64` | EDK2 UEFI (AAVMF/OVMF) | Primary dev/CI test target in our automated verification pipeline |
 | **Generic `amd64` UEFI nodes** | `x86_64` | UEFI | Commodity servers, workstations, mini-PCs, and PCIe/GPU passthrough hosts (`no5lvl` for 4-level target kernels such as Talos `<= v1.11`) |
 | **Generic `arm64` UEFI nodes** | `aarch64` | UEFI | Standard `arm64` UEFI servers, workstations, and edge appliances |
-| **Raspberry Pi 5** *(initial `arm64` SBC test target)* | `aarch64` | UEFI (active EDK2 `rpi5-uefi` forks / U-Boot UEFI) | Actively tested and optimized for as our current `arm64` SBC reference board; Phase 0 spike evaluates active UEFI firmware options |
+| **Raspberry Pi 5** *(initial `arm64` SBC reference target)* | `aarch64` | U-Boot `v2026.10` UEFI ([ADR-0003](decisions/ADR-0003-arm64-uefi-and-rpi5-boot-strategy.md)) | Verified live on 16 GiB BCM2712 D0 + NVMe HAT: SD-less NVMe cold boot, native `SYS_kexec_load` + FDT merge + live RP1 `ttyAMA0` console into Talos v1.14.7, and `crashkernel=512M` recovery |
 
 ## Current Boundaries
 
@@ -87,9 +87,11 @@ and dead-disk recovery.
 ## Related
 
 - [System Architecture Overview](architecture/system-overview.md)
+- [`arm64` / Raspberry Pi 5 End-to-End Boot, FDT Merge & Native `SYS_kexec_load`](architecture/arm64-kexec-and-fdt.md)
 - [Control Plane Architecture](architecture/control-plane.md)
 - [ADR-0001: Rust Implementation and Dev/Prod Access Profiles](decisions/ADR-0001-rust-implementation-and-access-profiles.md)
 - [ADR-0002: EFI-Only GRUB-less OS-Agnostic Boot and LVM Storage](decisions/ADR-0002-efi-only-grubless-os-agnostic-boot-and-lvm.md)
+- [ADR-0003: `arm64` UEFI Firmware, Kernel, and Raspberry Pi 5 Boot Strategy](decisions/ADR-0003-arm64-uefi-and-rpi5-boot-strategy.md)
 - [Considerations: Boot, Crash Kernel, and CAPI Risks](considerations/boot-crash-and-capi-risks.md)
 - [Ecosystem Analysis](development/2026-12-06-ecosystem-analysis.md)
 - [Goals](goals.md) · [Status](status.md) · [Index](index.md) · [Log](log.md)

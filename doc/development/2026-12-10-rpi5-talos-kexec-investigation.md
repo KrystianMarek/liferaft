@@ -25,6 +25,7 @@
 | F10 | `board-talos.dts` (`/chosen/bootargs`) specifies `reboot=w coherent_pool=1M 8250.nr_uarts=1 pci=pcie_bus_safe cgroup_disable=memory numa_policy=interleave nvme.max_host_mem_size_mb=32`. Run #8B proved `6.18.65-talos` boots cleanly into `rpi5-worker-01` even without copying those defaults, though `home-lab` may include them if desired. | **Verified Live (Run #8B)** | `board.dtb`, `external/sbc-raspberrypi/artifacts/dtb/raspberrypi/patches/`. |
 | F11 | On the Pi 5 NVMe ESP (`/dev/nvme0n1p1`), U-Boot UEFI boots `EFI/BOOT/BOOTAA64.EFI` (a 24 MiB direct copy of the UKI, not `systemd-boot`). Runs #4–#7C still booted an older `EFI/BOOT/BOOTAA64.EFI` (`7102c1e...`) that lacked `patch_rp1_uart_for_upstream_sbsa`, explaining why `serial@30000` still failed with `-16` in Run #7C. | **Solved & Verified Live (Run #8B)** | Updated `EFI/BOOT/BOOTAA64.EFI`, `EFI/Linux/liferaft-rpi5-dev.efi`, and `EFI/Linux/liferaft-rpi5.efi` to `ce98e8af...`; verified live `/init` contains `CMDLINE_ADJUSTED` and `arm,sbsa-uart`. |
 | F12 | **ROOT CAUSE OF TALOS BOOT/NETWORK FAILURE:** Tinkerbell's RPi 5 iPXE cmdline (`manifest.json`) had 6 of the 7 Talos v1.14 default KSPP parameters (`slab_nomerge`, `consoleblank=0`, `printk.devkmsg=on`, `selinux=1`, `module.sig_enforce=1`, `proc_mem.force_override=never`) and **omitted `pti=on`**. Talos v1.14.7 `enforceKSPPRequirements` unconditionally requires both `slab_nomerge` and `pti=on` even on `arm64`, failing `phase systemRequirements (1/8)` at `t = 2.07s` and putting `machined` into termination (`UdevServiceController: service "udevd" not defined`, `eth0` and `:50000` never started). Adding `pti=on` in Run #8B immediately booted `rpi5-worker-01` in 10 seconds! | **ROOT CAUSE SOLVED & VERIFIED LIVE (Run #8B)** | `build/rpi5-serial.log:37830-37834`, `external/talos/pkg/kernel/kspp/kspp.go:26-27`, `external/talos/pkg/machinery/kernel/kernel.go:36-37`. |
+| F13 | **KNOWN CAVEAT — Talos `hardware.SystemInfoController` `open /dev/mem: no such file or directory`:** First-stage `liferaft` receives valid UEFI + `SMBIOS 3.7.0` (`SMBIOS 3.0=0x3f71a000`) from U-Boot, but `fdt.rs:720-726,803-815` strips `linux,uefi-*` before `SYS_kexec_load`. On `arm64`, `dmi_scan.c:678-762` only creates `/sys/firmware/dmi/tables` when `efi_enabled(EFI_CONFIG_TABLES)` is true. Talos `hardware.SystemInfoController` (`system.go:80-111`) -> `smbios.go:21-27` (`sync.Once` caches error permanently) -> `go-smbios` (`stream_linux.go:31-42`) falls back to `/dev/mem`, which Talos disables (`# CONFIG_DEVMEM is not set`). Benign for CAPI/Tinkerbell node Ready, but leaves `systeminformations` empty and blocks SideroLink/Omni & nodeID encryption. | **Root-Caused & Tracked (`liferaft-arm64-kexec-uefi-smbios`)** | `crates/liferaft-core/src/fdt.rs`, `external/linux-6.18.65/drivers/firmware/dmi_scan.c`, `external/talos/internal/app/machined/pkg/controllers/hardware/system.go`, `external/siderolabs-pkgs/kernel/build/config-arm64:3903`. |
 
 ---
 
@@ -161,6 +162,7 @@
     - `[   16.027158] [talos] service[kubelet](Running): Health check successful`
     - `[   16.454984] [talos] machine is running and ready`
   - **Verified via `talosctl` against `192.168.10.127:50000`:** `Talos v1.14.7` (`linux/arm64`), `/sys/bus/platform/devices/1f00030000.serial/driver -> sbsa-uart`, `/proc/cmdline` has `console=tty0 console=ttyAMA0,115200 ... clk_ignore_unused` (no `ttyAMA10`).
+- **Gate 5 — Hands-Free Production Reboot (2026-12-11):** After `home-lab` synced signed `manifest.json`, `manifest.sig`, and unpatched 85,275-byte `board.dtb` to `LIFERAFT-BOOT` (`/dev/nvme0n1p2`) and set `LIFERAFT_WAIT=0` + production `boot-config.json`, a cold reboot completed hands-free in **~33 s** (U-Boot -> `liferaft` Smee `403` -> `LIFERAFT-BOOT` local fallback -> `6.18.65-talos` live `ttyAMA0` console + `liferaft-preinit` crashloader armed -> `machine is running and ready`).
 
 ---
 
@@ -173,6 +175,7 @@
 
 ## Related
 
+- [`arm64` / Raspberry Pi 5 End-to-End Boot, FDT Merge & Native `SYS_kexec_load`](../architecture/arm64-kexec-and-fdt.md) — Current working architecture & F13 UEFI/SMBIOS caveat
 - [2026-12-10-rpi5-uefi-spike.md](2026-12-10-rpi5-uefi-spike.md) — Completed RPi 5 EFI-only UEFI bring-up (`liferaft-arch-arm64`)
 - [ADR-0003](../decisions/ADR-0003-arm64-uefi-and-rpi5-boot-strategy.md) — `arm64` UEFI & RPi 5 boot strategy
-- `bd` tickets: `liferaft-rpi5-talos-kexec`, `liferaft-rpi5-talos-kexec-pcie-rp1`, `liferaft-rpi5-talos-kexec-console`, `liferaft-rpi5-talos-kexec-cleanup`
+- `bd` tickets: `liferaft-rpi5-talos-kexec`, `liferaft-rpi5-talos-kexec-pcie-rp1`, `liferaft-rpi5-talos-kexec-console`, `liferaft-rpi5-talos-kexec-cleanup`, `liferaft-per-target-dtb` (all closed); follow-up `liferaft-arm64-kexec-uefi-smbios` (open)

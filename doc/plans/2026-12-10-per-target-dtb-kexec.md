@@ -1,8 +1,10 @@
 # Plan: Per-Target Device Tree (`dtb`) `kexec` Support & RPi 5 CaptainOS Kernel Parity
 
-**Status:** Planning
-**Date:** 2026-12-10
-**Ticket:** `bd` `liferaft-per-target-dtb` (related future epic: `liferaft-native-tink-agent`)
+**Status:** Complete
+**Date:** 2026-12-10 (completed 2026-12-11)
+**Ticket:** `bd` `liferaft-per-target-dtb` (closed; follow-up: `liferaft-rpi5-talos-kexec` closed, `liferaft-arm64-kexec-uefi-smbios` open, `liferaft-native-tink-agent` open)
+
+> **Completion note (2026-12-11):** Initial implementation landed in `28822ff`. During physical Raspberry Pi 5 hardware bring-up against Talos v1.14.7 (`6.18.65-talos`, `liferaft-rpi5-talos-kexec`), `kexec-tools` on `aarch64` was superseded by a pure-Rust native `SYS_kexec_load` loader with a 48-byte AArch64 trampoline (`9c5277d`), `#address-cells`/`#size-cells` translation in `merge_live_board_fdt()`, and automatic RP1 `arm,sbsa-uart` + `amba_console` cmdline resolution (`4ff4c81`). Verified live on RPi 5 in Run #8C-2 and hands-free Gate 5 reboot (`machine is running and ready` with live `ttyAMA0` console). See [doc/architecture/arm64-kexec-and-fdt.md](../architecture/arm64-kexec-and-fdt.md).
 
 ## Objective
 
@@ -22,12 +24,12 @@ Excluded:
 
 ## Tasks
 
-- [ ] Update `scripts/build-rpi5-artifacts.sh` to enable `CONFIG_SUSPEND=y`, `CONFIG_KEXEC=y`, and built-in CaptainOS containerd options, and assert `CONFIG_KEXEC=y` after `olddefconfig`.
-- [ ] Add `kexec-tools` to `tools/builder/Dockerfile` and bundle `/sbin/kexec` (+ shared libs) into `aarch64` UKIs in `scripts/build-uki.sh`.
-- [ ] Add `dtb: Option<BootArtifactRef>` to `BootTargetManifest` and `load_verified_boot_target()` in `liferaft-core/src/boot_target.rs`.
-- [ ] Implement `liferaft-core/src/fdt.rs` (`merge_live_board_fdt`) with full unit test coverage for `/memory`, `/reserved-memory`, `/chosen` UEFI props, PCIe `status`, and `local-mac-address` preservation.
-- [ ] Add `kexec_load_with_dtb_and_boot()` in `liferaft-core/src/kexec.rs` and wire optional `dtb` through `liferaft-agent/src/boot.rs` (local `LIFERAFT-BOOT` + `POST /v1/boot/kexec`).
-- [ ] Pass `cargo test --workspace`, `cargo clippy`, `cargo fmt`, `shellcheck`, `pre-commit`, rebuild RPi 5 artifacts + `liferaft-rpi5-dev.efi`, and validate live kexec into official Talos `v1.14.7` `arm64` on RPi 5 (`192.168.10.127`).
+- [x] Update `scripts/build-rpi5-artifacts.sh` to enable `CONFIG_SUSPEND=y`, `CONFIG_KEXEC=y`, and built-in CaptainOS containerd options, and assert `CONFIG_KEXEC=y` after `olddefconfig` (`28822ff`).
+- [x] Add `kexec-tools` to `tools/builder/Dockerfile` and bundle `/sbin/kexec` (+ shared libs) into `aarch64` UKIs in `scripts/build-uki.sh` (`28822ff`; superseded on `aarch64` by native Rust `SYS_kexec_load` + 48-byte trampoline in `9c5277d`).
+- [x] Add `dtb: Option<BootArtifactRef>` to `BootTargetManifest` and `load_verified_boot_target()` in `liferaft-core/src/boot_target.rs` (`28822ff`).
+- [x] Implement `liferaft-core/src/fdt.rs` (`merge_live_board_fdt`) with full unit test coverage for `/memory`, `/reserved-memory` (with cell-width translation), PCIe `status`, RP1 `arm,sbsa-uart` rewrite, and `local-mac-address` preservation (`28822ff`, `9c5277d`, `4ff4c81`; UEFI `/chosen` preservation tracked in `liferaft-arm64-kexec-uefi-smbios`).
+- [x] Add `kexec_load_with_dtb_and_boot()` in `liferaft-core/src/kexec.rs` and wire optional `dtb` through `liferaft-agent/src/boot.rs` (local `LIFERAFT-BOOT` + `POST /v1/boot/kexec`) (`28822ff`, `9c5277d`, `4ff4c81`).
+- [x] Pass `cargo test --workspace` (91/91), `cargo clippy`, `cargo fmt`, `shellcheck`, `pre-commit`, rebuild RPi 5 artifacts + `liferaft-rpi5-dev.efi`, and validate live kexec into official Talos `v1.14.7` `arm64` on RPi 5 (`192.168.10.127`, Run #8C-2 + Gate 5 hands-free reboot).
 
 ## Success Criteria
 

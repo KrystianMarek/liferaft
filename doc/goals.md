@@ -21,10 +21,12 @@ change in [log.md](log.md).
 
 ## Current Cycle
 
-Phase 0 QEMU spikes are done. The open work is the two remaining Phase 0
-research/design tasks, promoting the proposed ADRs, and the follow-on epics
-already filed in `bd` (controller check-in, crash upload, UKI upgrade, USB
-pre-flight). None of those follow-ons have started.
+Phase 0 QEMU spikes, physical Raspberry Pi 5 UEFI bring-up, and per-target DTB
+native `arm64` `SYS_kexec_load` into Talos v1.14.7 are done. The open work is
+the one remaining Phase 0 design task (`liferaft-arch-capi`), promoting the
+proposed ADRs, preserving UEFI/SMBIOS tables across `arm64` `SYS_kexec_load`
+(`liferaft-arm64-kexec-uefi-smbios`), and the queued follow-on epics filed in
+`bd`.
 
 ### Phase 0 leftovers
 
@@ -66,6 +68,8 @@ Epic: `liferaft-arch`
 
 ### Follow-on (filed, not started)
 
+- [ ] `liferaft-arm64-kexec-uefi-smbios` — preserve `/chosen/linux,uefi-*` across native `arm64` `SYS_kexec_load` so kexec'd Talos exposes `/sys/firmware/dmi/tables` and `hardware.SystemInfoController` succeeds cleanly.
+- [ ] `liferaft-native-tink-agent` — investigate native CaptainOS / `tink-agent` compatibility inside `liferaft` to eliminate the CaptainOS `kexec` hop.
 - [ ] `liferaft-usb-preflight` — network and hardware gate before a destructive USB flash, plus a non-destructive discovery boot.
 - [ ] `liferaft-controller` — controller check-in boot mode (research, then client, then home-lab integration).
 - [ ] `liferaft-crash-upload` — two-tier crash upload inside a 512M `crashkernel` budget.
@@ -90,6 +94,12 @@ Epic: `liferaft-arch`
   EFI-only U-Boot UEFI bring-up, microSD-to-NVMe auto-install, SD-less NVMe
   cold boot, 4-core `SYS_kexec_file_load`, `crashkernel=512M` panic recovery
   with 15.5 GiB ELF `/proc/vmcore`, and accepted `ADR-0003`).
+- **2026-12-11:** Closed `liferaft-per-target-dtb` and
+  `liferaft-rpi5-talos-kexec` (native Rust `arm64` `SYS_kexec_load` + pure-Rust
+  live FDT merge with cell-width translation + automatic RP1 `arm,sbsa-uart`
+  `ttyAMA0` console & `amba_console` lockout resolution, verified hands-free
+  booting upstream Talos v1.14.7 `6.18.65-talos` on Raspberry Pi 5 — see
+  [arm64-kexec-and-fdt.md](architecture/arm64-kexec-and-fdt.md)).
 
 ## Related
 

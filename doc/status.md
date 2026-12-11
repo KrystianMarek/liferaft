@@ -4,9 +4,9 @@ Current progress snapshot — the narrative complement to `bd status`. Refresh o
 any status change and during each [wiki-lint](runbooks/wiki-lint.md) pass. For
 the live work queue, run `bd ready` and `bd status`.
 
-_Last updated: 2026-12-10_
+_Last updated: 2026-12-11_
 
-Phase 0 QEMU spikes and physical Raspberry Pi 5 `arm64` UEFI bring-up (`liferaft-arch-arm64`) are complete. One Phase 0 design item (`liferaft-arch-capi`) remains open alongside the queued Phase 1+ feature epics.
+Phase 0 QEMU spikes, physical Raspberry Pi 5 `arm64` UEFI bring-up (`liferaft-arch-arm64`), and per-target DTB native `arm64` `SYS_kexec_load` into Talos Linux v1.14.7 (`liferaft-per-target-dtb`, `liferaft-rpi5-talos-kexec`) are complete and verified hands-free on hardware. One Phase 0 design item (`liferaft-arch-capi`) remains open alongside the queued Phase 1+ feature epics and one open `arm64` UEFI/SMBIOS follow-up bug (`liferaft-arm64-kexec-uefi-smbios`).
 
 ## In Progress
 
@@ -20,14 +20,23 @@ Phase 0 leftover (parent epic `liferaft-arch`, still open, 5/6 children closed):
 
 Ready, not part of Phase 0:
 
+- `liferaft-arm64-kexec-uefi-smbios` (P2 bug, discovered from `liferaft-rpi5-talos-kexec`) — preserve `/chosen/linux,uefi-*` across native `arm64` `SYS_kexec_load` so kexec'd Talos populates `/sys/firmware/dmi/tables` and `hardware.SystemInfoController` stops logging `open /dev/mem: no such file or directory`. See [arm64-kexec-and-fdt.md](architecture/arm64-kexec-and-fdt.md#known-limitations--active-follow-ups).
+- `liferaft-native-tink-agent` (P2 epic) — investigate native CaptainOS / `tink-agent` compatibility inside `liferaft` to eliminate the CaptainOS `kexec` hop on `arm64` boards.
 - `liferaft-usb-preflight` (P2 feature) — refuse to flash until network and hardware self-check pass; non-destructive discovery mode.
 - `liferaft-controller` (P2 epic) — controller check-in boot mode. Ready child: `liferaft-controller-research`. `liferaft-controller-client` is blocked on that research; `liferaft-controller-integrate` is blocked on the client.
 - `liferaft-uki-upgrade` (P2) — signature/SHA-256 verified UKI upgrade from a running target OS.
 - `liferaft-crash-upload` (P2 epic) — two-tier crash upload to `liferaft-crash-analyzer` inside a 512M `crashkernel` budget. Ready children: `liferaft-crash-upload-uki`, `liferaft-crash-upload-context`. `liferaft-crash-upload-agent` is blocked on those two; `liferaft-crash-upload-qemu-test` is blocked on the agent.
 
-`bd status` on 2026-12-10: 36 issues, 13 open, 0 in progress, 4 blocked, 23 closed, 9 ready.
+`bd status` on 2026-12-11: 44 issues, 15 open, 0 in progress, 4 blocked, 29 closed, 11 ready.
 
 ## Done Recently
+
+- Completed `liferaft-per-target-dtb` and `liferaft-rpi5-talos-kexec` (all children: `-sources`, `-pcie-rp1`, `-console`, `-cleanup`) on physical 16 GiB Raspberry Pi 5 (BCM2712 D0), booting upstream **Talos v1.14.7 (`6.18.65-talos`)** end-to-end with live GPIO 14/15 `ttyAMA0` console and hands-free Gate 5 production reboot (~33 s cold U-Boot -> Smee `403` -> verified `LIFERAFT-BOOT` local fallback -> `machine is running and ready`):
+  - Added optional `dtb` to `liferaft.io/v1alpha1` `BootTargetManifest` and `POST /v1/boot/kexec`, pure-Rust live FDT board-property merge (`crates/liferaft-core/src/fdt.rs`) with `#address-cells`/`#size-cells` translation for `/memory*` + `/reserved-memory`, enabled PCIe/RP1 UART propagation, and factory Ethernet MAC preservation.
+  - Replaced `kexec-tools` on `aarch64` with native Rust `SYS_kexec_load` + 48-byte bare-metal trampoline and `/proc/iomem` hole planning (`crates/liferaft-core/src/kexec.rs`, `9c5277d`).
+  - Solved upstream `6.18.x` RP1 `ttyAMA0` serial console automatically: `patch_rp1_uart_for_upstream_sbsa()` rewrites `arm,primecell` / `arm,pl011-axi` / `arm,pl011` under `rp1_nexus` to `arm,sbsa-uart` (`current-speed = <115200>`), and `adjust_cmdline_for_dtb()` drops earlier conflicting `console=ttyAMA*` tokens (avoiding `serial_core.c:2608` `amba_console` lockout) and appends `clk_ignore_unused` (`4ff4c81`, 91/91 unit tests passing).
+  - Verified Run #8C-2 (combined live `ttyAMA0` console + Talos `rpi5-worker-01` `:50000` + `kubelet` healthy + `liferaft-preinit` crashloader armed in the same boot) and documented the full working architecture in [doc/architecture/arm64-kexec-and-fdt.md](architecture/arm64-kexec-and-fdt.md) and [doc/development/2026-12-10-rpi5-talos-kexec-investigation.md](development/2026-12-10-rpi5-talos-kexec-investigation.md).
+  - Investigated the benign periodic Talos `hardware.SystemInfoController` (`open /dev/mem: no such file or directory`) log against `external/talos`, `external/linux-6.18.65`, and `go-smbios`, and filed `liferaft-arm64-kexec-uefi-smbios` to track preserving `/chosen/linux,uefi-*` across `arm64` `SYS_kexec_load`.
 
 - Completed `liferaft-arch-arm64` (and child tickets `liferaft-rpi5-console-wifi`, `liferaft-rpi5-nvme-bootstrap`, `liferaft-rpi5-uboot-nvme`, `liferaft-rpi5-hw-gates`, `liferaft-rpi5-docs-adr`) verified live on a physical 16 GiB Raspberry Pi 5 (BCM2712 D0) + 52Pi P33 M.2 NVMe HAT (Lexar NM620 1TB):
   - Patched upstream U-Boot `v2026.10` (`tools/builder/patch-uboot-rpi5.py`) to skip internal RP1 PCIe (`pcie@1000120000`), inherit BCM2712 inbound `dma-ranges` onto NVMe PCI endpoints and `UCLASS_BLK` I/O queues (fixing `err=-110`), and mirror console output to RP1 `UART0` (`0x1c00030000`).

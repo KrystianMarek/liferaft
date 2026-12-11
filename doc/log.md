@@ -13,6 +13,17 @@ Timeline: `grep "^## \[" doc/log.md | head`.
 
 ---
 
+## [2026-12-11] lint | Wiki & `bd` sync + `arm64` `kexec`/FDT architecture docs
+
+Overall: 🟢 Green
+- **New `bd` ticket & sync:** Filed `liferaft-arm64-kexec-uefi-smbios` (P2 bug, `discovered-from:liferaft-rpi5-talos-kexec`) tracking UEFI/SMBIOS preservation across `arm64` `SYS_kexec_load` to resolve Talos `hardware.SystemInfoController` `open /dev/mem: no such file or directory`; closed completed stale `in_progress` task `liferaft-per-target-dtb`; pushed via `bd dolt push` (44 total, 15 open, 0 in progress, 4 blocked, 29 closed, 11 ready).
+- **New architecture documentation:** Published [doc/architecture/arm64-kexec-and-fdt.md](architecture/arm64-kexec-and-fdt.md) documenting the complete working `arm64` / Raspberry Pi 5 end-to-end boot path (how and why each stage works, plus the verified UEFI/SMBIOS caveat).
+- **Freshness:** Updated [doc/status.md](status.md) (`2026-12-11` + live `bd status` counts), [doc/goals.md](goals.md), [doc/overview.md](overview.md), [README.md](../README.md), [doc/architecture/system-overview.md](architecture/system-overview.md), [doc/considerations/boot-crash-and-capi-risks.md](considerations/boot-crash-and-capi-risks.md), [doc/decisions/ADR-0003-arm64-uefi-and-rpi5-boot-strategy.md](decisions/ADR-0003-arm64-uefi-and-rpi5-boot-strategy.md), and [doc/development/2026-12-10-rpi5-talos-kexec-investigation.md](development/2026-12-10-rpi5-talos-kexec-investigation.md) (added Finding F13 + Gate 5 hands-free verification).
+- **Contradictions fixed:** Removed stale claims in `README.md` ("Raspberry Pi 5 ... not a board that has been brought up yet", `liferaft-arch-arm64` under "Not done yet"), `doc/overview.md` ("Phase 0 spike evaluates active UEFI firmware options"), `doc/goals.md` ("two remaining Phase 0 tasks"), `doc/architecture/system-overview.md` (`liferaft-arch-arm64` missing "done"), and `doc/development/README.md` (`Runs #1–#8B` -> `Runs #1–#8C-2 + Gate 5`).
+- **Orphans & index/log integrity:** Registered `architecture/arm64-kexec-and-fdt.md` and the previously unregistered `plans/2026-12-10-per-target-dtb-kexec.md` in [doc/index.md](index.md); marked `2026-12-10-per-target-dtb-kexec.md` `Complete` in both the plan file and [doc/plans/README.md](plans/README.md). Zero orphan pages across `doc/**/*.md`.
+- **Ticket/wiki consistency:** Every open/closed `bd` ticket now matches `doc/status.md`, `doc/goals.md`, `doc/plans/README.md`, and `README.md`.
+- **Coverage gap noted (no action taken):** `api/v1/openapi.yaml` and `api/v1/schemas/` do not yet document the optional `dtb` / `dtb_url` / `dtb_sha256` fields added in `28822ff` (code-facing API contract update, left for a dedicated contract update if desired).
+
 ## [2026-12-11] progress | Verified combined live `ttyAMA0` console + Talos `rpi5-worker-01` boot in Run #8C-2 (`liferaft-rpi5-talos-kexec-console`)
 
 - Closed `liferaft-rpi5-talos-kexec-console` after Run #8C-2 verified both a live GPIO 14/15 `ttyAMA0` console (+786 lines streaming in `minicom` through `machine is running and ready`) and Talos v1.14.7 `rpi5-worker-01` (`192.168.10.127:50000`, `kubelet` healthy) in the same boot with unpatched 85,275-byte Talos `board.dtb` and conflicting `console=ttyAMA10,115200 console=ttyAMA0,115200` cmdline; updated [doc/development/2026-12-10-rpi5-talos-kexec-investigation.md](development/2026-12-10-rpi5-talos-kexec-investigation.md):

@@ -181,17 +181,19 @@ Key invariants enforced across all templates:
 | Subsystem | Owner / Location | Primary Responsibility | Phase 0 Ticket |
 |---|---|---|---|
 | Control Plane & Profiles | [control-plane.md](control-plane.md) | Rust workspace, dev SSH vs prod REST API + `liferaft-ctl`, mTLS, UKI build, RAM budget | `liferaft-arch-control` (done) |
-| iPXE Fronting & `kexec` | `liferaft-core` (`ipxe`, `kexec`) | Smee-compatible iPXE subset evaluator, `memfd_create` + `kexec_file_load`, `no5lvl` guard | `liferaft-arch-kexec` (done — [report](../development/2026-12-06-qemu-kexec-spike.md)) |
+| iPXE Fronting & `kexec` | `liferaft-core` (`ipxe`, `kexec`, `fdt`) | Smee-compatible iPXE evaluator, `SYS_kexec_file_load` (ACPI/no-DTB), native `arm64` `SYS_kexec_load` + live FDT merge + RP1 SBSA UART rewrite (per-target DTB), `no5lvl` guard | `liferaft-arch-kexec`, `liferaft-per-target-dtb`, `liferaft-rpi5-talos-kexec` (done — [QEMU report](../development/2026-12-06-qemu-kexec-spike.md), [arm64 arch](arm64-kexec-and-fdt.md)) |
 | Crash-Kernel Loop | `liferaft-crashloader` + `liferaft-agent` | PE/UKI & `EFI_ZBOOT` extraction, PID 1 `rdinit` pre-init `KEXEC_FILE_ON_CRASH`, crash diagnostics | `liferaft-arch-crashkernel` (done — [report](../development/2026-12-07-crashkernel-spike.md)) |
 | Storage & LVM Engine | `liferaft-core` (`storage`) | Generic LVM template parser, ESP protection, PV/VG/LV creation, resize, OS positioning, Talos hybrid GPT+LVM | `liferaft-arch-lvm` (done — [report](../development/2026-12-07-lvm-storage-spike.md)) |
-| Multi-Arch UEFI | Build pipeline + kernel config | Generic `amd64` & `arm64` UEFI support, plus RPi 5 (`rpi5-uefi` / U-Boot UEFI) as initial `arm64` SBC test target | `liferaft-arch-arm64` |
+| Multi-Arch UEFI | Build pipeline + kernel config + U-Boot | Generic `amd64` & `arm64` UEFI support, plus RPi 5 U-Boot `v2026.10` UEFI + NVMe + `rpi-6.12.y` 4K UKI verified into Talos v1.14.7 | `liferaft-arch-arm64` (done — [ADR-0003](../decisions/ADR-0003-arm64-uefi-and-rpi5-boot-strategy.md), [arm64 arch](arm64-kexec-and-fdt.md)) |
 | CAPI / Tinkerbell Bridge | Redfish shim or Rufio `rpc` adapter | Translates Rufio BMC operations to `liferaft` REST API + out-of-band power fallback | `liferaft-arch-capi` |
 
 ## References
 
 - [Control Plane Architecture](control-plane.md)
+- [`arm64` / Raspberry Pi 5 End-to-End Boot, FDT Merge & Native `SYS_kexec_load`](arm64-kexec-and-fdt.md)
 - [ADR-0001: Rust Implementation and Dev/Prod Access Profiles](../decisions/ADR-0001-rust-implementation-and-access-profiles.md)
 - [ADR-0002: EFI-Only GRUB-less OS-Agnostic Boot and LVM Storage](../decisions/ADR-0002-efi-only-grubless-os-agnostic-boot-and-lvm.md)
+- [ADR-0003: `arm64` UEFI Firmware, Kernel, and Raspberry Pi 5 Boot Strategy](../decisions/ADR-0003-arm64-uefi-and-rpi5-boot-strategy.md)
 - [Considerations: Boot, Crash Kernel, and CAPI Risks](../considerations/boot-crash-and-capi-risks.md)
 - [Ecosystem Analysis](../development/2026-12-06-ecosystem-analysis.md)
 - [Overview](../overview.md)
