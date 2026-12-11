@@ -25,24 +25,30 @@ cluster itself. That integration is still a design task (`liferaft-arch-capi`).
 
 ## What works today
 
-Proven in QEMU UEFI (`aarch64` AAVMF and `x86_64` OVMF), on a bare-metal
-ThinkPad T490s (`x86_64`), and on a physical 16 GiB Raspberry Pi 5 (`arm64`):
+Proven in QEMU UEFI (`aarch64` AAVMF and `x86_64` OVMF) and running live in
+production mTLS mode across both bare-metal `talos-lab` nodes: a physical
+16 GiB Raspberry Pi 5 (`arm64`) and a bare-metal ThinkPad T490s (`x86_64`):
 
 - EFI-only UKI boot, Smee-compatible iPXE fronting, and `kexec` into generic
   Linux and Talos Linux (`v1.9.5` in QEMU; `v1.14.7` / `6.18.65-talos` on
-  physical Raspberry Pi 5).
+  physical `arm64` and `x86_64` bare metal).
+- **Production mTLS bare-metal UKIs (`arm64` + `x86_64`):** Zero SSH (`:22`
+  disabled), strict HTTPS+mTLS `:8443` with OU RBAC (`readonly`,
+  `bmc-automation`, `admin`), GitOps `cert-manager` PKI on the ESP, and
+  two-layer RTC-less clock hardening (pure-Rust SNTPv4 +
+  `MonotonicFloorTimeProvider`).
 - **Raspberry Pi 5 `arm64` production boot path:** Patched U-Boot `v2026.10`
   UEFI, SD-less NVMe cold boot, pure-Rust live FDT board-property merge, native
   `arm64` `SYS_kexec_load` (48-byte trampoline) with UEFI/SMBIOS preservation
   and fresh `kaslr-seed`/`rng-seed` injection, automatic RP1 `arm,sbsa-uart`
-  GPIO 14/15 `ttyAMA0` console fix, production mTLS UKI (`liferaft-rpi5-prod.efi`,
-  zero SSH, pure-Rust SNTPv4 + `MonotonicFloorTimeProvider` for RTC-less boots),
-  and hands-free Smee -> `LIFERAFT-BOOT` fallback into Talos v1.14.7 (~33 s cold
-  boot; see [arm64 architecture](doc/architecture/arm64-kexec-and-fdt.md)).
+  GPIO 14/15 `ttyAMA0` console fix, and hands-free Smee -> `LIFERAFT-BOOT`
+  fallback into Talos v1.14.7 (~33 s cold boot; see
+  [arm64 architecture](doc/architecture/arm64-kexec-and-fdt.md)).
 - Crash-kernel recovery (`rdinit=/liferaft-preinit`, dual-RP1 `rpi-6.18.y` on
   RPi 5) with live REST API (`https-mtls` in prod, dev SSH in dev) and valid ELF
-  `/proc/vmcore` after panic (`crashkernel=384M` on `x86_64` bare metal;
-  `crashkernel=512M` on Raspberry Pi 5, verified live on `6.18.65-talos`).
+  `/proc/vmcore` after panic (`crashkernel=384M` floor / `512M` live fleet
+  default on both `x86_64` and Raspberry Pi 5, verified live on physical
+  ThinkPad T490s and `6.18.65-talos` RPi 5).
 - Declarative LVM template: inspect, plan, apply, OS positioning, safe resize,
   and a Talos hybrid GPT+LVM layout.
 - `dd`-able USB / microSD bootstrap media that destructively installs onto an
@@ -93,13 +99,20 @@ Power-on / Reboot (UEFI, GRUB-less: amd64 / arm64)
 ## Quick Start (QEMU UEFI Virtual Target)
 
 ```bash
-# Rust workspace unit tests & lints
+# Rust workspace unit tests, lints & factory-gate R1 verification
 make test-unit
 make lint
+make verify
 
 # E2E EFI-only GRUB-less boot -> iPXE -> kexec (aarch64 or x86_64)
-make test-qemu-generic ARCH=aarch64
-make test-qemu-talos   ARCH=aarch64
+make test-qemu-generic    ARCH=aarch64
+make test-qemu-talos      ARCH=aarch64
+make test-qemu-bootloader ARCH=aarch64
+make test-qemu-prod-mtls  ARCH=aarch64
+
+# E2E Ed25519/SHA-256 verified UKI upgrade & rollback + static musl CLI build
+make build-upgrader        ARCH=aarch64
+make test-qemu-uki-upgrade ARCH=aarch64
 
 # E2E panic-to-liferaft crash-kernel recovery (aarch64 or x86_64)
 make test-qemu-crash-generic ARCH=aarch64 CRASHKERNEL=256M
@@ -118,11 +131,13 @@ make test-qemu-usb ARCH=x86_64
 
 | Path | What it is |
 |---|---|
-| `crates/liferaft-core` | Boot, storage, ESP, iPXE, and `kexec` library |
-| `crates/liferaft-agent` | UKI daemon: init, networking, REST API |
+| `crates/liferaft-core` | Boot, storage, ESP, FDT/DTB, UKI upgrade, iPXE, and `kexec` library |
+| `crates/liferaft-agent` | UKI daemon: init, SNTP/mTLS networking, REST API |
 | `crates/liferaft-crashloader` | PID 1 `rdinit` that arms the crash kernel before the target OS locks down `CAP_SYS_BOOT` |
+| `crates/liferaft-uki-upgrade` | Static musl CLI (`inspect`, `apply`, `rollback`, `sign`) for verified ESP UKI upgrades from running OSes |
 | `api/v1/` | OpenAPI spec, JSON Schemas, fixtures |
-| `scripts/`, `tools/builder/` | UKI, ESP, and USB image builds, plus the QEMU harness |
+| `scripts/`, `tools/builder/`, `tools/upgrader/` | UKI, ESP, USB, and `FROM scratch` upgrader OCI image builds, plus QEMU E2E harnesses |
+| `ci/` | Isolated Linux container `factory-gate` R2 verification |
 | `doc/` | Design wiki (start at [doc/index.md](doc/index.md)) |
 
 Runtime names: `LIFERAFT_*` env vars, `liferaft.*` kernel
@@ -143,6 +158,6 @@ Design and status live in the wiki under [`doc/`](doc/index.md):
 - [Crash-kernel recovery spike](doc/development/2026-12-07-crashkernel-spike.md)
 - [LVM storage template spike](doc/development/2026-12-07-lvm-storage-spike.md)
 - [Raspberry Pi 5 UEFI bring-up spike](doc/development/2026-12-10-rpi5-uefi-spike.md) and [RPi 5 -> Talos v1.14.7 `kexec` investigation](doc/development/2026-12-10-rpi5-talos-kexec-investigation.md)
-- [USB image build](doc/runbooks/build-usb-image.md) and [USB bootstrap](doc/runbooks/usb-bootstrap.md)
-- [Ecosystem analysis](doc/development/2026-12-06-ecosystem-analysis.md)
-- [AGENTS.md](AGENTS.md) — workflow, `bd`, and wiki conventions
+- [UKI upgrade runbook](doc/runbooks/uki-upgrade.md), [USB image build](doc/runbooks/build-usb-image.md), and [USB bootstrap](doc/runbooks/usb-bootstrap.md)
+- [Workspace coverage baseline](doc/benchmarks/2026-12-11-coverage-baseline.md) and [Ecosystem analysis](doc/development/2026-12-06-ecosystem-analysis.md)
+- [AGENTS.md](AGENTS.md) and [AGENTS.engineering.md](AGENTS.engineering.md) — workflow, `bd`, `factory-gate`, and wiki conventions

@@ -73,9 +73,9 @@ support**. It delivers a modern
 | Target Class | Architecture | Firmware | Notes |
 |---|---|---|---|
 | **QEMU virtual target** *(first test target)* | `aarch64` & `x86_64` | EDK2 UEFI (AAVMF/OVMF) | Primary dev/CI test target in our automated verification pipeline |
-| **Generic `amd64` UEFI nodes** | `x86_64` | UEFI | Commodity servers, workstations, mini-PCs, and PCIe/GPU passthrough hosts (`no5lvl` for 4-level target kernels such as Talos `<= v1.11`) |
+| **Generic `amd64` UEFI nodes** | `x86_64` | UEFI | Commodity servers, workstations, mini-PCs, and PCIe/GPU passthrough hosts (`no5lvl` for 4-level target kernels such as Talos `<= v1.11`); verified live on bare-metal ThinkPad T490s running prod mTLS UKI + Talos v1.14.7 + `crashkernel=512M` |
 | **Generic `arm64` UEFI nodes** | `aarch64` | UEFI | Standard `arm64` UEFI servers, workstations, and edge appliances |
-| **Raspberry Pi 5** *(initial `arm64` SBC reference target)* | `aarch64` | U-Boot `v2026.10` UEFI ([ADR-0003](decisions/ADR-0003-arm64-uefi-and-rpi5-boot-strategy.md)) | Verified live on 16 GiB BCM2712 D0 + NVMe HAT: SD-less NVMe cold boot, native `SYS_kexec_load` + FDT merge + live RP1 `ttyAMA0` console into Talos v1.14.7, and `crashkernel=512M` recovery |
+| **Raspberry Pi 5** *(initial `arm64` SBC reference target)* | `aarch64` | U-Boot `v2026.10` UEFI ([ADR-0003](decisions/ADR-0003-arm64-uefi-and-rpi5-boot-strategy.md)) | Verified live on 16 GiB BCM2712 D0 + NVMe HAT: SD-less NVMe cold boot, prod mTLS UKI with RTC-less SNTP/clock-floor hardening, native `SYS_kexec_load` + FDT merge + UEFI/SMBIOS + KASLR + live RP1 `ttyAMA0` console into Talos v1.14.7, zero-downtime `liferaft-uki-upgrade`, and `crashkernel=512M` recovery |
 
 ## Current Boundaries
 

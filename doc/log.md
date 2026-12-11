@@ -13,6 +13,12 @@ Timeline: `grep "^## \[" doc/log.md | head`.
 
 ---
 
+## [2026-12-11] lint | Wiki, README & `bd` sync pass + `v0.1.0` milestone tag (0 orphans, 0 broken links across 56 docs)
+
+- Audited all 56 markdown pages under `doc/` against [doc/index.md](index.md), every subdirectory `README.md`, and live `bd status` (`59` total, `13` open, `0` in progress, `4` blocked, `46` closed, `9` ready): 0 orphans, 0 unindexed pages, 0 broken relative links.
+- Refreshed root [README.md](../README.md) (`What works today`, `Quick Start`, `Repository layout` adding `crates/liferaft-uki-upgrade`, `tools/upgrader/`, and `ci/`, plus `Documentation` links), [doc/overview.md](overview.md), and resolved hardware/UEFI-SMBIOS status notes in [doc/considerations/boot-crash-and-capi-risks.md](considerations/boot-crash-and-capi-risks.md).
+- Tagged `liferaft` `v0.1.0` (paired with `tinkerbell-liferaft-action` `v0.4.0` at `247a4b8` and `home-lab` `liferaft-v0.1.0` at `f4ab9d6`) marking the live bare-metal production mTLS milestone across `rpi5-cp-01` (`arm64`) and `thinkpad-t490s` (`x86_64`).
+
 ## [2026-12-11] progress | Completed `liferaft-uki-upgrade` (verified UKI upgrade CLI + mTLS API + live RPi 5 & T490s fleet cutover)
 
 - Implemented PE machine-arch & cmdline profile validation (`crates/liferaft-core/src/uki.rs`), shared Ed25519/SHA-256-verified Partition 1 ESP upgrade, inspection, and rollback engine (`crates/liferaft-core/src/uki_upgrade.rs`), static musl CLI (`crates/liferaft-uki-upgrade`, `inspect`/`apply`/`rollback`/`sign`), `tools/upgrader/Containerfile` (`FROM scratch`), and `scripts/build-upgrader.sh`.
