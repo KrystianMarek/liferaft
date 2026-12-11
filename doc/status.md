@@ -6,7 +6,7 @@ the live work queue, run `bd ready` and `bd status`.
 
 _Last updated: 2026-12-11_
 
-Phase 0 QEMU spikes, physical Raspberry Pi 5 `arm64` UEFI bring-up (`liferaft-arch-arm64`), and per-target DTB native `arm64` `SYS_kexec_load` into Talos Linux v1.14.7 (`liferaft-per-target-dtb`, `liferaft-rpi5-talos-kexec`) are complete and verified hands-free on hardware. One Phase 0 design item (`liferaft-arch-capi`) remains open alongside the queued Phase 1+ feature epics and one open `arm64` UEFI/SMBIOS follow-up bug (`liferaft-arm64-kexec-uefi-smbios`).
+Phase 0 QEMU spikes, physical Raspberry Pi 5 `arm64` UEFI bring-up (`liferaft-arch-arm64`), per-target DTB native `arm64` `SYS_kexec_load` into Talos Linux v1.14.7 (`liferaft-per-target-dtb`, `liferaft-rpi5-talos-kexec`), live `6.18.65-talos` crash recovery (`liferaft-rpi5-talos-crash-drill`), and UEFI/SMBIOS + KASLR preservation (`liferaft-arm64-kexec-uefi-smbios`, `liferaft-arm64-fdt-kaslr-seed`) are complete and verified on physical hardware. One Phase 0 design item (`liferaft-arch-capi`) remains open alongside the queued Phase 1+ feature epics (next up: `liferaft-rpi5-prod-uki`).
 
 ## In Progress
 
@@ -21,17 +21,17 @@ Phase 0 leftover (parent epic `liferaft-arch`, still open, 5/6 children closed):
 Ready, not part of Phase 0:
 
 - `liferaft-rpi5-prod-uki` (P1 task, discovered from `liferaft-rpi5-talos-kexec`) — build, verify, and roll out production `liferaft-rpi5-prod.efi` (mTLS `:8443` only, no dev SSH/API, `LIFERAFT_WAIT=0`) and verify crash UKI PE signing behavior; coordinates with `liferaft-uki-upgrade` and T490s migration off `soft-bmc@3de7cd5`.
-- `liferaft-arm64-kexec-uefi-smbios` (P2 bug, discovered from `liferaft-rpi5-talos-kexec`) — preserve `/chosen/linux,uefi-*` across native `arm64` `SYS_kexec_load` so kexec'd Talos populates `/sys/firmware/dmi/tables` and `hardware.SystemInfoController` stops logging `open /dev/mem: no such file or directory`. See [arm64-kexec-and-fdt.md](architecture/arm64-kexec-and-fdt.md#known-limitations--active-follow-ups).
-- `liferaft-arm64-fdt-kaslr-seed` (P2 feature, discovered from `liferaft-rpi5-talos-kexec`) — inject fresh random `/chosen/kaslr-seed` and `/chosen/rng-seed` during `fdt.rs` `kexec` merge so `6.18.65-talos` enables KASLR and early entropy.
 - `liferaft-native-tink-agent` (P2 epic) — investigate native CaptainOS / `tink-agent` compatibility inside `liferaft` to eliminate the CaptainOS `kexec` hop on `arm64` boards (preserve CaptainOS containerd built-ins in `scripts/build-rpi5-artifacts.sh` until landed).
 - `liferaft-usb-preflight` (P2 feature) — refuse to flash until network and hardware self-check pass; non-destructive discovery mode.
 - `liferaft-controller` (P2 epic) — controller check-in boot mode. Ready child: `liferaft-controller-research`. `liferaft-controller-client` is blocked on that research; `liferaft-controller-integrate` is blocked on the client.
 - `liferaft-uki-upgrade` (P2) — signature/SHA-256 verified UKI upgrade from a running target OS (coordinating RPi 5 3-path ESP update + T490s migration off `soft-bmc@3de7cd5`).
 - `liferaft-crash-upload` (P2 epic) — two-tier crash upload to `liferaft-crash-analyzer` inside a 512M `crashkernel` budget. Ready children: `liferaft-crash-upload-uki`, `liferaft-crash-upload-context`. `liferaft-crash-upload-agent` is blocked on those two; `liferaft-crash-upload-qemu-test` is blocked on the agent.
 
-`bd status` on 2026-12-11: 59 issues, 18 open, 0 in progress, 4 blocked, 41 closed, 14 ready.
+`bd status` on 2026-12-11: 59 issues, 15 open, 0 in progress, 4 blocked, 44 closed, 11 ready.
 
 ## Done Recently
+
+- Completed `liferaft-arm64-kexec-uefi-smbios` and `liferaft-arm64-fdt-kaslr-seed` (plan: [2026-12-11-arm64-kexec-uefi-smbios-and-kaslr.md](plans/2026-12-11-arm64-kexec-uefi-smbios-and-kaslr.md)): implemented validated all-or-nothing `/chosen/linux,uefi-*` + `smbios3-entrypoint` preservation in `crates/liferaft-core/src/fdt.rs`, page-aligned UEFI/SMBIOS range subtraction from `free_ram` in `crates/liferaft-core/src/kexec.rs`, and fresh `/dev/urandom` `kaslr-seed` (8 B), `rng-seed` (128 B), and `linux,booted-from-kexec` injection on every `arm64` `SYS_kexec_load`. Verified via `make verify`, `make test-qemu-bootloader ARCH=aarch64`, and live physical RPi 5 `6.18.65-talos` with `home-lab` (`t14`): `EFI v2.11 by Das U-Boot`, `SMBIOS 3.7.0`, `/sys/firmware/dmi/tables` populated (`301B` + `24B`), `talosctl get systeminformations` populated (`raspberrypi` / `Raspberry Pi 5 Model B Rev 1.1` / serial `5001999971e91046`), `KASLR enabled`, `random: crng init done`, zero `hardware.SystemInfoController` `/dev/mem` errors, full 16 GiB RAM, and `kexec_crash_loaded=1` (`512M`).
 
 - Completed `liferaft-rpi5-talos-crash-drill` (report: [2026-12-11-rpi5-talos-crash-drill.md](development/2026-12-11-rpi5-talos-crash-drill.md), plan: [2026-12-11-rpi5-crashkernel-rp1-nexus.md](plans/2026-12-11-rpi5-crashkernel-rp1-nexus.md)): upgraded the RPi 5 UKI kernel to `rpi-6.18.y` (`6.18.67-v8-4k+`) with dual `CONFIG_MFD_RP1=y` + `CONFIG_MISC_RP1=y` runtime `rp1_nexus` DT handoff + kdump NULL guards and `liferaft-crashloader` `adjust_cmdline_for_dtb()` (`clk_ignore_unused`), passing the live physical RPi 5 `6.18.65-talos` `sysrq c` crash drill end-to-end (13.5 s boot into crash mode, `16,713,920,512`-byte valid ELF64 `/proc/vmcore`, `:8443` API + SSH, zero ESP writes, and hands-free `POST :8443/v1/power/reset` recovery to healthy `talos-lab`).
 

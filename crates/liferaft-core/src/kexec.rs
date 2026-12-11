@@ -281,7 +281,20 @@ pub fn parse_iomem_free_ram(iomem: &str) -> Vec<(u64, u64)> {
         }
     }
 
-    for (ex_start, ex_end) in excluded {
+    subtract_reserved_ranges(&ram, &excluded)
+}
+
+/// Subtract inclusive `(start, end)` reserved physical ranges from a list of
+/// free `System RAM` ranges, returning sorted non-empty remaining ranges.
+pub fn subtract_reserved_ranges(
+    free_ram: &[(u64, u64)],
+    reserved: &[(u64, u64)],
+) -> Vec<(u64, u64)> {
+    let mut ram: Vec<(u64, u64)> = free_ram.iter().copied().filter(|&(s, e)| s <= e).collect();
+    for &(ex_start, ex_end) in reserved {
+        if ex_end < ex_start {
+            continue;
+        }
         let mut next = Vec::with_capacity(ram.len() + 1);
         for (a, b) in ram {
             if ex_end < a || ex_start > b {
@@ -297,7 +310,6 @@ pub fn parse_iomem_free_ram(iomem: &str) -> Vec<(u64, u64)> {
         }
         ram = next;
     }
-
     ram.sort_unstable_by_key(|&(s, _)| s);
     ram
 }
@@ -616,9 +628,16 @@ fn kexec_load_arm64_native(
     };
 
     let iomem = std::fs::read_to_string("/proc/iomem")?;
-    let free_ram = parse_iomem_free_ram(&iomem);
+    let uefi_reserved = crate::fdt::extract_uefi_reserved_ranges(merged_dtb, page_size);
+    if !uefi_reserved.is_empty() {
+        println!(
+            "[LIFERAFT] ARM64_KEXEC_UEFI_PRESERVED reserved_ranges={}",
+            uefi_reserved.len()
+        );
+    }
+    let free_ram = subtract_reserved_ranges(&parse_iomem_free_ram(&iomem), &uefi_reserved);
 
-    // Reserve generous headroom for patching /chosen (bootargs + initrd-start/end).
+    // Reserve generous headroom for patching /chosen (bootargs + initrd-start/end + seeds).
     let dtb_budget = merged_dtb
         .len()
         .saturating_add(cmdline.len())
@@ -1017,6 +1036,13 @@ mod tests {
         assert_eq!(free[2], (0x3a80_0000, 0x3e3f_ffff));
         assert_eq!(free[3], (0x4000_0000, 0xfbff_efff));
         assert_eq!(free[4], (0xffff_f000, 0x3_ec5f_ffff));
+
+        let with_uefi_guard = subtract_reserved_ranges(
+            &free,
+            &[(0x4000_0000, 0x4000_ffff), (0x5000_0000, 0x5000_ffff)],
+        );
+        assert_eq!(with_uefi_guard[3], (0x4001_0000, 0x4fff_ffff));
+        assert_eq!(with_uefi_guard[4], (0x5001_0000, 0xfbff_efff));
 
         let hdr = Arm64ImageHeader {
             text_offset: 0,

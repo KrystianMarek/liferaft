@@ -13,6 +13,13 @@ Timeline: `grep "^## \[" doc/log.md | head`.
 
 ---
 
+## [2026-12-11] progress | Completed `liferaft-arm64-kexec-uefi-smbios` & `liferaft-arm64-fdt-kaslr-seed` (UEFI/SMBIOS + KASLR verified on physical RPi 5)
+
+- Implemented validated all-or-nothing `/chosen/linux,uefi-*` + `smbios3-entrypoint` preservation in `crates/liferaft-core/src/fdt.rs` (`merge_live_board_fdt()` and `patch_chosen_for_kexec()`) and page-aligned physical range exclusion (`extract_uefi_reserved_ranges()` + `subtract_reserved_ranges()` in `crates/liferaft-core/src/kexec.rs`) before `plan_arm64_kexec_layout()`.
+- Injected fresh non-zero 8-byte BE `/chosen/kaslr-seed`, 128-byte `/chosen/rng-seed` (sourced from `/dev/urandom`), and empty `/chosen/linux,booted-from-kexec` in `patch_chosen_for_kexec()`, matching Linux `drivers/of/kexec.c`.
+- Verified with `make verify` (`factory-gate` R1), `make test-qemu-bootloader ARCH=aarch64`, and live physical RPi 5 (`rpi5-cp-01`, `6.18.65-talos`, UKI `a036ce54...`) with `home-lab` (`t14`): `efi: EFI v2.11 by Das U-Boot`, `SMBIOS 3.7.0 present.`, `/sys/firmware/dmi/tables` populated (`DMI` `301B` + `smbios_entry_point` `24B`), `talosctl get systeminformations` populated (`manufacturer: raspberrypi`, `productName: Raspberry Pi 5 Model B Rev 1.1`, `serialnumber: 5001999971e91046`), `KASLR enabled`, `random: crng init done`, zero `hardware.SystemInfoController` `/dev/mem` errors, full 16 GiB RAM, `kexec_crash_loaded=1` (`512M`), and `talos-lab` healthy (`Cluster/talos-lab` `AVAILABLE=True`, both nodes `Ready`, `9/9` `kube-system` pods Running).
+- Updated [doc/architecture/arm64-kexec-and-fdt.md](architecture/arm64-kexec-and-fdt.md), [doc/plans/2026-12-11-arm64-kexec-uefi-smbios-and-kaslr.md](plans/2026-12-11-arm64-kexec-uefi-smbios-and-kaslr.md) (`Complete`), [doc/plans/README.md](plans/README.md), [doc/index.md](index.md), and [doc/status.md](status.md); closed both tickets in `bd` (`bd status`: 59 total, 15 open, 0 in progress, 4 blocked, 44 closed, 11 ready).
+
 ## [2026-12-11] progress | Completed `liferaft-rpi5-talos-crash-drill` (`rpi-6.18.y` dual-RP1 crash kernel verified on physical RPi 5)
 
 - Ran live physical RPi 5 (`rpi5-cp-01`, `192.168.10.127`) `sysrq c` panic drill on running Talos v1.14.7 (`6.18.65-talos`) in coordination with `home-lab` (`t14`).

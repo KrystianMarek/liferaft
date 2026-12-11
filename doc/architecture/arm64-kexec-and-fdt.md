@@ -14,7 +14,7 @@ While the primary hardware reference is a 16 GiB Raspberry Pi 5 (`0xe04171`), th
 flowchart TB
     EEPROM["RPi 5 SPI EEPROM (stock)"] --> UBOOT["U-Boot v2026.10 UEFI (DMA/RP1 patches)"]
     UBOOT --> UKI["EFI/BOOT/BOOTAA64.EFI (liferaft UKI)"]
-    UKI --> AGENT["liferaft-agent (rpi-6.12.y, 4K, nr_cpus=1)"]
+    UKI --> AGENT["liferaft-agent (rpi-6.18.y, 4K, nr_cpus=1)"]
     AGENT --> POLICY{"Smee allowPXE probe"}
     POLICY -- "HTTP 200 iPXE" --> FETCH["Fetch kernel + initrd + DTB"]
     POLICY -- "HTTP 403/404" --> LOCAL["Verify LIFERAFT-BOOT (Ed25519 + SHA-256)"]
@@ -41,9 +41,9 @@ Measured hands-free cold boot time (Gate 5): **~33 s** from power-on / reset thr
   2. **Inherit BCM2712 inbound `dma-ranges` (`0x10_0000_0000` offset):** Dynamically enumerated PCIe endpoints and `UCLASS_BLK` child devices lack DT nodes, so stock U-Boot `v2026.10` leaves `dma_size = 0` and NVMe Identify/I/O commands time out with `err=-110`. Inheriting the host bridge's inbound DMA window onto both `nvme_pci` and `nvme_blk` fixes NVMe reads cleanly.
   3. **RP1 `UART0` console mirroring:** Keeps firmware output visible on 40-pin GPIO pins 6/8/10 (`115200 8N1`).
 
-### 2. First-Stage `liferaft` UKI (`rpi-6.12.y`, `4K`, `VA_BITS=48`, `nr_cpus=1`)
+### 2. First-Stage `liferaft` UKI (`rpi-6.18.y`, `4K`, `VA_BITS=48`, `nr_cpus=1`)
 
-- **How it works:** `scripts/build-rpi5-artifacts.sh` compiles `raspberrypi/linux` (`rpi-6.12.y`, `6.12.121-v8-4k+`) with `CONFIG_ARM64_4K_PAGES=y`, `CONFIG_ARM64_VA_BITS_48=y`, `CONFIG_SUSPEND=y`, `CONFIG_KEXEC=y`, `CONFIG_KEXEC_FILE=y`, `CONFIG_CRASH_DUMP=y`, and `tools/builder/patch-kernel-rpi5.py` (`drivers/mfd/rp1.c` crash-shutdown NULL guard). `scripts/build-uki.sh` packages it with `liferaft-agent` and `liferaft-crashloader` into a `22.4 MiB` Ethernet-only Type #2 UKI (Wi-Fi omitted) with `nr_cpus=1` on its embedded cmdline.
+- **How it works:** `scripts/build-rpi5-artifacts.sh` compiles `raspberrypi/linux` (`rpi-6.18.y`, `6.18.67-v8-4k+`) with `CONFIG_ARM64_4K_PAGES=y`, `CONFIG_ARM64_VA_BITS_48=y`, `CONFIG_SUSPEND=y`, `CONFIG_KEXEC=y`, `CONFIG_KEXEC_FILE=y`, `CONFIG_CRASH_DUMP=y`, **both** `CONFIG_MFD_RP1=y` and `CONFIG_MISC_RP1=y`, and `tools/builder/patch-kernel-rpi5.py` (kdump NULL `pcie_irqd` guards across both RP1 drivers plus runtime `rp1_nexus` DT-topology handoff so cold U-Boot boots bind `mfd/rp1.c` while Talos `6.18` crash boots bind `rp1_pci.c`). `scripts/build-uki.sh` packages it with `liferaft-agent` and `liferaft-crashloader` into a ~`23.8 MiB` Ethernet-only Type #2 UKI (Wi-Fi omitted) with `nr_cpus=1` on its embedded cmdline.
 - **Why each knob is required:**
   - **`4K` pages + `VA_BITS=48`:** Matches Talos `arm64` (`CONFIG_ARM64_VA_BITS_48=y`), avoids `VA_BITS=52` (`FEAT_LPA2`) `kexec` page-table panics, and supports `kexec` into either 4 KiB or 64 KiB target kernels.
   - **`CONFIG_SUSPEND=y` + `CONFIG_KEXEC=y`:** On `arm64`, `ARCH_SUPPORTS_KEXEC` depends on `PM_SLEEP_SMP` -> `CONFIG_SUSPEND`; `CONFIG_KEXEC=y` enables raw `SYS_kexec_load` needed for per-target DTB boot.
@@ -60,13 +60,13 @@ Measured hands-free cold boot time (Gate 5): **~33 s** from power-on / reset thr
 
 ### 4. Pure-Rust Live FDT Merge (`crates/liferaft-core/src/fdt.rs`)
 
-- **Why a per-target DTB is required:** `liferaft`'s `rpi-6.12.y` kernel uses downstream Raspberry Pi DT bindings (`drivers/mfd/rp1.c`), whereas upstream Talos `v1.14.7` (`6.18.65-talos`) uses the upstream `rp1_nexus` / `drivers/misc/rp1/rp1_pci.c` binding (`sbc-raspberrypi` `bcm2712-rpi-5-b.dtb`). Passing `liferaft`'s live DT directly via `SYS_kexec_file_load` leaves upstream `6.18.65` without working RP1 peripherals, and Linux's `SYS_kexec_file_load` syscall has no DTB argument on `arm64`.
+- **Why a per-target DTB is required:** Cold-booted U-Boot provides downstream Raspberry Pi DT bindings (`pcie@1000120000/rp1`), whereas upstream Talos `v1.14.7` (`6.18.65-talos`) expects the upstream `rp1_nexus` / `drivers/misc/rp1/rp1_pci.c` topology (`sbc-raspberrypi` `bcm2712-rpi-5-b.dtb`). Passing U-Boot's live DT directly via `SYS_kexec_file_load` leaves upstream `6.18.65` without working RP1 peripherals, and Linux's `SYS_kexec_file_load` syscall has no DTB argument on `arm64`.
 - **How `merge_live_board_fdt(target_dtb, live_fdt)` works:** Parses both FDT v17 blobs in pure Rust and grafts runtime hardware facts from `/sys/firmware/fdt` into the target OS's unpatched `board.dtb`:
   1. **Memory-reservation block & `/memory*` + `/reserved-memory` with cell-width translation:** The live firmware FDT uses `#size-cells = <1>` while Talos's `board.dtb` uses `#size-cells = <2>`. `convert_reg_tuples()` and `convert_size_cells()` translate `reg`, `alloc-ranges`, `size`, and `alignment` cell widths so the target kernel sees the full **16 GiB RAM map** and `atf@0` reservations without truncation.
   2. **Board identity & serial metadata:** Copies `serial-number`, `model`, `system` revision properties, and safe `/chosen` board properties (`stdout-path`, `rpi-boardrev-ext`, `rpi-duid`, `rpi-serial64`, `u-boot,version`).
   3. **Enabled PCIe & RP1 UART propagation:** Propagates `status = "okay"` for enabled `pcie@*` root ports (such as `pcie@1000110000` for the NVMe HAT) and enabled RP1 `serial@30000`.
   4. **Factory Ethernet MAC propagation:** Copies `local-mac-address` / `mac-address` from live `ethernet@100000` (`macb`) into the target tree regardless of wrapper nesting (`rp1_nexus`), preserving board MAC `88:a2:9e:87:90:35`.
-  5. **UEFI property stripping (temporary — see Known Caveats):** Currently strips `linux,uefi-*` and `smbios3-entrypoint` from `/chosen` so the target boots pure Devicetree.
+  5. **Validated all-or-nothing UEFI & SMBIOS preservation:** Strips any stale target DTB pointers first, then validates all five live `/chosen/linux,uefi-*` properties (`system-table`, `mmap-start`, `mmap-size`, `mmap-desc-size >= 40`, `mmap-desc-ver == 1`) before copying them plus `smbios3-entrypoint` into the merged DTB (falling back cleanly to pure Devicetree if any property is missing or invalid). `kexec_load_arm64_native()` also extracts page-aligned ranges for these tables via `extract_uefi_reserved_ranges()` and subtracts them from `free_ram` before segment placement.
 
 ### 5. RP1 GPIO 14/15 `ttyAMA0` Console on Upstream `6.18.x` Kernels
 
@@ -92,7 +92,7 @@ Getting live serial output on the 40-pin GPIO header (pins 6/8/10 -> RP1 `UART0`
   3. Plans non-overlapping, alignment-compliant physical addresses (`plan_arm64_kexec_layout()`) for:
      - **Kernel `Image`** (2 MiB aligned + `text_offset`, reserving full `image_size` BSS),
      - **Combined initrd** (page aligned, including the `liferaft-preinit` crashloader overlay),
-     - **Patched FDT** (`patch_chosen_for_kexec()` sets `bootargs`, 64-bit big-endian `linux,initrd-start` / `linux,initrd-end`, and strips `kaslr-seed`),
+     - **Patched FDT** (`patch_chosen_for_kexec()` sets `bootargs`, 64-bit big-endian `linux,initrd-start` / `linux,initrd-end`, empty `linux,booted-from-kexec`, fresh non-zero 8-byte BE `kaslr-seed` + 128-byte `rng-seed` from `/dev/urandom`, and retains only validated complete UEFI/SMBIOS pointers),
      - **48-byte bare-metal AArch64 trampoline** (`build_arm64_kexec_trampoline(kernel_entry, dtb_phys)`): loads `x0 = dtb_phys`, zeroes `x1..x3` per Linux `Documentation/arch/arm64/booting.rst`, and branches via `br x4` to `kernel_entry`.
   4. Invokes `SYS_kexec_load` (`syscall(104)`) directly with `KEXEC_ARCH_AARCH64` (`183 << 16`), syncs disks, and calls `LINUX_REBOOT_CMD_KEXEC`.
   - When **no `dtb`** is provided (e.g., generic `amd64` / `arm64` ACPI targets), `liferaft` continues using `SYS_kexec_file_load` unchanged.
@@ -104,30 +104,12 @@ Getting live serial output on the 40-pin GPIO header (pins 6/8/10 -> RP1 `UART0`
 
 ---
 
-## Known Limitations & Active Follow-Ups
+## Resolved Follow-Ups & Remaining Invariants (Synced with `home-lab` Phase 2)
 
-### Missing UEFI / SMBIOS Tables After `arm64` `SYS_kexec_load` (`liferaft-arm64-kexec-uefi-smbios`)
-
-- **Symptom on live `rpi5-worker-01`:** Periodic Talos console log:
-  ```text
-  [talos] controller failed {"component": "controller-runtime", "controller": "hardware.SystemInfoController", "error": "failed to open stream: open /dev/mem: no such file or directory"}
-  ```
-- **Verified root cause:**
-  1. First-stage `liferaft` receives valid UEFI + `SMBIOS 3.7.0` (`SMBIOS 3.0=0x3f71a000`) from U-Boot `v2026.10`.
-  2. `crates/liferaft-core/src/fdt.rs:720-726,803-815` strips `linux,uefi-*` and `smbios3-entrypoint` from `/chosen` before `SYS_kexec_load`.
-  3. The kexec'd Talos kernel logs `efi: UEFI not found.` and `DMI not present or invalid.`. In `drivers/firmware/dmi_scan.c:678-762`, `arm64` only populates `/sys/firmware/dmi/tables` when `efi_enabled(EFI_CONFIG_TABLES)` is true (`CONFIG_DMI_SCAN_MACHINE_NON_EFI_FALLBACK` is disabled on `arm64`, and Linux 6.18 has no DT `smbios3-entrypoint` parser).
-  4. Talos `hardware.SystemInfoController` (`internal/app/machined/pkg/controllers/hardware/system.go:80-111`) calls `pkgSMBIOS.GetSMBIOSInfo()` (`internal/pkg/smbios/smbios.go:21-27`, cached permanently in `sync.Once`). `siderolabs/go-smbios` (`v0.3.4`, `stream_linux.go:31-42`) stats `/sys/firmware/dmi/tables/smbios_entry_point`, sees `ENOENT`, and falls back to `/dev/mem`, which Talos intentionally compiles out (`# CONFIG_DEVMEM is not set`).
-- **Impact:**
-  - **Benign** for current CAPI / Tinkerbell operation: node boots cleanly, joins Kubernetes `Ready`, runs workloads, and Tootles matches by MAC.
-  - **Degraded / blocked features:** `talosctl get systeminformations` / `processors` / `memorymodules` remain empty (early return before `procfs` fallback), console dashboard hardware fields stay blank, `metal` `PlatformMetadata.InstanceID` is unset, and features requiring `SystemInformation` (**SideroLink/Omni** and **nodeID-based disk encryption**) cannot operate.
-- **Tracked fix (`bd` `liferaft-arm64-kexec-uefi-smbios`):** Investigate preserving `/chosen/linux,uefi-*` across native `arm64` `SYS_kexec_load` (matching Linux's `drivers/of/kexec.c` and `efi-init.c:271-272` `memblock_reserve`), ensuring `plan_arm64_kexec_layout()` avoids U-Boot reserved EFI/SMBIOS ranges and validating `efi_init()` -> `reserve_regions()` on physical RPi 5.
-
-### Other Active Follow-Ups & Invariants (Synced with `home-lab` Phase 2)
-
-- **Physical RPi 5 `6.18.65-talos` crashkernel panic drill (`liferaft-rpi5-talos-crash-drill`, P1):** `kexec_crash_loaded=1` (`536870912` bytes / `512M`) is verified armed on live `rpi5-cp-01`, but a live panic drill from upstream `6.18.65-talos` (`rp1_pci.c`) into crash-mode `liferaft` (verifying RP1 `eth0`, `ttyAMA0`, NVMe/ESP, `/proc/vmcore`, and `POST /v1/power/reset`) has not yet been executed (Gate 3 tested `rpi-6.12.y` only).
-- **RPi 5 production mTLS UKI & PE signing check (`liferaft-rpi5-prod-uki`, P1):** `rpi5-cp-01` currently runs `liferaft-rpi5-dev.efi` (`LIFERAFT_ALLOW_INSECURE_DEV_API=1`, dev SSH) and logs `PEFILE: Unsigned PE binary` when `liferaft-preinit` arms the crash UKI. Building, staging PKI for, and rolling out `liferaft-rpi5-prod.efi` (mTLS `:8443` only, no SSH, `LIFERAFT_WAIT=0`) plus verifying PE signing behavior is tracked in `liferaft-rpi5-prod-uki` (coordinated with `liferaft-uki-upgrade`).
-- **Fresh `/chosen/kaslr-seed` and `/chosen/rng-seed` (`liferaft-arm64-fdt-kaslr-seed`, P2):** `patch_chosen_for_kexec()` currently strips stale `kaslr-seed` without generating a fresh random seed, so kexec'd `6.18.65-talos` logs `KASLR disabled due to lack of seed`.
-- **CaptainOS kernel built-ins invariant (`scripts/build-rpi5-artifacts.sh:241-262`):** Until `liferaft-native-tink-agent` eliminates the CaptainOS `kexec` hop, `home-lab` CAPT provisioning depends on `.cache/rpi5/vmlinuz.efi` built with built-in containerd features (`CONFIG_SQUASHFS`, `CONFIG_OVERLAY_FS`, `CONFIG_FUSE_FS`, `CONFIG_VETH`, `CONFIG_BRIDGE`, `CONFIG_BRIDGE_NETFILTER`, `CONFIG_NF_TABLES`, `CONFIG_NF_NAT`, `CONFIG_IP_NF_IPTABLES`, `CONFIG_NETFILTER_XT_*`, cgroups) because stock CaptainOS `v0.1.0` `arm64` lacks BCM2712/RP1 drivers. Keep these options intact until `liferaft-native-tink-agent` lands.
+- **Resolved — Physical RPi 5 `6.18.65-talos` crashkernel panic drill (`liferaft-rpi5-talos-crash-drill`, closed):** Upgraded RPi 5 UKI kernel to `rpi-6.18.y` (`6.18.67-v8-4k+`) with dual `CONFIG_MFD_RP1=y` + `CONFIG_MISC_RP1=y` runtime `rp1_nexus` DT handoff and `liferaft-crashloader` `clk_ignore_unused` adjustment; passed live `sysrq c` drill on `rpi5-cp-01` (13.5 s crash boot, `16,713,920,512`-byte valid ELF64 `/proc/vmcore`, `:8443` + SSH, hands-free `POST :8443/v1/power/reset` recovery). See [2026-12-11-rpi5-talos-crash-drill.md](../development/2026-12-11-rpi5-talos-crash-drill.md).
+- **Resolved — UEFI / SMBIOS preservation & fresh KASLR/RNG seeds across `arm64` `SYS_kexec_load` (`liferaft-arm64-kexec-uefi-smbios`, `liferaft-arm64-fdt-kaslr-seed`, closed):** `merge_live_board_fdt()` and `patch_chosen_for_kexec()` now preserve validated complete `/chosen/linux,uefi-*` + `smbios3-entrypoint` properties, `kexec_load_arm64_native()` subtracts page-aligned UEFI/SMBIOS physical ranges from `free_ram` before layout planning, and every native kexec injects fresh `/dev/urandom` `kaslr-seed` (8 B), `rng-seed` (128 B), and `linux,booted-from-kexec`. Verified on physical RPi 5 `6.18.65-talos`: `EFI v2.11 by Das U-Boot`, `SMBIOS 3.7.0 present.`, `DMI: raspberrypi Raspberry Pi 5 Model B Rev 1.1`, `KASLR enabled`, `random: crng init done`, and zero `hardware.SystemInfoController` `/dev/mem` errors.
+- **Active — RPi 5 production mTLS UKI & PE signing check (`liferaft-rpi5-prod-uki`, P1):** `rpi5-cp-01` currently runs `liferaft-rpi5-dev.efi` (`LIFERAFT_ALLOW_INSECURE_DEV_API=1`, dev SSH) and logs `PEFILE: Unsigned PE binary` when `liferaft-preinit` arms the crash UKI. Building, staging PKI for, and rolling out `liferaft-rpi5-prod.efi` (mTLS `:8443` only, no SSH, `LIFERAFT_WAIT=0`) plus verifying PE signing behavior is tracked in `liferaft-rpi5-prod-uki` (coordinated with `liferaft-uki-upgrade`).
+- **Invariant — CaptainOS kernel built-ins (`scripts/build-rpi5-artifacts.sh:241-262`):** Until `liferaft-native-tink-agent` eliminates the CaptainOS `kexec` hop, `home-lab` CAPT provisioning depends on `.cache/rpi5/vmlinuz.efi` built with built-in containerd features (`CONFIG_SQUASHFS`, `CONFIG_OVERLAY_FS`, `CONFIG_FUSE_FS`, `CONFIG_VETH`, `CONFIG_BRIDGE`, `CONFIG_BRIDGE_NETFILTER`, `CONFIG_NF_TABLES`, `CONFIG_NF_NAT`, `CONFIG_IP_NF_IPTABLES`, `CONFIG_NETFILTER_XT_*`, cgroups) because stock CaptainOS `v0.1.0` `arm64` lacks BCM2712/RP1 drivers. Keep these options intact until `liferaft-native-tink-agent` lands.
 ---
 
 ## References
@@ -138,4 +120,4 @@ Getting live serial output on the 40-pin GPIO header (pins 6/8/10 -> RP1 `UART0`
 - [Investigation Log: RPi 5 `kexec` -> Talos v1.14.7 (`6.18.65-talos`)](../development/2026-12-10-rpi5-talos-kexec-investigation.md)
 - [Plan: Per-Target Device Tree (`dtb`) `kexec` Support](../plans/2026-12-10-per-target-dtb-kexec.md)
 - Source modules: `crates/liferaft-core/src/fdt.rs`, `crates/liferaft-core/src/kexec.rs`, `crates/liferaft-core/src/boot_target.rs`, `crates/liferaft-agent/src/boot.rs`, `tools/builder/patch-uboot-rpi5.py`, `tools/builder/patch-kernel-rpi5.py`
-- `bd` tickets: `liferaft-arch-arm64` (closed), `liferaft-per-target-dtb` (closed), `liferaft-rpi5-talos-kexec` (closed); open follow-ups: `liferaft-rpi5-talos-crash-drill` (P1), `liferaft-rpi5-prod-uki` (P1), `liferaft-arm64-kexec-uefi-smbios` (P2), `liferaft-arm64-fdt-kaslr-seed` (P2), `liferaft-native-tink-agent` (P2)
+- `bd` tickets: `liferaft-arch-arm64` (closed), `liferaft-per-target-dtb` (closed), `liferaft-rpi5-talos-kexec` (closed), `liferaft-rpi5-talos-crash-drill` (closed), `liferaft-arm64-kexec-uefi-smbios` (closed), `liferaft-arm64-fdt-kaslr-seed` (closed); open follow-ups: `liferaft-rpi5-prod-uki` (P1), `liferaft-native-tink-agent` (P2)

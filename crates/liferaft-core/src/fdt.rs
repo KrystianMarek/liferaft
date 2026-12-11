@@ -1,5 +1,18 @@
 use std::collections::HashMap;
+use std::io::Read;
 use thiserror::Error;
+
+const UEFI_REQUIRED_PROPS: [&str; 5] = [
+    "linux,uefi-system-table",
+    "linux,uefi-mmap-start",
+    "linux,uefi-mmap-size",
+    "linux,uefi-mmap-desc-size",
+    "linux,uefi-mmap-desc-ver",
+];
+const UEFI_DESC_SIZE_MIN: u32 = 40;
+const UEFI_DESC_VER_SUPPORTED: u32 = 1;
+const UEFI_TABLE_GUARD_BYTES: u64 = 64 * 1024;
+const RNG_SEED_SIZE: usize = 128;
 
 const FDT_MAGIC: u32 = 0xd00d_feed;
 const FDT_VERSION: u32 = 17;
@@ -716,13 +729,11 @@ pub fn merge_live_board_fdt(target_dtb: &[u8], live_fdt: &[u8]) -> Result<Vec<u8
         }
     }
 
-    // 5. Merge safe pure-DT /chosen board & console properties.
-    //    Explicitly strip any linux,uefi-* / smbios3-entrypoint pointers so
-    //    kexec -l boots via clean Devicetree without dereferencing freed UEFI mmap RAM.
+    // 5. Merge safe /chosen board & console properties, plus validated UEFI/SMBIOS
+    //    handoff pointers when the live firmware provided a complete, valid UEFI set.
+    //    Always strip stale target DTB UEFI/SMBIOS pointers first.
     if let Some(target_chosen) = target.root.child_mut("chosen") {
-        target_chosen
-            .props
-            .retain(|p| !p.name.starts_with("linux,uefi-") && p.name != "smbios3-entrypoint");
+        strip_uefi_and_smbios_props(target_chosen);
     }
     if let Some(live_chosen) = live.root.child("chosen") {
         let target_chosen = target.root.ensure_child_mut("chosen");
@@ -734,6 +745,9 @@ pub fn merge_live_board_fdt(target_dtb: &[u8], live_fdt: &[u8]) -> Result<Vec<u8
             if keep {
                 target_chosen.set_prop(prop.name.clone(), prop.value.clone());
             }
+        }
+        if let Some(uefi) = extract_valid_uefi_chosen(live_chosen) {
+            write_valid_uefi_chosen(target_chosen, &uefi);
         }
     }
 
@@ -796,23 +810,201 @@ pub fn has_enabled_rp1_sbsa_uart(dtb_bytes: &[u8]) -> bool {
         .unwrap_or(false)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ValidUefiChosen {
+    system_table: u64,
+    mmap_start: u64,
+    mmap_size: u32,
+    mmap_desc_size: u32,
+    mmap_desc_ver: u32,
+    smbios3_entrypoint: Option<u64>,
+}
+
+fn parse_be_u64(bytes: &[u8]) -> Option<u64> {
+    let arr: [u8; 8] = bytes.try_into().ok()?;
+    Some(u64::from_be_bytes(arr))
+}
+
+fn parse_be_u32(bytes: &[u8]) -> Option<u32> {
+    let arr: [u8; 4] = bytes.try_into().ok()?;
+    Some(u32::from_be_bytes(arr))
+}
+
+fn strip_uefi_and_smbios_props(chosen: &mut FdtNode) {
+    chosen
+        .props
+        .retain(|p| !p.name.starts_with("linux,uefi-") && p.name != "smbios3-entrypoint");
+}
+
+fn extract_valid_uefi_chosen(chosen: &FdtNode) -> Option<ValidUefiChosen> {
+    let system_table = parse_be_u64(chosen.prop(UEFI_REQUIRED_PROPS[0])?)?;
+    let mmap_start = parse_be_u64(chosen.prop(UEFI_REQUIRED_PROPS[1])?)?;
+    let mmap_size = parse_be_u32(chosen.prop(UEFI_REQUIRED_PROPS[2])?)?;
+    let mmap_desc_size = parse_be_u32(chosen.prop(UEFI_REQUIRED_PROPS[3])?)?;
+    let mmap_desc_ver = parse_be_u32(chosen.prop(UEFI_REQUIRED_PROPS[4])?)?;
+
+    if system_table == 0
+        || mmap_start == 0
+        || mmap_size == 0
+        || mmap_desc_size < UEFI_DESC_SIZE_MIN
+        || mmap_desc_size > mmap_size
+        || mmap_desc_ver != UEFI_DESC_VER_SUPPORTED
+    {
+        return None;
+    }
+
+    let smbios3_entrypoint = chosen
+        .prop("smbios3-entrypoint")
+        .and_then(parse_be_u64)
+        .filter(|&addr| addr != 0);
+
+    Some(ValidUefiChosen {
+        system_table,
+        mmap_start,
+        mmap_size,
+        mmap_desc_size,
+        mmap_desc_ver,
+        smbios3_entrypoint,
+    })
+}
+
+fn write_valid_uefi_chosen(chosen: &mut FdtNode, uefi: &ValidUefiChosen) {
+    chosen.set_prop(
+        UEFI_REQUIRED_PROPS[0],
+        uefi.system_table.to_be_bytes().to_vec(),
+    );
+    chosen.set_prop(
+        UEFI_REQUIRED_PROPS[1],
+        uefi.mmap_start.to_be_bytes().to_vec(),
+    );
+    chosen.set_prop(
+        UEFI_REQUIRED_PROPS[2],
+        uefi.mmap_size.to_be_bytes().to_vec(),
+    );
+    chosen.set_prop(
+        UEFI_REQUIRED_PROPS[3],
+        uefi.mmap_desc_size.to_be_bytes().to_vec(),
+    );
+    chosen.set_prop(
+        UEFI_REQUIRED_PROPS[4],
+        uefi.mmap_desc_ver.to_be_bytes().to_vec(),
+    );
+    if let Some(smbios) = uefi.smbios3_entrypoint {
+        chosen.set_prop("smbios3-entrypoint", smbios.to_be_bytes().to_vec());
+    }
+}
+
+fn page_align_range_inclusive(start: u64, len: u64, page_size: u64) -> Option<(u64, u64)> {
+    if len == 0 || page_size == 0 || !page_size.is_power_of_two() {
+        return None;
+    }
+    let mask = page_size - 1;
+    let aligned_start = start & !mask;
+    let raw_end_incl = start.checked_add(len)?.checked_sub(1)?;
+    let aligned_end_incl = raw_end_incl | mask;
+    Some((aligned_start, aligned_end_incl))
+}
+
+/// Extract page-aligned inclusive `(start, end)` physical memory ranges for
+/// any validated UEFI memory map, UEFI system table, and SMBIOS 3.x entry point
+/// recorded in `/chosen`. Callers subtract these from free `System RAM` before
+/// planning `SYS_kexec_load` segment placements so kexec never overwrites live
+/// firmware tables.
+pub fn extract_uefi_reserved_ranges(dtb_bytes: &[u8], page_size: u64) -> Vec<(u64, u64)> {
+    let Ok(blob) = FdtBlob::parse(dtb_bytes) else {
+        return Vec::new();
+    };
+    let Some(chosen) = blob.root.child("chosen") else {
+        return Vec::new();
+    };
+    let Some(uefi) = extract_valid_uefi_chosen(chosen) else {
+        return Vec::new();
+    };
+
+    let mut ranges = Vec::with_capacity(3);
+    if let Some(r) =
+        page_align_range_inclusive(uefi.mmap_start, u64::from(uefi.mmap_size), page_size)
+    {
+        ranges.push(r);
+    }
+    if let Some(r) =
+        page_align_range_inclusive(uefi.system_table, UEFI_TABLE_GUARD_BYTES, page_size)
+    {
+        ranges.push(r);
+    }
+    if let Some(smbios) = uefi.smbios3_entrypoint {
+        if let Some(r) = page_align_range_inclusive(smbios, UEFI_TABLE_GUARD_BYTES, page_size) {
+            ranges.push(r);
+        }
+    }
+    ranges
+}
+
+fn read_os_kexec_seeds() -> Option<(u64, [u8; RNG_SEED_SIZE])> {
+    let mut urandom = std::fs::File::open("/dev/urandom").ok()?;
+    let mut kaslr_bytes = [0u8; 8];
+    let mut kaslr_seed = 0u64;
+    for _ in 0..4 {
+        urandom.read_exact(&mut kaslr_bytes).ok()?;
+        kaslr_seed = u64::from_ne_bytes(kaslr_bytes);
+        if kaslr_seed != 0 {
+            break;
+        }
+    }
+    if kaslr_seed == 0 {
+        return None;
+    }
+    let mut rng_seed = [0u8; RNG_SEED_SIZE];
+    urandom.read_exact(&mut rng_seed).ok()?;
+    Some((kaslr_seed, rng_seed))
+}
+
 /// Patch `/chosen` in a Devicetree blob for direct `SYS_kexec_load` boot on
 /// `aarch64`: sets `bootargs`, `linux,initrd-start` / `linux,initrd-end` (64-bit
-/// big-endian), and removes stale `linux,uefi-*`, `smbios3-entrypoint`, and
-/// `kaslr-seed` properties.
+/// big-endian), `linux,booted-from-kexec`, fresh `kaslr-seed` (8-byte BE) and
+/// `rng-seed` (128 bytes) from OS randomness, preserves complete/valid UEFI &
+/// SMBIOS pointers, and strips partial/malformed `linux,uefi-*` properties.
 pub fn patch_chosen_for_kexec(
     dtb_bytes: &[u8],
     cmdline: &str,
     initrd_range: Option<(u64, u64)>,
 ) -> Result<Vec<u8>, FdtError> {
+    let seeds = read_os_kexec_seeds();
+    let (kaslr_seed, rng_seed) = match &seeds {
+        Some((k, r)) => (Some(*k), Some(r.as_slice())),
+        None => (None, None),
+    };
+    patch_chosen_for_kexec_with_seeds(dtb_bytes, cmdline, initrd_range, kaslr_seed, rng_seed)
+}
+
+/// Deterministic core of [`patch_chosen_for_kexec`] accepting caller-supplied
+/// `kaslr-seed` and `rng-seed` values (used for unit tests and reproducible
+/// verification).
+pub fn patch_chosen_for_kexec_with_seeds(
+    dtb_bytes: &[u8],
+    cmdline: &str,
+    initrd_range: Option<(u64, u64)>,
+    kaslr_seed: Option<u64>,
+    rng_seed: Option<&[u8]>,
+) -> Result<Vec<u8>, FdtError> {
     let mut blob = FdtBlob::parse(dtb_bytes)?;
     let chosen = blob.root.ensure_child_mut("chosen");
 
-    chosen.props.retain(|p| {
-        !p.name.starts_with("linux,uefi-")
-            && p.name != "smbios3-entrypoint"
-            && p.name != "kaslr-seed"
-    });
+    let valid_uefi = extract_valid_uefi_chosen(chosen);
+    strip_uefi_and_smbios_props(chosen);
+    if let Some(uefi) = valid_uefi {
+        write_valid_uefi_chosen(chosen, &uefi);
+    }
+
+    chosen.remove_prop("kaslr-seed");
+    chosen.remove_prop("rng-seed");
+    if let Some(seed) = kaslr_seed.filter(|&s| s != 0) {
+        chosen.set_prop("kaslr-seed", seed.to_be_bytes().to_vec());
+    }
+    if let Some(seed) = rng_seed.filter(|s| !s.is_empty()) {
+        chosen.set_prop("rng-seed", seed.to_vec());
+    }
+    chosen.set_prop("linux,booted-from-kexec", Vec::new());
 
     if cmdline.is_empty() {
         chosen.remove_prop("bootargs");
@@ -1195,12 +1387,130 @@ mod tests {
             Some(0x09d5_e30du64.to_be_bytes().as_slice())
         );
 
+        assert_eq!(chosen.prop("linux,booted-from-kexec"), Some(&[][..]));
+        let kaslr1 = chosen.prop("kaslr-seed").expect("kaslr-seed present");
+        assert_eq!(kaslr1.len(), 8);
+        assert_ne!(kaslr1, &[0u8; 8]);
+        let rng1 = chosen.prop("rng-seed").expect("rng-seed present");
+        assert_eq!(rng1.len(), RNG_SEED_SIZE);
+        assert!(rng1.iter().any(|&b| b != 0));
+
         let cleared_bytes = patch_chosen_for_kexec(&patched_bytes, "", None).unwrap();
         let cleared = FdtBlob::parse(&cleared_bytes).unwrap();
         let chosen2 = cleared.root.child("chosen").unwrap();
         assert!(chosen2.prop("bootargs").is_none());
         assert!(chosen2.prop("linux,initrd-start").is_none());
         assert!(chosen2.prop("linux,initrd-end").is_none());
+        let kaslr2 = chosen2.prop("kaslr-seed").expect("fresh kaslr-seed");
+        let rng2 = chosen2.prop("rng-seed").expect("fresh rng-seed");
+        assert_ne!(kaslr1, kaslr2, "kaslr-seed must be fresh across calls");
+        assert_ne!(rng1, rng2, "rng-seed must be fresh across calls");
+    }
+
+    #[test]
+    fn preserves_complete_uefi_and_smbios_and_extracts_reserved_ranges() {
+        let mut live = sample_live_fdt();
+        let live_chosen = live.root.child_mut("chosen").unwrap();
+        live_chosen.set_prop(
+            "linux,uefi-system-table",
+            0x3fb1_7eb0u64.to_be_bytes().to_vec(),
+        );
+        live_chosen.set_prop(
+            "linux,uefi-mmap-start",
+            0x3e69_8068u64.to_be_bytes().to_vec(),
+        );
+        live_chosen.set_prop("linux,uefi-mmap-size", 0x690u32.to_be_bytes().to_vec());
+        live_chosen.set_prop("linux,uefi-mmap-desc-size", 0x28u32.to_be_bytes().to_vec());
+        live_chosen.set_prop("linux,uefi-mmap-desc-ver", 0x01u32.to_be_bytes().to_vec());
+        live_chosen.set_prop("smbios3-entrypoint", 0x3f71_8000u64.to_be_bytes().to_vec());
+
+        let merged_bytes =
+            merge_live_board_fdt(&sample_target_fdt().to_bytes(), &live.to_bytes()).unwrap();
+        let patched_bytes = patch_chosen_for_kexec_with_seeds(
+            &merged_bytes,
+            "console=ttyAMA0,115200",
+            None,
+            Some(0x1122_3344_5566_7788),
+            Some(&[0xab; 64]),
+        )
+        .unwrap();
+
+        let patched = FdtBlob::parse(&patched_bytes).unwrap();
+        let chosen = patched.root.child("chosen").unwrap();
+        assert_eq!(
+            chosen.prop("linux,uefi-system-table"),
+            Some(0x3fb1_7eb0u64.to_be_bytes().as_slice())
+        );
+        assert_eq!(
+            chosen.prop("linux,uefi-mmap-start"),
+            Some(0x3e69_8068u64.to_be_bytes().as_slice())
+        );
+        assert_eq!(
+            chosen.prop("linux,uefi-mmap-size"),
+            Some(0x690u32.to_be_bytes().as_slice())
+        );
+        assert_eq!(
+            chosen.prop("linux,uefi-mmap-desc-size"),
+            Some(0x28u32.to_be_bytes().as_slice())
+        );
+        assert_eq!(
+            chosen.prop("linux,uefi-mmap-desc-ver"),
+            Some(0x01u32.to_be_bytes().as_slice())
+        );
+        assert_eq!(
+            chosen.prop("smbios3-entrypoint"),
+            Some(0x3f71_8000u64.to_be_bytes().as_slice())
+        );
+        assert_eq!(
+            chosen.prop("kaslr-seed"),
+            Some(0x1122_3344_5566_7788u64.to_be_bytes().as_slice())
+        );
+        assert_eq!(chosen.prop("rng-seed"), Some([0xab; 64].as_slice()));
+
+        let reserved = extract_uefi_reserved_ranges(&merged_bytes, 4096);
+        assert_eq!(
+            reserved,
+            vec![
+                (0x3e69_8000, 0x3e69_8fff),
+                (0x3fb1_7000, 0x3fb2_7fff),
+                (0x3f71_8000, 0x3f72_7fff),
+            ]
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_or_partial_uefi_chosen_properties() {
+        let mut live = sample_live_fdt();
+        let live_chosen = live.root.child_mut("chosen").unwrap();
+        live_chosen.set_prop(
+            "linux,uefi-system-table",
+            0x3fb1_7eb0u64.to_be_bytes().to_vec(),
+        );
+        live_chosen.set_prop(
+            "linux,uefi-mmap-start",
+            0x3e69_8068u64.to_be_bytes().to_vec(),
+        );
+        live_chosen.set_prop("linux,uefi-mmap-size", 0x690u32.to_be_bytes().to_vec());
+        live_chosen.set_prop("linux,uefi-mmap-desc-size", 0x28u32.to_be_bytes().to_vec());
+        // Unsupported descriptor version (must be 1)
+        live_chosen.set_prop("linux,uefi-mmap-desc-ver", 0x02u32.to_be_bytes().to_vec());
+        live_chosen.set_prop("smbios3-entrypoint", 0x3f71_8000u64.to_be_bytes().to_vec());
+
+        let merged_bytes =
+            merge_live_board_fdt(&sample_target_fdt().to_bytes(), &live.to_bytes()).unwrap();
+        let merged = FdtBlob::parse(&merged_bytes).unwrap();
+        let chosen = merged.root.child("chosen").unwrap();
+        assert!(chosen.prop("linux,uefi-system-table").is_none());
+        assert!(chosen.prop("smbios3-entrypoint").is_none());
+        assert!(extract_uefi_reserved_ranges(&merged_bytes, 4096).is_empty());
+
+        // Also ensure patch_chosen_for_kexec strips an invalid/partial set directly.
+        let patched_bytes =
+            patch_chosen_for_kexec(&live.to_bytes(), "console=ttyAMA0", None).unwrap();
+        let patched = FdtBlob::parse(&patched_bytes).unwrap();
+        let chosen2 = patched.root.child("chosen").unwrap();
+        assert!(chosen2.prop("linux,uefi-system-table").is_none());
+        assert!(chosen2.prop("smbios3-entrypoint").is_none());
     }
 
     #[test]
