@@ -636,4 +636,120 @@ mod tests {
         assert!(!dbg.contains("SUPER-SECRET-PRIVATE-KEY"));
         assert!(dbg.contains("<redacted>"));
     }
+
+    #[test]
+    fn discover_tls_bundle_precedence_and_fail_closed_on_partial() {
+        let tmp =
+            std::env::temp_dir().join(format!("liferaft-tls-discover-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        // Neither ESP nor initramfs has materials -> Ok(None)
+        let empty = EspTlsMaterials::default();
+        assert!(discover_tls_bundle(&empty, &tmp).unwrap().is_none());
+
+        // Populate complete initramfs PKI
+        std::fs::write(tmp.join("ca.crt"), "INITRAMFS-CA").unwrap();
+        std::fs::write(tmp.join("node.crt"), "INITRAMFS-CERT").unwrap();
+        std::fs::write(tmp.join("node.key"), "INITRAMFS-KEY").unwrap();
+
+        // ESP empty -> falls back to initramfs
+        let from_initramfs = discover_tls_bundle(&empty, &tmp)
+            .unwrap()
+            .expect("should load initramfs bundle");
+        assert!(from_initramfs.source.starts_with("initramfs:"));
+        assert_eq!(from_initramfs.ca_pem, "INITRAMFS-CA");
+
+        // ESP complete -> wins over initramfs
+        let esp_complete = EspTlsMaterials {
+            ca_pem: Some("ESP-CA".to_string()),
+            node_cert_pem: Some("ESP-CERT".to_string()),
+            node_key_pem: Some("ESP-KEY".to_string()),
+        };
+        let from_esp = discover_tls_bundle(&esp_complete, &tmp)
+            .unwrap()
+            .expect("should load ESP bundle");
+        assert_eq!(from_esp.source, "esp:/liferaft/pki");
+        assert_eq!(from_esp.ca_pem, "ESP-CA");
+
+        // ESP partial fails closed even though initramfs is complete
+        for (missing, partial) in [
+            (
+                "ca.crt",
+                EspTlsMaterials {
+                    ca_pem: None,
+                    node_cert_pem: Some("CERT".to_string()),
+                    node_key_pem: Some("KEY".to_string()),
+                },
+            ),
+            (
+                "node.crt",
+                EspTlsMaterials {
+                    ca_pem: Some("CA".to_string()),
+                    node_cert_pem: None,
+                    node_key_pem: Some("KEY".to_string()),
+                },
+            ),
+            (
+                "node.key",
+                EspTlsMaterials {
+                    ca_pem: Some("CA".to_string()),
+                    node_cert_pem: Some("CERT".to_string()),
+                    node_key_pem: None,
+                },
+            ),
+        ] {
+            let err = discover_tls_bundle(&partial, &tmp).unwrap_err();
+            assert!(
+                err.contains(missing),
+                "expected missing {missing} error, got: {err}"
+            );
+        }
+
+        // Initramfs partial fails closed
+        std::fs::remove_file(tmp.join("node.key")).unwrap();
+        let err = discover_tls_bundle(&empty, &tmp).unwrap_err();
+        assert!(err.contains("node.key"));
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn build_mtls_server_config_and_der_parsers_reject_malformed_inputs() {
+        let pki = test_pki::generate_ephemeral_pki("malformed-checks");
+        assert!(build_mtls_server_config("", &pki.server_cert_pem, &pki.server_key_pem).is_err());
+        assert!(build_mtls_server_config(&pki.ca_pem, "", &pki.server_key_pem).is_err());
+        assert!(build_mtls_server_config(&pki.ca_pem, &pki.server_cert_pem, "not-a-key").is_err());
+        assert!(
+            build_mtls_server_config(&pki.ca_pem, &pki.server_cert_pem, &pki.admin_key_pem)
+                .is_err(),
+            "mismatched cert/key pair must fail"
+        );
+
+        // DER TLV error paths
+        assert!(read_der_tlv(&[0x30]).is_err());
+        assert!(read_der_tlv(&[0x30, 0x80]).is_err()); // indefinite length
+        assert!(read_der_tlv(&[0x30, 0x85, 1, 2, 3, 4, 5]).is_err()); // >4 length bytes
+        assert!(read_der_tlv(&[0x30, 0x10, 0x01, 0x02]).is_err()); // exceeds buffer
+
+        // Directory string decoding (UTF-8, PrintableString, BMPString UTF-16BE, unknown tag)
+        assert_eq!(
+            decode_x509_directory_string(0x0C, b"admin").as_deref(),
+            Some("admin")
+        );
+        assert_eq!(
+            decode_x509_directory_string(0x13, b"readonly").as_deref(),
+            Some("readonly")
+        );
+        let bmp_ok: Vec<u8> = "ok".encode_utf16().flat_map(|u| u.to_be_bytes()).collect();
+        assert_eq!(
+            decode_x509_directory_string(0x1E, &bmp_ok).as_deref(),
+            Some("ok")
+        );
+        assert_eq!(decode_x509_directory_string(0x1E, &[0x00]), None); // odd length
+        assert_eq!(decode_x509_directory_string(0xFF, b"ignored"), None);
+
+        // Non-SEQUENCE root DER rejected
+        assert!(extract_client_identity(&[0x02, 0x01, 0x00]).is_err());
+    }
 }

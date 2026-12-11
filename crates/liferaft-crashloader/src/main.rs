@@ -13,7 +13,9 @@ use std::path::{Path, PathBuf};
 #[cfg(target_os = "linux")]
 const PREINIT_EMBEDDED_UKI: &str = "/liferaft-crash.efi";
 
-#[derive(Debug, Default)]
+const USAGE: &str = "Usage: liferaft-crashloader [--uki-path PATH] [--esp-device DEV] [--esp-mount DIR] [--context-json JSON] [--extra-cmdline ARGS] [--keep-mounted] [--allow-crash-test] [--verify-and-crash-test]";
+
+#[derive(Debug, Default, PartialEq, Eq)]
 struct Args {
     uki_path: Option<PathBuf>,
     esp_device: Option<PathBuf>,
@@ -23,6 +25,12 @@ struct Args {
     keep_mounted: bool,
     allow_crash_test: bool,
     verify_and_crash_test: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ParseAction {
+    Run(Args),
+    Help,
 }
 
 #[derive(Debug, Serialize)]
@@ -35,12 +43,16 @@ struct DefaultCrashContext {
     crash_reserved_bytes: u64,
 }
 
-fn parse_args() -> Result<Args, String> {
+fn parse_args_from<I, S>(iter: I) -> Result<ParseAction, String>
+where
+    I: IntoIterator<Item = S>,
+    S: Into<String>,
+{
     let mut args = Args {
         esp_mount: PathBuf::from("/run/liferaft-esp"),
         ..Args::default()
     };
-    let mut it = std::env::args().skip(1);
+    let mut it = iter.into_iter().map(Into::into);
     while let Some(flag) = it.next() {
         match flag.as_str() {
             "--uki-path" => {
@@ -72,16 +84,21 @@ fn parse_args() -> Result<Args, String> {
             "--verify-and-crash-test" => {
                 args.verify_and_crash_test = true;
             }
-            "--help" | "-h" => {
-                println!(
-                    "Usage: liferaft-crashloader [--uki-path PATH] [--esp-device DEV] [--esp-mount DIR] [--context-json JSON] [--extra-cmdline ARGS] [--keep-mounted] [--allow-crash-test] [--verify-and-crash-test]"
-                );
-                std::process::exit(0);
-            }
+            "--help" | "-h" => return Ok(ParseAction::Help),
             other => return Err(format!("unknown argument: {other}")),
         }
     }
-    Ok(args)
+    Ok(ParseAction::Run(args))
+}
+
+fn parse_args() -> Result<Args, String> {
+    match parse_args_from(std::env::args().skip(1))? {
+        ParseAction::Run(args) => Ok(args),
+        ParseAction::Help => {
+            println!("{USAGE}");
+            std::process::exit(0);
+        }
+    }
 }
 
 fn main() {
@@ -96,9 +113,13 @@ fn main() {
     }
 }
 
+fn is_preinit_argv0(argv0: &str) -> bool {
+    argv0.ends_with("liferaft-preinit")
+}
+
 fn is_preinit_invocation() -> bool {
     let argv0 = std::env::args().next().unwrap_or_default();
-    argv0.ends_with("liferaft-preinit")
+    is_preinit_argv0(&argv0)
 }
 
 /// PID 1 pre-init entrypoint (`rdinit=/liferaft-preinit`) injected by
@@ -258,9 +279,13 @@ fn run_with_args(args: &Args) -> Result<(), String> {
     result
 }
 
+fn cmdline_has_flag_in(cmdline: &str, flag: &str) -> bool {
+    cmdline.split_whitespace().any(|tok| tok == flag)
+}
+
 fn cmdline_has_flag(flag: &str) -> bool {
     std::fs::read_to_string("/proc/cmdline")
-        .map(|s| s.split_whitespace().any(|tok| tok == flag))
+        .map(|s| cmdline_has_flag_in(&s, flag))
         .unwrap_or(false)
 }
 
@@ -283,29 +308,18 @@ fn arm_from_uki(uki_path: &Path, reserved: u64, args: &Args) -> Result<(), Strin
     let extra_refs: Vec<&str> = args.extra_cmdline.iter().map(String::as_str).collect();
     let crash_cmdline = build_crash_cmdline(&uki.cmdline, &extra_refs);
 
-    let context_bytes = match &args.context_json {
-        Some(raw) => raw.as_bytes().to_vec(),
-        None => {
-            let ctx = DefaultCrashContext {
-                armed_by: "liferaft-crashloader",
-                arch: std::env::consts::ARCH,
-                uki_path: uki_path.display().to_string(),
-                source_os: detect_source_os(),
-                source_cmdline: std::fs::read_to_string("/proc/cmdline")
-                    .unwrap_or_default()
-                    .trim()
-                    .to_string(),
-                crash_reserved_bytes: reserved,
-            };
-            serde_json::to_vec_pretty(&ctx).unwrap_or_else(|_| b"{}".to_vec())
-        }
-    };
-
-    let overlay_cpio = build_newc_archive(&[CpioFile {
-        path: "etc/liferaft/crash-context.json",
-        mode: 0o644,
-        data: &context_bytes,
-    }]);
+    let source_cmdline = std::fs::read_to_string("/proc/cmdline")
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    let context_bytes = build_crash_context_bytes(
+        uki_path,
+        reserved,
+        args.context_json.as_deref(),
+        detect_source_os(),
+        source_cmdline,
+    );
+    let overlay_cpio = build_crash_overlay_cpio(&context_bytes);
 
     let initrd_len = uki.initrd.len();
     let overlay_len = overlay_cpio.len();
@@ -331,19 +345,252 @@ fn arm_from_uki(uki_path: &Path, reserved: u64, args: &Args) -> Result<(), Strin
     Ok(())
 }
 
-fn detect_source_os() -> String {
-    if let Ok(osrel) = std::fs::read_to_string("/etc/os-release") {
+fn build_crash_context_bytes(
+    uki_path: &Path,
+    reserved: u64,
+    context_override: Option<&str>,
+    source_os: String,
+    source_cmdline: String,
+) -> Vec<u8> {
+    match context_override {
+        Some(raw) => raw.as_bytes().to_vec(),
+        None => {
+            let ctx = DefaultCrashContext {
+                armed_by: "liferaft-crashloader",
+                arch: std::env::consts::ARCH,
+                uki_path: uki_path.display().to_string(),
+                source_os,
+                source_cmdline,
+                crash_reserved_bytes: reserved,
+            };
+            serde_json::to_vec_pretty(&ctx).unwrap_or_else(|_| b"{}".to_vec())
+        }
+    }
+}
+
+fn build_crash_overlay_cpio(context_bytes: &[u8]) -> Vec<u8> {
+    build_newc_archive(&[CpioFile {
+        path: "etc/liferaft/crash-context.json",
+        mode: 0o644,
+        data: context_bytes,
+    }])
+}
+
+fn detect_source_os_from(
+    os_release: Option<&str>,
+    has_talos_files: bool,
+    proc_version: Option<&str>,
+) -> String {
+    if let Some(osrel) = os_release {
         for line in osrel.lines() {
             if let Some(v) = line.strip_prefix("PRETTY_NAME=") {
                 return v.trim_matches('"').to_string();
             }
         }
     }
-    if Path::new("/sbin/init").exists() && Path::new("/etc/talos-release").exists() {
+    if has_talos_files {
         return "Talos Linux".to_string();
     }
-    std::fs::read_to_string("/proc/version")
-        .unwrap_or_else(|_| "unknown-linux".to_string())
-        .trim()
-        .to_string()
+    proc_version.unwrap_or("unknown-linux").trim().to_string()
+}
+
+fn detect_source_os() -> String {
+    let os_release = std::fs::read_to_string("/etc/os-release").ok();
+    let has_talos_files =
+        Path::new("/sbin/init").exists() && Path::new("/etc/talos-release").exists();
+    let proc_version = std::fs::read_to_string("/proc/version").ok();
+    detect_source_os_from(
+        os_release.as_deref(),
+        has_talos_files,
+        proc_version.as_deref(),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_args_defaults_and_all_flags() {
+        let defaults = parse_args_from::<[&str; 0], &str>([]).expect("defaults");
+        assert_eq!(
+            defaults,
+            ParseAction::Run(Args {
+                uki_path: None,
+                esp_device: None,
+                esp_mount: PathBuf::from("/run/liferaft-esp"),
+                context_json: None,
+                extra_cmdline: Vec::new(),
+                keep_mounted: false,
+                allow_crash_test: false,
+                verify_and_crash_test: false,
+            })
+        );
+
+        let full = parse_args_from([
+            "--uki-path",
+            "/boot/efi/EFI/Linux/liferaft.efi",
+            "--esp-device",
+            "/dev/nvme0n1p1",
+            "--esp-mount",
+            "/mnt/esp",
+            "--context-json",
+            r#"{"node":"n1"}"#,
+            "--extra-cmdline",
+            "console=ttyAMA0,115200",
+            "--extra-cmdline",
+            "debug",
+            "--keep-mounted",
+            "--allow-crash-test",
+            "--verify-and-crash-test",
+        ])
+        .expect("full args");
+
+        assert_eq!(
+            full,
+            ParseAction::Run(Args {
+                uki_path: Some(PathBuf::from("/boot/efi/EFI/Linux/liferaft.efi")),
+                esp_device: Some(PathBuf::from("/dev/nvme0n1p1")),
+                esp_mount: PathBuf::from("/mnt/esp"),
+                context_json: Some(r#"{"node":"n1"}"#.to_string()),
+                extra_cmdline: vec!["console=ttyAMA0,115200".to_string(), "debug".to_string()],
+                keep_mounted: true,
+                allow_crash_test: true,
+                verify_and_crash_test: true,
+            })
+        );
+    }
+
+    #[test]
+    fn parse_args_handles_help_and_rejects_missing_or_unknown_flags() {
+        assert_eq!(parse_args_from(["--help"]).unwrap(), ParseAction::Help);
+        assert_eq!(parse_args_from(["-h"]).unwrap(), ParseAction::Help);
+
+        for flag in [
+            "--uki-path",
+            "--esp-device",
+            "--esp-mount",
+            "--context-json",
+            "--extra-cmdline",
+        ] {
+            let err = parse_args_from([flag]).unwrap_err();
+            assert!(
+                err.contains("requires a value"),
+                "expected missing-value error for {flag}, got: {err}"
+            );
+        }
+
+        let unknown = parse_args_from(["--bogus"]).unwrap_err();
+        assert!(unknown.contains("unknown argument: --bogus"));
+    }
+
+    #[test]
+    fn preinit_argv0_and_cmdline_flag_matching_are_exact() {
+        assert!(is_preinit_argv0("/liferaft-preinit"));
+        assert!(is_preinit_argv0("liferaft-preinit"));
+        assert!(!is_preinit_argv0("/usr/bin/liferaft-crashloader"));
+        assert!(!is_preinit_argv0(""));
+
+        let cmdline = "console=ttyS0 liferaft.crash_test=10 crashkernel=512M";
+        assert!(!cmdline_has_flag_in(cmdline, "liferaft.crash_test=1"));
+        assert!(cmdline_has_flag_in(cmdline, "crashkernel=512M"));
+        assert!(cmdline_has_flag_in(
+            "root=/dev/vda2 liferaft.crash_test=1 quiet",
+            "liferaft.crash_test=1"
+        ));
+        assert!(!cmdline_has_flag_in("", "liferaft.crash_test=1"));
+    }
+
+    #[test]
+    fn detect_source_os_respects_precedence_and_fallbacks() {
+        let osrel = "NAME=\"Talos\"\nPRETTY_NAME=\"Talos (v1.9.5)\"\nID=talos\n";
+        assert_eq!(
+            detect_source_os_from(Some(osrel), true, Some("Linux 6.12")),
+            "Talos (v1.9.5)"
+        );
+
+        let unquoted = "PRETTY_NAME=CustomOS\n";
+        assert_eq!(
+            detect_source_os_from(Some(unquoted), false, None),
+            "CustomOS"
+        );
+
+        assert_eq!(
+            detect_source_os_from(Some("NAME=NoPretty\n"), true, Some("Linux 6.12")),
+            "Talos Linux"
+        );
+
+        assert_eq!(
+            detect_source_os_from(None, false, Some("  Linux version 6.12.1  \n")),
+            "Linux version 6.12.1"
+        );
+
+        assert_eq!(detect_source_os_from(None, false, None), "unknown-linux");
+    }
+
+    #[test]
+    fn builds_default_and_override_crash_context_and_newc_overlay() {
+        let default_bytes = build_crash_context_bytes(
+            Path::new("/liferaft-crash.efi"),
+            536_870_912,
+            None,
+            "Talos Linux".to_string(),
+            "console=ttyAMA0,115200 crashkernel=512M".to_string(),
+        );
+        let parsed: serde_json::Value =
+            serde_json::from_slice(&default_bytes).expect("valid default crash context JSON");
+        assert_eq!(parsed["armed_by"], "liferaft-crashloader");
+        assert_eq!(parsed["arch"], std::env::consts::ARCH);
+        assert_eq!(parsed["uki_path"], "/liferaft-crash.efi");
+        assert_eq!(parsed["source_os"], "Talos Linux");
+        assert_eq!(
+            parsed["source_cmdline"],
+            "console=ttyAMA0,115200 crashkernel=512M"
+        );
+        assert_eq!(parsed["crash_reserved_bytes"], 536_870_912u64);
+
+        let custom = r#"{"reason":"drill"}"#;
+        let override_bytes = build_crash_context_bytes(
+            Path::new("/liferaft-crash.efi"),
+            1024,
+            Some(custom),
+            "ignored".to_string(),
+            "ignored".to_string(),
+        );
+        assert_eq!(override_bytes, custom.as_bytes());
+
+        let cpio = build_crash_overlay_cpio(&override_bytes);
+        assert!(cpio.starts_with(b"070701"));
+        assert!(cpio
+            .windows(b"etc/liferaft/crash-context.json".len())
+            .any(|w| w == b"etc/liferaft/crash-context.json"));
+        assert!(
+            cpio.windows(custom.len()).any(|w| w == custom.as_bytes()),
+            "CPIO archive must contain crash context payload"
+        );
+        assert!(cpio
+            .windows(b"TRAILER!!!".len())
+            .any(|w| w == b"TRAILER!!!"));
+    }
+
+    #[test]
+    fn arm_from_uki_reports_missing_and_invalid_uki_files() {
+        let args = Args::default();
+        let missing = std::env::temp_dir().join(format!(
+            "liferaft-crashloader-missing-{}.efi",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&missing);
+        let err = arm_from_uki(&missing, 512 * 1024 * 1024, &args).unwrap_err();
+        assert!(err.contains("failed to read UKI"));
+
+        let bogus = std::env::temp_dir().join(format!(
+            "liferaft-crashloader-bogus-{}.efi",
+            std::process::id()
+        ));
+        std::fs::write(&bogus, b"not-a-pe-uki").unwrap();
+        let err = arm_from_uki(&bogus, 512 * 1024 * 1024, &args).unwrap_err();
+        let _ = std::fs::remove_file(&bogus);
+        assert!(err.contains("failed to extract UKI"));
+    }
 }

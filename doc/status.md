@@ -20,8 +20,6 @@ Phase 0 leftover (parent epic `liferaft-arch`, still open, 5/6 children closed):
 
 Ready, not part of Phase 0:
 
-- `liferaft-eng-baseline` (P1 epic, plan: [2026-12-11-ai-assisted-engineering-integration.md](plans/2026-12-11-ai-assisted-engineering-integration.md)) — integrate `ai-assisted-engineering` (`factory-gate` v0.2.0), `AGENTS.engineering.md`, domain `THREAT_MODEL.md`, `mise.toml`, workspace `gate.toml` + `scripts/coverage.sh`, non-vacuous test taxonomy + falsification probe, and isolated `R2` container CI. Ready child: `liferaft-eng-baseline-policy`; `-gate`, `-taxonomy`, `-ci` are chained sequentially.
-- `liferaft-refine` (P2 epic, plan: [2026-12-11-codebase-audit-and-refinement.md](plans/2026-12-11-codebase-audit-and-refinement.md)) — CodeGraph-driven codebase refinement & hardening. Ready children: `liferaft-refine-api-deps`, `liferaft-refine-build-scripts`. Blocked on `liferaft-eng-baseline-taxonomy`: `liferaft-refine-agent-split`, `liferaft-refine-core-decomplex` (which in turn gate `-panic-unsafe` and `-test-gaps`).
 - `liferaft-rpi5-talos-crash-drill` (P1 task, discovered from `liferaft-rpi5-talos-kexec`) — physical RPi 5 kernel panic recovery drill from running `6.18.65-talos` (`rp1_pci.c`) into crash-mode `liferaft` (`/proc/vmcore`, RP1 `eth0`, `ttyAMA0`, NVMe/ESP, clean `POST /v1/power/reset`).
 - `liferaft-rpi5-prod-uki` (P1 task, discovered from `liferaft-rpi5-talos-kexec`) — build, verify, and roll out production `liferaft-rpi5-prod.efi` (mTLS `:8443` only, no dev SSH/API, `LIFERAFT_WAIT=0`) and verify crash UKI PE signing behavior; coordinates with `liferaft-uki-upgrade` and T490s migration off `soft-bmc@3de7cd5`.
 - `liferaft-arm64-kexec-uefi-smbios` (P2 bug, discovered from `liferaft-rpi5-talos-kexec`) — preserve `/chosen/linux,uefi-*` across native `arm64` `SYS_kexec_load` so kexec'd Talos populates `/sys/firmware/dmi/tables` and `hardware.SystemInfoController` stops logging `open /dev/mem: no such file or directory`. See [arm64-kexec-and-fdt.md](architecture/arm64-kexec-and-fdt.md#known-limitations--active-follow-ups).
@@ -32,9 +30,14 @@ Ready, not part of Phase 0:
 - `liferaft-uki-upgrade` (P2) — signature/SHA-256 verified UKI upgrade from a running target OS (coordinating RPi 5 3-path ESP update + T490s migration off `soft-bmc@3de7cd5`).
 - `liferaft-crash-upload` (P2 epic) — two-tier crash upload to `liferaft-crash-analyzer` inside a 512M `crashkernel` budget. Ready children: `liferaft-crash-upload-uki`, `liferaft-crash-upload-context`. `liferaft-crash-upload-agent` is blocked on those two; `liferaft-crash-upload-qemu-test` is blocked on the agent.
 
-`bd status` on 2026-12-11: 59 issues, 30 open, 0 in progress, 11 blocked, 29 closed, 19 ready.
+`bd status` on 2026-12-11: 59 issues, 18 open, 0 in progress, 4 blocked, 41 closed, 14 ready.
 
 ## Done Recently
+
+- Completed `liferaft-eng-baseline` (`961195b`, plan: [2026-12-11-ai-assisted-engineering-integration.md](plans/2026-12-11-ai-assisted-engineering-integration.md)) and `liferaft-refine` (all 6 subtasks, plan: [2026-12-11-codebase-audit-and-refinement.md](plans/2026-12-11-codebase-audit-and-refinement.md)):
+  - Integrated `factory-gate` `v0.2.0` (`AGENTS.engineering.md`, `THREAT_MODEL.md`, `mise.toml`, `gate.toml`, `policy.toml` with `55.0%` floor, `scripts/coverage.sh`, `scripts/run-factory-gate.sh`, `factory_gate_suite.rs`, `ci/{Containerfile,container-prepare.sh,verify-isolated.sh}`, `.forgejo/workflows/ci.yml`).
+  - Synced `dtb` OpenAPI/JSON schemas and swapped deprecated `serde_yaml` to `serde_yaml_ng` (`df5b1d4`), extracted `scripts/lib/qemu-common.sh` + pinned builder Rust (`7cae0fb`), split 5,524-line `liferaft-agent/src/main.rs` into focused modules (`13b1285`), decomposed oversized `liferaft-core` storage/bootstrap/iPXE functions (`08c745e`, zero `too_many_arguments` allows remaining), consolidated Linux syscalls in `crates/liferaft-core/src/sys.rs` with workspace `undocumented_unsafe_blocks = "deny"` and poison-safe `lock_or_recover` across all 38 PID 1 mutex locks (`8142d1e`), and closed CodeGraph test gaps (118/118 passing tests, workspace coverage `58.72%` -> `62.50%` lines / `61.7%` Linux container `R2`, baseline recorded in [doc/benchmarks/2026-12-11-coverage-baseline.md](benchmarks/2026-12-11-coverage-baseline.md)).
+  - Verified with `make verify` (`R1`), isolated Linux container `R2` (including seeded-defect falsification probe), and all 4 `aarch64` QEMU UEFI E2E suites (`test-qemu-bootloader`, `test-qemu-prod-mtls`, `test-qemu-lvm`, `test-qemu-crash-generic`).
 
 - Completed `liferaft-per-target-dtb` and `liferaft-rpi5-talos-kexec` (all children: `-sources`, `-pcie-rp1`, `-console`, `-cleanup`) on physical 16 GiB Raspberry Pi 5 (BCM2712 D0), booting upstream **Talos v1.14.7 (`6.18.65-talos`)** end-to-end with live GPIO 14/15 `ttyAMA0` console and hands-free Gate 5 production reboot (~33 s cold U-Boot -> Smee `403` -> verified `LIFERAFT-BOOT` local fallback -> `machine is running and ready`):
   - Added optional `dtb` to `liferaft.io/v1alpha1` `BootTargetManifest` and `POST /v1/boot/kexec`, pure-Rust live FDT board-property merge (`crates/liferaft-core/src/fdt.rs`) with `#address-cells`/`#size-cells` translation for `/memory*` + `/reserved-memory`, enabled PCIe/RP1 UART propagation, and factory Ethernet MAC preservation.
@@ -239,7 +242,7 @@ Ready, not part of Phase 0:
 
 ## Blocked
 
-Eleven open tasks are blocked inside their epics (see Open work above): 3 in `liferaft-eng-baseline`, 4 in `liferaft-refine`, 2 in `liferaft-controller`, and 2 in `liferaft-crash-upload`. No external wait.
+Four open tasks are blocked inside their epics (see Open work above): 2 in `liferaft-controller` and 2 in `liferaft-crash-upload`. No external wait.
 
 ## Also landed, easy to miss
 

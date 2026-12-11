@@ -25,7 +25,7 @@ This directory contains implementation plans, feature roadmaps, and design docum
 | [2026-12-10-rpi5-uefi-bringup.md](2026-12-10-rpi5-uefi-bringup.md) | Raspberry Pi 5 EFI-only U-Boot UEFI + custom `rpi-6.12.y` 4K/`VA_BITS=48` UKI + GPIO 6/8/10 serial SD image & hardware validation (`liferaft-arch-arm64`) | Complete | 2026-12-10 |
 | [2026-12-10-per-target-dtb-kexec.md](2026-12-10-per-target-dtb-kexec.md) | Per-target Device Tree (`dtb`) `kexec_load` support with live FDT board-property merge & RPi 5 CaptainOS kernel parity (`liferaft-per-target-dtb`) | Complete | 2026-12-10 |
 | [2026-12-11-ai-assisted-engineering-integration.md](2026-12-11-ai-assisted-engineering-integration.md) | Integrate `ai-assisted-engineering` (`factory-gate` v0.2.0) policy-as-code verification, workspace `llvm-cov`, threat model & isolated R2 container CI (`liferaft-eng-baseline`) | Complete | 2026-12-11 |
-| [2026-12-11-codebase-audit-and-refinement.md](2026-12-11-codebase-audit-and-refinement.md) | CodeGraph-driven codebase refinement: decompose `liferaft-agent/src/main.rs` & oversized `liferaft-core` fns, eliminate PID 1 `.unwrap()` panics, wrap/document `unsafe`, close test gaps & clean up build/QEMU scripts (`liferaft-refine`) | Active | 2026-12-11 |
+| [2026-12-11-codebase-audit-and-refinement.md](2026-12-11-codebase-audit-and-refinement.md) | CodeGraph-driven codebase refinement: decompose `liferaft-agent/src/main.rs` & oversized `liferaft-core` fns, eliminate PID 1 `.unwrap()` panics, wrap/document `unsafe`, close test gaps & clean up build/QEMU scripts (`liferaft-refine`) | Complete | 2026-12-11 |
 
 Status vocabulary: `Planning` → `Approved` → `Active` → `Complete` / `Superseded` / `Parked` / `Disabled`.
 

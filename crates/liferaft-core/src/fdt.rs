@@ -1208,4 +1208,49 @@ mod tests {
         let err = FdtBlob::parse(&[0u8; 64]).unwrap_err();
         assert!(matches!(err, FdtError::InvalidHeader(_)));
     }
+
+    #[test]
+    fn rejects_truncated_fdt_headers_and_converts_cell_widths() {
+        // Header shorter than 40 bytes
+        assert!(matches!(
+            FdtBlob::parse(&[0xd0, 0x0d, 0xfe, 0xed]).unwrap_err(),
+            FdtError::InvalidHeader(_)
+        ));
+        // Valid magic but totalsize > actual bytes
+        let mut bad_size = vec![0u8; 40];
+        bad_size[0..4].copy_from_slice(&0xd00d_feedu32.to_be_bytes());
+        bad_size[4..8].copy_from_slice(&4096u32.to_be_bytes());
+        assert!(matches!(
+            FdtBlob::parse(&bad_size).unwrap_err(),
+            FdtError::InvalidHeader(_)
+        ));
+
+        // Cell conversion helpers: 1-cell -> 2-cell and 2-cell -> 1-cell
+        let reg_1_1 = [0x1000_0000u32.to_be_bytes(), 0x2000_0000u32.to_be_bytes()].concat();
+        let reg_2_2 = convert_reg_tuples(&reg_1_1, 1, 1, 2, 2).expect("1/1 -> 2/2");
+        assert_eq!(reg_2_2.len(), 16);
+        assert_eq!(
+            u64::from_be_bytes(reg_2_2[0..8].try_into().unwrap()),
+            0x1000_0000
+        );
+        assert_eq!(
+            u64::from_be_bytes(reg_2_2[8..16].try_into().unwrap()),
+            0x2000_0000
+        );
+        let back_1_1 = convert_reg_tuples(&reg_2_2, 2, 2, 1, 1).expect("2/2 -> 1/1");
+        assert_eq!(back_1_1, reg_1_1);
+
+        // Overflow (> u32::MAX) refuses narrowing to 1 cell
+        let reg_high = [0x2_0000_0000u64.to_be_bytes(), 0x1000u64.to_be_bytes()].concat();
+        assert!(convert_reg_tuples(&reg_high, 2, 2, 1, 1).is_none());
+
+        // Size cells conversion 1 -> 2 and overflow check
+        let sz_1 = 0x0040_0000u32.to_be_bytes();
+        let sz_2 = convert_size_cells(&sz_1, 1, 2).expect("1 -> 2 size");
+        assert_eq!(sz_2, 0x0040_0000u64.to_be_bytes());
+        assert!(convert_size_cells(&0x1_0000_0000u64.to_be_bytes(), 2, 1).is_none());
+
+        // has_enabled_rp1_sbsa_uart returns false on corrupt DTB
+        assert!(!has_enabled_rp1_sbsa_uart(&[0u8; 8]));
+    }
 }

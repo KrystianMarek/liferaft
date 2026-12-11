@@ -13,7 +13,7 @@ Each document either defines a **test scenario** (expected pipeline steps, comma
 
 | Document | Description | Status | Date |
 |----------|-------------|--------|------|
-| _none yet_ | — | — | — |
+| [2026-12-11-coverage-baseline.md](2026-12-11-coverage-baseline.md) | Workspace `llvm-cov` coverage baseline (before/after `liferaft-refine-test-gaps`: `58.72%` -> `62.50%` lines, `61.7%` Linux R2) and `aarch64` QEMU E2E verification | Complete | 2026-12-11 |
 
 ## Related
 

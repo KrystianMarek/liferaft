@@ -578,4 +578,253 @@ spec:
         let err2 = StorageTemplate::parse_str(traversal_yaml).unwrap_err();
         assert!(matches!(err2, SchemaError::Validation(_)));
     }
+
+    #[test]
+    fn parses_json_size_specs_and_enforces_all_validation_invariants() {
+        // JSON parsing path
+        let json_tpl = r#"{
+            "apiVersion": "liferaft.io/v1alpha1",
+            "kind": "StorageTemplate",
+            "metadata": { "name": "json-layout" },
+            "spec": {
+                "esp": { "preserve": true },
+                "lvm": {
+                    "volumeGroup": "vg_sys",
+                    "logicalVolumes": [
+                        { "name": "root", "size": "50%VG", "filesystem": "ext4" },
+                        { "name": "data", "size": "100%FREE", "filesystem": "xfs" }
+                    ]
+                }
+            }
+        }"#;
+        let parsed = StorageTemplate::parse_str(json_tpl).expect("valid JSON template");
+        let lvm = parsed.spec.lvm.as_ref().unwrap();
+        assert_eq!(lvm.logical_volumes[0].size, SizeSpec::PercentVg(50));
+        assert_eq!(lvm.logical_volumes[1].size, SizeSpec::PercentFree(100));
+
+        // Size expression parser variants & errors
+        assert_eq!(parse_size_spec("2GiB").unwrap(), SizeSpec::FixedMiB(2048));
+        assert_eq!(parse_size_spec("2G").unwrap(), SizeSpec::FixedMiB(2048));
+        assert_eq!(parse_size_spec("256MiB").unwrap(), SizeSpec::FixedMiB(256));
+        assert_eq!(parse_size_spec("256M").unwrap(), SizeSpec::FixedMiB(256));
+        assert_eq!(
+            parse_size_spec("1TiB").unwrap(),
+            SizeSpec::FixedMiB(1024 * 1024)
+        );
+        assert_eq!(
+            parse_size_spec("1T").unwrap(),
+            SizeSpec::FixedMiB(1024 * 1024)
+        );
+        assert_eq!(
+            parse_size_spec("10485760B").unwrap(),
+            SizeSpec::FixedMiB(10)
+        );
+        assert_eq!(parse_size_spec("64").unwrap(), SizeSpec::FixedMiB(64));
+        assert_eq!(parse_size_spec("25%VG").unwrap(), SizeSpec::PercentVg(25));
+        assert_eq!(
+            parse_size_spec("100%FREE").unwrap(),
+            SizeSpec::PercentFree(100)
+        );
+        for bad in [
+            "abc", "10XB", "abc%FREE", "xyz%VG", "badG", "badM", "badT", "badB",
+        ] {
+            assert!(parse_size_spec(bad).is_err(), "expected error for {bad}");
+        }
+
+        // Marker relative path edge cases
+        assert_eq!(
+            validate_marker_rel_path("/etc/liferaft/marker.txt").unwrap(),
+            vec!["etc", "liferaft", "marker.txt"]
+        );
+        for bad_path in ["", "/", "/etc/./x", "/etc/../x", "etc//x", "etc/bad\0name"] {
+            assert!(
+                validate_marker_rel_path(bad_path).is_err(),
+                "expected error for {bad_path:?}"
+            );
+        }
+
+        // Validation invariants
+        let bad_cases = [
+            // bad apiVersion
+            "apiVersion: v1
+kind: StorageTemplate
+metadata:
+  name: a
+spec:
+  esp:
+    preserve: true
+",
+            // bad kind
+            "apiVersion: liferaft.io/v1alpha1
+kind: Other
+metadata:
+  name: a
+spec:
+  esp:
+    preserve: true
+",
+            // bad template name
+            "apiVersion: liferaft.io/v1alpha1
+kind: StorageTemplate
+metadata:
+  name: 'bad name!'
+spec:
+  esp:
+    preserve: true
+",
+            // bad protectedVgs entry
+            "apiVersion: liferaft.io/v1alpha1
+kind: StorageTemplate
+metadata:
+  name: a
+spec:
+  esp:
+    preserve: true
+  protectedVgs: ['bad/vg']
+",
+            // bad protectedPartLabels entry
+            "apiVersion: liferaft.io/v1alpha1
+kind: StorageTemplate
+metadata:
+  name: a
+spec:
+  esp:
+    preserve: true
+  protectedPartLabels: ['bad label']
+",
+            // zero-size GPT partition
+            "apiVersion: liferaft.io/v1alpha1
+kind: StorageTemplate
+metadata:
+  name: a
+spec:
+  esp:
+    preserve: true
+  gptPartitions:
+    - name: p1
+      sizeMiB: 0
+",
+            // duplicate GPT partition
+            "apiVersion: liferaft.io/v1alpha1
+kind: StorageTemplate
+metadata:
+  name: a
+spec:
+  esp:
+    preserve: true
+  gptPartitions:
+    - name: p1
+      sizeMiB: 64
+    - name: p1
+      sizeMiB: 128
+",
+            // duplicate LV name
+            "apiVersion: liferaft.io/v1alpha1
+kind: StorageTemplate
+metadata:
+  name: a
+spec:
+  esp:
+    preserve: true
+  lvm:
+    volumeGroup: vg_sys
+    logicalVolumes:
+      - name: root
+        size: 128MiB
+      - name: root
+        size: 256MiB
+",
+            // FixedMiB(0)
+            "apiVersion: liferaft.io/v1alpha1
+kind: StorageTemplate
+metadata:
+  name: a
+spec:
+  esp:
+    preserve: true
+  lvm:
+    volumeGroup: vg_sys
+    logicalVolumes:
+      - name: root
+        size: 0MiB
+",
+            // PercentVg(0)
+            "apiVersion: liferaft.io/v1alpha1
+kind: StorageTemplate
+metadata:
+  name: a
+spec:
+  esp:
+    preserve: true
+  lvm:
+    volumeGroup: vg_sys
+    logicalVolumes:
+      - name: root
+        size: 0%VG
+",
+            // PercentVg(101)
+            "apiVersion: liferaft.io/v1alpha1
+kind: StorageTemplate
+metadata:
+  name: a
+spec:
+  esp:
+    preserve: true
+  lvm:
+    volumeGroup: vg_sys
+    logicalVolumes:
+      - name: root
+        size: 101%VG
+",
+            // PercentFree(0)
+            "apiVersion: liferaft.io/v1alpha1
+kind: StorageTemplate
+metadata:
+  name: a
+spec:
+  esp:
+    preserve: true
+  lvm:
+    volumeGroup: vg_sys
+    logicalVolumes:
+      - name: root
+        size: 0%FREE
+",
+            // Two %FREE LVs in same VG
+            "apiVersion: liferaft.io/v1alpha1
+kind: StorageTemplate
+metadata:
+  name: a
+spec:
+  esp:
+    preserve: true
+  lvm:
+    volumeGroup: vg_sys
+    logicalVolumes:
+      - name: a
+        size: 50%FREE
+      - name: b
+        size: 50%FREE
+",
+            // Unsafe osPositioning.rootLv
+            "apiVersion: liferaft.io/v1alpha1
+kind: StorageTemplate
+metadata:
+  name: a
+spec:
+  esp:
+    preserve: true
+  osPositioning:
+    mode: kexec-lvm-root
+    rootLv: ../escape
+",
+        ];
+        for (idx, yaml) in bad_cases.iter().enumerate() {
+            let err = StorageTemplate::parse_str(yaml).unwrap_err();
+            assert!(
+                matches!(err, SchemaError::Validation(_)),
+                "case {idx} expected Validation error, got {err:?}"
+            );
+        }
+    }
 }

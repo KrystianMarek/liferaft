@@ -1486,3 +1486,196 @@ fn lock_or_recover_survives_poisoned_mutex_without_panicking_pid1() {
     let recovered = crate::state::lock_or_recover(&shared);
     assert_eq!(*recovered, 42);
 }
+
+#[test]
+fn rbac_route_matrix_confirm_headers_and_auth_modes() {
+    use crate::http::auth::authorize_request;
+
+    let mk_req = |method: &str, path: &str, query: &str, hdrs: &[(&str, &str)]| HttpRequest {
+        method: method.to_string(),
+        path: path.to_string(),
+        query: query.to_string(),
+        headers: hdrs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect(),
+        body: String::new(),
+    };
+
+    // Confirm header & query escalate preview endpoints to Admin
+    for path in ["/v1/storage/apply", "/v1/boot/target/stage"] {
+        assert_eq!(
+            required_role_for_route(&mk_req("POST", path, "", &[])).unwrap(),
+            ApiRole::ReadOnly
+        );
+        assert_eq!(
+            required_role_for_route(&mk_req("POST", path, "confirm=1", &[])).unwrap(),
+            ApiRole::Admin
+        );
+        assert_eq!(
+            required_role_for_route(&mk_req("POST", path, "confirm=TRUE", &[])).unwrap(),
+            ApiRole::Admin
+        );
+        assert_eq!(
+            required_role_for_route(&mk_req("POST", path, "", &[("x-liferaft-confirm", "true")]))
+                .unwrap(),
+            ApiRole::Admin
+        );
+        assert_eq!(
+            required_role_for_route(&mk_req("POST", path, "", &[("x-liferaft-confirm", "1")]))
+                .unwrap(),
+            ApiRole::Admin
+        );
+    }
+
+    // 405 on wrong method for known routes, 404 on unknown routes
+    let (status_405, body_405) =
+        required_role_for_route(&mk_req("DELETE", "/v1/boot/config", "", &[])).unwrap_err();
+    assert_eq!(status_405, "HTTP/1.1 405 Method Not Allowed");
+    assert!(body_405.contains("method_not_allowed"));
+
+    let (status_404, body_404) =
+        required_role_for_route(&mk_req("GET", "/v1/does-not-exist", "", &[])).unwrap_err();
+    assert_eq!(status_404, "HTTP/1.1 404 Not Found");
+    assert!(body_404.contains("not_found"));
+
+    // Role hierarchy checks
+    let ro_auth = RequestAuth::Mtls(Ok(ClientIdentity {
+        cn: Some("ro".to_string()),
+        ous: vec!["readonly".to_string()],
+        role: ApiRole::ReadOnly,
+    }));
+    let bmc_auth = RequestAuth::Mtls(Ok(ClientIdentity {
+        cn: Some("bmc".to_string()),
+        ous: vec!["bmc-automation".to_string()],
+        role: ApiRole::BmcAutomation,
+    }));
+    let admin_auth = RequestAuth::Mtls(Ok(ClientIdentity {
+        cn: Some("admin".to_string()),
+        ous: vec!["admin".to_string()],
+        role: ApiRole::Admin,
+    }));
+    let err_mtls = RequestAuth::Mtls(Err("unrecognized OU".to_string()));
+    let dev_ro = RequestAuth::DevHttp {
+        allow_insecure_writes: false,
+    };
+    let dev_rw = RequestAuth::DevHttp {
+        allow_insecure_writes: true,
+    };
+
+    let get_status = mk_req("GET", "/v1/status", "", &[]);
+    let post_kexec = mk_req("POST", "/v1/boot/kexec", "", &[]);
+    let put_cfg = mk_req("PUT", "/v1/boot/config", "", &[]);
+
+    assert_eq!(
+        authorize_request(&get_status, &ro_auth).unwrap(),
+        ApiRole::ReadOnly
+    );
+    assert!(authorize_request(&post_kexec, &ro_auth).is_err());
+    assert_eq!(
+        authorize_request(&post_kexec, &bmc_auth).unwrap(),
+        ApiRole::BmcAutomation
+    );
+    assert!(authorize_request(&put_cfg, &bmc_auth).is_err());
+    assert_eq!(
+        authorize_request(&put_cfg, &admin_auth).unwrap(),
+        ApiRole::Admin
+    );
+    assert_eq!(
+        authorize_request(&get_status, &err_mtls).unwrap_err().0,
+        "HTTP/1.1 403 Forbidden"
+    );
+    assert_eq!(
+        authorize_request(&get_status, &dev_ro).unwrap(),
+        ApiRole::ReadOnly
+    );
+    assert_eq!(
+        authorize_request(&post_kexec, &dev_ro).unwrap_err().0,
+        "HTTP/1.1 403 Forbidden"
+    );
+    assert_eq!(
+        authorize_request(&put_cfg, &dev_rw).unwrap(),
+        ApiRole::Admin
+    );
+
+    // resolve_api_auth_mode: corrupt PKI fails closed even in dev profile
+    let empty_dir =
+        std::env::temp_dir().join(format!("liferaft-auth-mode-empty-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&empty_dir);
+    std::fs::create_dir_all(&empty_dir).unwrap();
+
+    let mut bad_esp = EspBootstrapConfig::default();
+    bad_esp.tls.ca_pem = Some("INVALID".to_string());
+    bad_esp.tls.node_cert_pem = Some("INVALID".to_string());
+    bad_esp.tls.node_key_pem = Some("INVALID".to_string());
+    let mode = resolve_api_auth_mode("dev", &bad_esp, &HashMap::new(), &empty_dir);
+    assert_eq!(mode.mode_label(), "disabled-missing-pki");
+
+    // Partial ESP PKI fails closed even in dev profile
+    let mut partial_esp = EspBootstrapConfig::default();
+    partial_esp.tls.ca_pem = Some("ONLY-CA".to_string());
+    let mode = resolve_api_auth_mode("dev", &partial_esp, &HashMap::new(), &empty_dir);
+    assert_eq!(mode.mode_label(), "disabled-missing-pki");
+
+    // Dev mode cmdline param enables insecure writes when no PKI exists
+    let mut params = HashMap::new();
+    params.insert(
+        "liferaft.allow_insecure_dev_api".to_string(),
+        "true".to_string(),
+    );
+    let mode = resolve_api_auth_mode("dev", &EspBootstrapConfig::default(), &params, &empty_dir);
+    assert_eq!(mode.mode_label(), "dev-http-insecure");
+
+    let _ = std::fs::remove_dir_all(&empty_dir);
+}
+
+#[test]
+fn parse_storage_apply_intent_validates_digests_duplicates_and_conflicts() {
+    use crate::http::parser::parse_storage_apply_intent;
+
+    let digest_a = "A".repeat(64);
+    let digest_b = "b".repeat(64);
+    let empty_hdrs = HashMap::new();
+
+    // Malformed & unknown query params
+    assert!(parse_storage_apply_intent("confirm", &empty_hdrs).is_err());
+    assert!(parse_storage_apply_intent("foo=bar", &empty_hdrs).is_err());
+    assert!(parse_storage_apply_intent("confirm=maybe", &empty_hdrs).is_err());
+    assert!(parse_storage_apply_intent("confirm=1&confirm=0", &empty_hdrs).is_err());
+    assert!(parse_storage_apply_intent("dry_run=1&dry_run=0", &empty_hdrs).is_err());
+    assert!(parse_storage_apply_intent("plan_digest=nothex", &empty_hdrs).is_err());
+    assert!(parse_storage_apply_intent(
+        &format!("plan_digest={digest_a}&plan_digest={digest_a}"),
+        &empty_hdrs
+    )
+    .is_err());
+    assert!(parse_storage_apply_intent(
+        &format!("state_digest={digest_b}&state_digest={digest_b}"),
+        &empty_hdrs
+    )
+    .is_err());
+    assert!(parse_storage_apply_intent(
+        &format!("confirm=true&dry_run=true&plan_digest={digest_a}"),
+        &empty_hdrs
+    )
+    .is_err());
+    assert!(parse_storage_apply_intent("confirm=true", &empty_hdrs).is_err());
+
+    // Conflicting query vs header digests
+    let mut hdrs = HashMap::new();
+    hdrs.insert("x-liferaft-plan-digest".to_string(), digest_b.clone());
+    assert!(parse_storage_apply_intent(&format!("plan_digest={digest_a}"), &hdrs).is_err());
+
+    let mut hdrs_state = HashMap::new();
+    hdrs_state.insert("x-liferaft-state-digest".to_string(), digest_a.clone());
+    assert!(parse_storage_apply_intent(&format!("state_digest={digest_b}"), &hdrs_state).is_err());
+
+    // Matching uppercase header normalizes to lowercase and satisfies commit
+    let mut hdrs_ok = HashMap::new();
+    hdrs_ok.insert("x-liferaft-plan-digest".to_string(), digest_a.clone());
+    hdrs_ok.insert("x-liferaft-state-digest".to_string(), digest_b.clone());
+    let intent = parse_storage_apply_intent("confirm=true&dry_run=false", &hdrs_ok).unwrap();
+    assert!(intent.commit);
+    assert_eq!(intent.plan_digest.as_deref(), Some("a".repeat(64).as_str()));
+    assert_eq!(intent.state_digest.as_deref(), Some(digest_b.as_str()));
+}

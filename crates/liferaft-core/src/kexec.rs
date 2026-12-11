@@ -1113,5 +1113,90 @@ mod tests {
             ),
             "console=ttyAMA0,115200 console=ttyAMA10,115200 pti=on"
         );
+        // Untouched when DTB does not have enabled RP1 SBSA UART.
+        assert_eq!(
+            adjust_cmdline_for_dtb("console=ttyAMA10,115200 console=ttyAMA0,115200", &[0u8; 8]),
+            "console=ttyAMA10,115200 console=ttyAMA0,115200"
+        );
+    }
+
+    #[test]
+    fn arm64_kexec_layout_handles_no_initrd_high_ram_fallback_and_errors() {
+        let header = Arm64ImageHeader {
+            text_offset: 0,
+            image_size: 32 * 1024 * 1024,
+            flags: 0,
+        };
+
+        // Invalid page size (0 or non-power-of-two)
+        assert!(plan_arm64_kexec_layout(&[(0, 0x1000_0000)], &header, 1024, 0, 4096, 0).is_err());
+        assert!(
+            plan_arm64_kexec_layout(&[(0, 0x1000_0000)], &header, 1024, 0, 4096, 3000).is_err()
+        );
+
+        // Oversized DTB (> 2 MiB)
+        assert!(plan_arm64_kexec_layout(
+            &[(0, 0x1000_0000)],
+            &header,
+            1024,
+            0,
+            ARM64_MAX_DTB_SIZE + 1,
+            4096
+        )
+        .is_err());
+
+        // No initrd (initrd_len == 0) + fallback to >4 GiB RAM when low hole is too small
+        let holes = [
+            (0x0000_0000, 0x00ff_ffff),     // 16 MiB <4G (too small for 32 MiB kernel)
+            (0x1_0000_0000, 0x1_3fff_ffff), // 1 GiB >=4G (fits comfortably)
+        ];
+        let layout =
+            plan_arm64_kexec_layout(&holes, &header, 24 * 1024 * 1024, 0, 128 * 1024, 4096)
+                .expect("should fall back to >4 GiB RAM hole");
+        assert!(layout.initrd_phys.is_none());
+        assert_eq!(layout.initrd_memsz, 0);
+        assert!(layout.kernel_phys >= 0x1_0000_0000);
+        assert_eq!(layout.kernel_phys % (2 * 1024 * 1024), 0);
+        assert_eq!(layout.dtb_phys % (2 * 1024 * 1024), 0);
+        assert!(layout.dtb_phys >= layout.kernel_phys + layout.kernel_memsz);
+        assert!(layout.trampoline_phys >= layout.dtb_phys + layout.dtb_memsz);
+
+        // Tight hole without 64 MiB edge slack still fits via fallback to hole_start
+        let tight = [(0x4000_0000, 0x42ff_ffff)]; // 48 MiB total
+        let tight_layout =
+            plan_arm64_kexec_layout(&tight, &header, 24 * 1024 * 1024, 0, 128 * 1024, 4096)
+                .expect("should fit in tight hole without 64 MiB edge slack");
+        assert_eq!(tight_layout.kernel_phys, 0x4000_0000);
+
+        // Insufficient RAM fails cleanly
+        assert!(plan_arm64_kexec_layout(
+            &[(0x0000_0000, 0x00ff_ffff)],
+            &header,
+            24 * 1024 * 1024,
+            0,
+            4096,
+            4096
+        )
+        .is_err());
+
+        // parse_iomem_free_ram ignores malformed lines and splits around multiple exclusions
+        let iomem = "not-a-valid-line
+00000000-0fffffff : System RAM
+  01000000-01ffffff : Kernel code
+  05000000-05ffffff : Crash kernel
+  bad-hex : ignored
+10000000-0fffffff : Inverted range
+20000000-2fffffff : PCI Bus 0000:00
+  21000000-21ffffff : not under System RAM
+";
+        let free = parse_iomem_free_ram(iomem);
+        assert_eq!(
+            free,
+            vec![
+                (0x0000_0000, 0x00ff_ffff),
+                (0x0200_0000, 0x04ff_ffff),
+                (0x0600_0000, 0x0fff_ffff),
+            ]
+        );
     }
 }

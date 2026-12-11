@@ -1861,4 +1861,103 @@ spec:
             StorageError::UnownedRootLv(_)
         ));
     }
+
+    #[test]
+    fn plans_percent_vg_sizing_and_deterministic_plan_digest() {
+        let tpl = StorageTemplate::parse_str(
+            r#"
+apiVersion: liferaft.io/v1alpha1
+kind: StorageTemplate
+metadata:
+  name: percent-vg-layout
+spec:
+  esp:
+    preserve: true
+  lvm:
+    volumeGroup: vg_sys
+    logicalVolumes:
+      - name: root
+        size: 40%VG
+        filesystem: ext4
+        label: ROOT
+      - name: data
+        size: 100%FREE
+        filesystem: xfs
+        label: DATA
+"#,
+        )
+        .unwrap();
+        let state = fresh_esp_only_state(4);
+        let plan_a = plan_storage(&tpl, &state).expect("percent VG plan should succeed");
+        let plan_b = plan_storage(&tpl, &state).expect("repeat plan should succeed");
+        assert_eq!(plan_a.plan_digest, plan_b.plan_digest);
+        assert_eq!(plan_a.plan_digest.len(), 64);
+
+        let create_root = plan_a
+            .actions
+            .iter()
+            .find_map(|a| match a {
+                StorageAction::CreateLv {
+                    lv_name, size_mib, ..
+                } if lv_name == "root" => *size_mib,
+                _ => None,
+            })
+            .expect("should plan CreateLv for root");
+        // 4 GiB disk minus 256 MiB ESP ≈ 3800+ MiB PV; 40% should be ~1500 MiB (>1200 MiB)
+        assert!(
+            create_root > 1200 && create_root < 1800,
+            "got {create_root}"
+        );
+    }
+
+    #[test]
+    fn storage_policy_blocks_protected_disk_and_enforces_resize_policy_and_error_codes() {
+        // Explicit protected_disks policy refuses targeting that disk
+        let tpl = generic_template(512, 512);
+        let state = fresh_esp_only_state(2);
+        let policy = StoragePolicy {
+            protected_disks: ["/dev/vda".to_string()].into_iter().collect(),
+            ..StoragePolicy::default()
+        };
+        let err = plan_storage_with_policy(&tpl, &state, &policy).unwrap_err();
+        assert_eq!(err.error_code(), "policy_violation");
+
+        // ResizePolicy::GrowOnly refuses shrinking an existing ext4 LV
+        let mut grow_only_tpl = generic_template(256, 512);
+        grow_only_tpl.spec.lvm.as_mut().unwrap().logical_volumes[0].resize_policy =
+            ResizePolicy::GrowOnly;
+        let cur = converged_state(2);
+        let err = plan_storage(&grow_only_tpl, &cur).unwrap_err();
+        assert!(matches!(err, StorageError::ShrinkNotPermitted { .. }));
+        assert_eq!(err.error_code(), "policy_violation");
+
+        // ResizePolicy::Fixed refuses growing an existing LV
+        let mut fixed_tpl = generic_template(768, 512);
+        fixed_tpl.spec.lvm.as_mut().unwrap().logical_volumes[0].resize_policy = ResizePolicy::Fixed;
+        let err = plan_storage(&fixed_tpl, &cur).unwrap_err();
+        assert!(matches!(err, StorageError::ResizeForbidden { .. }));
+        assert_eq!(err.error_code(), "policy_violation");
+
+        // Error code mapping covers policy_violation vs planner_error variants
+        assert_eq!(
+            StorageError::ProtectedVg("vg_other".into()).error_code(),
+            "policy_violation"
+        );
+        assert_eq!(
+            StorageError::ProtectedPartition("EFI".into()).error_code(),
+            "policy_violation"
+        );
+        assert_eq!(
+            StorageError::IncompleteProbe("pvs failed".into()).error_code(),
+            "planner_error"
+        );
+        assert_eq!(
+            StorageError::NoMatchingDisk("none".into()).error_code(),
+            "planner_error"
+        );
+        assert_eq!(
+            StorageError::InsufficientSpace("/dev/vda".into(), "full".into()).error_code(),
+            "planner_error"
+        );
+    }
 }
