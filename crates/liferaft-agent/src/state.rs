@@ -10,7 +10,16 @@ use std::io::Read;
 use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
+
+/// Acquire a mutex without panicking PID 1 if another thread panicked while
+/// holding it. Logs a warning and recovers the inner state.
+pub(crate) fn lock_or_recover<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|poisoned| {
+        eprintln!("[LIFERAFT] WARN recovering poisoned mutex in PID 1 agent");
+        poisoned.into_inner()
+    })
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct CrashReport {
@@ -175,14 +184,13 @@ pub(crate) fn parse_power_reset_action(body: &str) -> Result<&'static str, Strin
 
 #[cfg(target_os = "linux")]
 pub(crate) fn trigger_power_reset(action: &str) {
-    unsafe {
-        libc::sync();
-        let cmd = if action == "poweroff" {
-            libc::LINUX_REBOOT_CMD_POWER_OFF
-        } else {
-            libc::LINUX_REBOOT_CMD_RESTART
-        };
-        libc::reboot(cmd);
+    let cmd = if action == "poweroff" {
+        liferaft_core::sys::RebootCommand::PowerOff
+    } else {
+        liferaft_core::sys::RebootCommand::Restart
+    };
+    if let Err(err) = liferaft_core::sys::sync_and_reboot(cmd) {
+        eprintln!("[LIFERAFT] WARN reboot({action}) syscall failed: {err}");
     }
 }
 

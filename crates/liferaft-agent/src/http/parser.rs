@@ -96,7 +96,11 @@ pub(crate) fn read_http_request<R: Read>(stream: &mut R) -> Result<HttpRequest, 
         }
     }
 
-    let header_end = header_end.unwrap();
+    let Some(header_end) = header_end else {
+        return Err(ReadRequestError::InvalidRequest(
+            "truncated HTTP request before end of headers".to_string(),
+        ));
+    };
     let header_str = std::str::from_utf8(&raw[..header_end]).map_err(|_| {
         ReadRequestError::InvalidRequest("HTTP headers are not valid UTF-8".to_string())
     })?;

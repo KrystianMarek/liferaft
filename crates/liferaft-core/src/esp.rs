@@ -853,72 +853,46 @@ pub fn read_local_esp_uki(mount_point: &Path) -> Result<(PathBuf, Vec<u8>), Stri
     res
 }
 
-#[cfg(target_os = "linux")]
 pub fn mount_vfat_ro(dev: &Path, target: &Path) -> Result<(), String> {
-    use std::ffi::CString;
-
+    if !cfg!(target_os = "linux") {
+        return Err("mounting ESP is only supported on Linux".to_string());
+    }
     std::fs::create_dir_all(target)
         .map_err(|e| format!("failed to create mount dir {}: {e}", target.display()))?;
-    let c_dev = CString::new(dev.to_string_lossy().as_bytes()).map_err(|e| e.to_string())?;
-    let c_target = CString::new(target.to_string_lossy().as_bytes()).map_err(|e| e.to_string())?;
-    let c_fs = CString::new("vfat").unwrap();
-    let rc = unsafe {
-        libc::mount(
-            c_dev.as_ptr(),
-            c_target.as_ptr(),
-            c_fs.as_ptr(),
-            libc::MS_RDONLY,
-            std::ptr::null(),
-        )
-    };
-    if rc != 0 {
-        let err = std::io::Error::last_os_error();
-        return Err(format!(
+    crate::sys::mount_fs(
+        &dev.to_string_lossy(),
+        target,
+        "vfat",
+        crate::sys::mount_flags::RDONLY,
+    )
+    .map_err(|err| {
+        format!(
             "mount({}, {}, vfat, MS_RDONLY) failed: {err}",
             dev.display(),
             target.display()
-        ));
-    }
-    Ok(())
+        )
+    })
 }
 
-#[cfg(not(target_os = "linux"))]
-pub fn mount_vfat_ro(_dev: &Path, _target: &Path) -> Result<(), String> {
-    Err("mounting ESP is only supported on Linux".to_string())
-}
-
-#[cfg(target_os = "linux")]
 pub fn mount_vfat_rw(dev: &Path, target: &Path) -> Result<(), String> {
-    use std::ffi::CString;
-
+    if !cfg!(target_os = "linux") {
+        return Err("mounting ESP is only supported on Linux".to_string());
+    }
     std::fs::create_dir_all(target)
         .map_err(|e| format!("failed to create mount dir {}: {e}", target.display()))?;
-    let c_dev = CString::new(dev.to_string_lossy().as_bytes()).map_err(|e| e.to_string())?;
-    let c_target = CString::new(target.to_string_lossy().as_bytes()).map_err(|e| e.to_string())?;
-    let c_fs = CString::new("vfat").unwrap();
-    let rc = unsafe {
-        libc::mount(
-            c_dev.as_ptr(),
-            c_target.as_ptr(),
-            c_fs.as_ptr(),
-            0,
-            std::ptr::null(),
-        )
-    };
-    if rc != 0 {
-        let err = std::io::Error::last_os_error();
-        return Err(format!(
+    crate::sys::mount_fs(
+        &dev.to_string_lossy(),
+        target,
+        "vfat",
+        crate::sys::mount_flags::NONE,
+    )
+    .map_err(|err| {
+        format!(
             "mount({}, {}, vfat, rw) failed: {err}",
             dev.display(),
             target.display()
-        ));
-    }
-    Ok(())
-}
-
-#[cfg(not(target_os = "linux"))]
-pub fn mount_vfat_rw(_dev: &Path, _target: &Path) -> Result<(), String> {
-    Err("mounting ESP is only supported on Linux".to_string())
+        )
+    })
 }
 
 /// Atomically persist `/liferaft/boot-config.json` onto the given ESP partition
@@ -937,20 +911,8 @@ pub fn write_esp_boot_config(
     Ok(())
 }
 
-#[cfg(target_os = "linux")]
 pub fn unmount_path(target: &Path) -> Result<(), String> {
-    use std::ffi::CString;
-    let c_target = CString::new(target.to_string_lossy().as_bytes()).map_err(|e| e.to_string())?;
-    let rc = unsafe { libc::umount2(c_target.as_ptr(), 0) };
-    if rc != 0 {
-        return Err(std::io::Error::last_os_error().to_string());
-    }
-    Ok(())
-}
-
-#[cfg(not(target_os = "linux"))]
-pub fn unmount_path(_target: &Path) -> Result<(), String> {
-    Ok(())
+    crate::sys::unmount_fs(target).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]

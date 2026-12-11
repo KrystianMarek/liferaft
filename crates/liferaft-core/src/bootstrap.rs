@@ -1202,16 +1202,10 @@ pub fn execute_bootstrap_install_live(
             mount_point: mnt_dir.clone(),
         };
         let verified = write_and_verify_esp_tree(&mnt_dir, &assets.files)?;
-        #[cfg(target_os = "linux")]
-        unsafe {
-            libc::sync();
-        }
+        crate::sys::sync_filesystems();
         verified
     };
-    #[cfg(target_os = "linux")]
-    unsafe {
-        libc::sync();
-    }
+    crate::sys::sync_filesystems();
 
     // 6) Attest the newly installed Partition 1 ESP raw SHA-256
     let (_table, esp_attestation) = attest_disk_esp(

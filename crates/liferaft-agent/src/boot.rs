@@ -1388,11 +1388,13 @@ fn download_and_stage_artifacts(
             };
             (spec.kernel_url, spec.initrd_urls, Some(spec.cmdline))
         } else {
-            (
-                req.kernel_url.clone().unwrap(),
-                req.initrd_urls.clone(),
-                req.cmdline.clone(),
-            )
+            let Some(kernel_url) = req.kernel_url.clone() else {
+                return Err((
+                    "HTTP/1.1 400 Bad Request",
+                    "either kernelUrl or ipxeUrl is required".to_string(),
+                ));
+            };
+            (kernel_url, req.initrd_urls.clone(), req.cmdline.clone())
         };
 
         let kernel_bytes = http_get_bytes_streaming(

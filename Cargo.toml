@@ -11,6 +11,9 @@ version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0"
 
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
+
 [profile.release]
 lto = true
 codegen-units = 1

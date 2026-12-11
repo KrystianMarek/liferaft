@@ -986,85 +986,50 @@ pub fn write_staged_local_boot_to_dir(
     Ok(manifest_sha256)
 }
 
-#[cfg(target_os = "linux")]
 pub fn mount_boot_source(
     dev: &Path,
     mount_dir: &Path,
     read_only: bool,
 ) -> Result<&'static str, BootTargetError> {
-    use std::ffi::CString;
-
+    if !cfg!(target_os = "linux") {
+        return Err(BootTargetError::Io(
+            "mounting boot sources is only supported on Linux".to_string(),
+        ));
+    }
     fs::create_dir_all(mount_dir).map_err(|e| {
         BootTargetError::Io(format!(
             "failed to create mount dir {}: {e}",
             mount_dir.display()
         ))
     })?;
-    let c_dev = CString::new(dev.to_string_lossy().as_bytes())
-        .map_err(|e| BootTargetError::Io(e.to_string()))?;
-    let c_dir = CString::new(mount_dir.to_string_lossy().as_bytes())
-        .map_err(|e| BootTargetError::Io(e.to_string()))?;
 
-    let mut flags = libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC;
+    use crate::sys::mount_flags;
+    let mut flags = mount_flags::NOSUID | mount_flags::NODEV | mount_flags::NOEXEC;
     if read_only {
-        flags |= libc::MS_RDONLY;
+        flags |= mount_flags::RDONLY;
     }
 
+    let dev_str = dev.to_string_lossy();
     let mut last_err = String::new();
     for fs_type in ["ext4", "vfat", "xfs"] {
-        let c_fs = CString::new(fs_type).unwrap();
-        let rc = unsafe {
-            libc::mount(
-                c_dev.as_ptr(),
-                c_dir.as_ptr(),
-                c_fs.as_ptr(),
-                flags,
-                std::ptr::null(),
-            )
-        };
-        if rc == 0 {
-            return Ok(fs_type);
+        match crate::sys::mount_fs(&dev_str, mount_dir, fs_type, flags) {
+            Ok(()) => return Ok(fs_type),
+            Err(err) => {
+                last_err = format!(
+                    "mount({}, {}, {fs_type}, ro={read_only}) failed: {err}",
+                    dev.display(),
+                    mount_dir.display()
+                );
+            }
         }
-        last_err = format!(
-            "mount({}, {}, {fs_type}, ro={read_only}) failed: {}",
-            dev.display(),
-            mount_dir.display(),
-            std::io::Error::last_os_error()
-        );
     }
     Err(BootTargetError::Io(last_err))
 }
 
-#[cfg(not(target_os = "linux"))]
-pub fn mount_boot_source(
-    _dev: &Path,
-    _mount_dir: &Path,
-    _read_only: bool,
-) -> Result<&'static str, BootTargetError> {
-    Err(BootTargetError::Io(
-        "mounting boot sources is only supported on Linux".to_string(),
-    ))
-}
-
-#[cfg(target_os = "linux")]
 pub fn unmount_boot_source(mount_dir: &Path) -> Result<(), BootTargetError> {
-    use std::ffi::CString;
-    let c_dir = CString::new(mount_dir.to_string_lossy().as_bytes())
-        .map_err(|e| BootTargetError::Io(e.to_string()))?;
-    let rc = unsafe { libc::umount2(c_dir.as_ptr(), 0) };
-    if rc != 0 {
-        return Err(BootTargetError::Io(format!(
-            "umount2({}) failed: {}",
-            mount_dir.display(),
-            std::io::Error::last_os_error()
-        )));
-    }
-    Ok(())
-}
-
-#[cfg(not(target_os = "linux"))]
-pub fn unmount_boot_source(_mount_dir: &Path) -> Result<(), BootTargetError> {
-    Ok(())
+    crate::sys::unmount_fs(mount_dir).map_err(|err| {
+        BootTargetError::Io(format!("umount2({}) failed: {err}", mount_dir.display()))
+    })
 }
 
 #[cfg(test)]

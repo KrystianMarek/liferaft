@@ -600,10 +600,7 @@ fn exec_position_os_files(
     let mp = Path::new("/run/liferaft-os-root");
     mount_rw(lv_path, mp, filesystem.as_str())?;
     let write_res = write_confined_marker_files(mp, files);
-    #[cfg(target_os = "linux")]
-    unsafe {
-        libc::sync();
-    }
+    crate::sys::sync_filesystems();
     let _ = unmount_path(mp);
     write_res?;
     Ok(format!(
@@ -911,6 +908,8 @@ pub(crate) fn reread_partitions(disk: &str) -> Result<(), String> {
         .write(true)
         .open(disk)
         .map_err(|e| format!("failed to open {disk} for BLKRRPART: {e}"))?;
+    // SAFETY: `f` is an open read-write block device descriptor and `BLKRRPART`
+    // takes no pointer arguments; it asks the kernel to re-read the partition table.
     let rc = unsafe { libc::ioctl(f.as_raw_fd(), BLKRRPART) };
     if rc != 0 {
         let err = std::io::Error::last_os_error();
@@ -936,37 +935,14 @@ pub(crate) fn wait_for_device(path: &str) -> Result<(), String> {
     Err(format!("timed out waiting for block device {path}"))
 }
 
-#[cfg(target_os = "linux")]
 pub(crate) fn mount_rw(dev: &str, target: &Path, fstype: &str) -> Result<(), String> {
-    use std::ffi::CString;
-
+    if !cfg!(target_os = "linux") {
+        return Err("mounting filesystems is only supported on Linux".to_string());
+    }
     std::fs::create_dir_all(target)
         .map_err(|e| format!("failed to create {}: {e}", target.display()))?;
-    let c_dev = CString::new(dev).map_err(|e| e.to_string())?;
-    let c_target = CString::new(target.to_string_lossy().as_bytes()).map_err(|e| e.to_string())?;
-    let c_fs = CString::new(fstype).map_err(|e| e.to_string())?;
-    let rc = unsafe {
-        libc::mount(
-            c_dev.as_ptr(),
-            c_target.as_ptr(),
-            c_fs.as_ptr(),
-            0,
-            std::ptr::null(),
-        )
-    };
-    if rc != 0 {
-        let err = std::io::Error::last_os_error();
-        return Err(format!(
-            "mount({dev}, {}, {fstype}) failed: {err}",
-            target.display()
-        ));
-    }
-    Ok(())
-}
-
-#[cfg(not(target_os = "linux"))]
-pub(crate) fn mount_rw(_dev: &str, _target: &Path, _fstype: &str) -> Result<(), String> {
-    Err("mounting filesystems is only supported on Linux".to_string())
+    crate::sys::mount_fs(dev, target, fstype, crate::sys::mount_flags::NONE)
+        .map_err(|err| format!("mount({dev}, {}, {fstype}) failed: {err}", target.display()))
 }
 
 /// Write marker files strictly inside `root_dir`, refusing path traversal,

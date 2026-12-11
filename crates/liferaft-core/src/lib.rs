@@ -8,4 +8,5 @@ pub mod gpt;
 pub mod ipxe;
 pub mod kexec;
 pub mod storage;
+pub mod sys;
 pub mod uki;

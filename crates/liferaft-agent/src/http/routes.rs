@@ -183,12 +183,12 @@ where
 
     let cancelled_countdown = boot_ctrl.countdown.cancel();
     {
-        let mut cfg = boot_ctrl.config.lock().unwrap();
+        let mut cfg = crate::state::lock_or_recover(&boot_ctrl.config);
         *cfg = new_cfg.clone();
     }
     boot_ctrl.persisted.store(true, Ordering::Release);
     {
-        let mut s = status.lock().unwrap();
+        let mut s = crate::state::lock_or_recover(status);
         s.ipxe_url = if new_cfg.default_target.mode == BootTargetMode::Ipxe {
             new_cfg.default_target.ipxe_url.clone()
         } else {
@@ -213,7 +213,7 @@ where
 }
 
 fn handle_get_healthz(ctx: &AgentContext) -> (&'static str, String) {
-    let s = ctx.status.lock().unwrap();
+    let s = crate::state::lock_or_recover(&ctx.status);
     let body = serde_json::json!({
         "status": "ok",
         "name": s.name,
@@ -226,7 +226,7 @@ fn handle_get_healthz(ctx: &AgentContext) -> (&'static str, String) {
 }
 
 fn handle_get_capabilities(ctx: &AgentContext) -> (&'static str, String) {
-    let s = ctx.status.lock().unwrap();
+    let s = crate::state::lock_or_recover(&ctx.status);
     let body = build_capabilities_response(&s);
     (
         "HTTP/1.1 200 OK",
@@ -235,7 +235,7 @@ fn handle_get_capabilities(ctx: &AgentContext) -> (&'static str, String) {
 }
 
 fn handle_get_status(ctx: &AgentContext) -> (&'static str, String) {
-    let s = ctx.status.lock().unwrap();
+    let s = crate::state::lock_or_recover(&ctx.status);
     (
         "HTTP/1.1 200 OK",
         serde_json::to_string_pretty(&*s).unwrap_or_else(|_| "{}".to_string()),
@@ -243,7 +243,7 @@ fn handle_get_status(ctx: &AgentContext) -> (&'static str, String) {
 }
 
 fn handle_get_crash_diagnostics(ctx: &AgentContext) -> (&'static str, String) {
-    let s = ctx.status.lock().unwrap();
+    let s = crate::state::lock_or_recover(&ctx.status);
     match &s.crash_report {
         Some(report) => (
             "HTTP/1.1 200 OK",
@@ -319,11 +319,7 @@ fn handle_storage_plan(req: &HttpRequest, ctx: &AgentContext) -> (&'static str, 
 }
 
 fn handle_get_boot_targets(ctx: &AgentContext) -> (&'static str, String) {
-    let expected_sha = ctx
-        .boot_ctrl
-        .config
-        .lock()
-        .unwrap()
+    let expected_sha = crate::state::lock_or_recover(&ctx.boot_ctrl.config)
         .default_target
         .expected_manifest_sha256
         .clone();
@@ -350,7 +346,7 @@ fn handle_get_boot_targets(ctx: &AgentContext) -> (&'static str, String) {
 fn handle_post_boot_hold(ctx: &AgentContext) -> (&'static str, String) {
     let cancelled = ctx.boot_ctrl.countdown.cancel();
     let boot_snapshot = {
-        let mut s = ctx.status.lock().unwrap();
+        let mut s = crate::state::lock_or_recover(&ctx.status);
         s.state = "held".to_string();
         s.boot.mark_held();
         s.boot.clone()
@@ -399,7 +395,7 @@ fn handle_post_boot_target_stage(req: &HttpRequest, ctx: &AgentContext) -> (&'st
             if intent.commit && stage_req.update_boot_config {
                 if let Some(sha) = val.get("manifestSha256").and_then(|v| v.as_str()) {
                     let updated_cfg = {
-                        let mut cfg = ctx.boot_ctrl.config.lock().unwrap();
+                        let mut cfg = crate::state::lock_or_recover(&ctx.boot_ctrl.config);
                         match cfg.default_target.mode {
                             BootTargetMode::Local => {
                                 cfg.default_target.expected_manifest_sha256 = Some(sha.to_string());
@@ -442,7 +438,7 @@ fn handle_post_boot_target_stage(req: &HttpRequest, ctx: &AgentContext) -> (&'st
 }
 
 fn handle_post_boot_kexec(req: &HttpRequest, ctx: &AgentContext) -> (&'static str, String) {
-    let default_ipxe = ctx.status.lock().unwrap().ipxe_url.clone();
+    let default_ipxe = crate::state::lock_or_recover(&ctx.status).ipxe_url.clone();
     let plan = match resolve_kexec_request(&req.body, default_ipxe.as_deref(), &ctx.boot_cfg) {
         Ok(p) => p,
         Err(e) => return ("HTTP/1.1 400 Bad Request", api_error("invalid_request", e)),
@@ -483,7 +479,7 @@ fn handle_post_boot_kexec(req: &HttpRequest, ctx: &AgentContext) -> (&'static st
         ),
     };
     {
-        let mut s = ctx.status.lock().unwrap();
+        let mut s = crate::state::lock_or_recover(&ctx.status);
         s.state = format!("kexec-scheduled:{target_str}");
         s.boot.mark_scheduled(mode_str, &target_str);
     }
@@ -518,7 +514,7 @@ fn handle_post_power_reset(req: &HttpRequest, ctx: &AgentContext) -> (&'static s
         "reboot-scheduled"
     };
     {
-        let mut s = ctx.status.lock().unwrap();
+        let mut s = crate::state::lock_or_recover(&ctx.status);
         s.state = state_label.to_string();
         s.boot.mark_held();
     }
@@ -560,14 +556,14 @@ pub(crate) fn handle_http_request(
             apply_plan_detailed,
         ),
         ("GET", "/v1/boot/status") => {
-            let s = ctx.status.lock().unwrap();
+            let s = crate::state::lock_or_recover(&ctx.status);
             (
                 "HTTP/1.1 200 OK",
                 serde_json::to_string_pretty(&s.boot).unwrap_or_else(|_| "{}".to_string()),
             )
         }
         ("GET", "/v1/boot/config") => {
-            let cfg = ctx.boot_ctrl.config.lock().unwrap().clone();
+            let cfg = crate::state::lock_or_recover(&ctx.boot_ctrl.config).clone();
             let resp = serde_json::json!({
                 "persisted": ctx.boot_ctrl.persisted.load(Ordering::Acquire),
                 "bootConfig": cfg,

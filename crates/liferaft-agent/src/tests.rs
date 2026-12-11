@@ -1471,3 +1471,18 @@ passphrase=should-never-appear\n";
     let secret_only = "psk=\"top-secret\"\npassword=hidden\nsae_password=nope\n";
     assert_eq!(sanitize_wifi_log_summary(secret_only), None);
 }
+
+#[test]
+fn lock_or_recover_survives_poisoned_mutex_without_panicking_pid1() {
+    let shared = Arc::new(Mutex::new(41u32));
+    let shared_c = Arc::clone(&shared);
+    let _ = thread::spawn(move || {
+        let mut g = shared_c.lock().unwrap();
+        *g = 42;
+        panic!("simulated worker panic while holding status mutex");
+    })
+    .join();
+    assert!(shared.is_poisoned());
+    let recovered = crate::state::lock_or_recover(&shared);
+    assert_eq!(*recovered, 42);
+}

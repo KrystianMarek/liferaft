@@ -107,7 +107,6 @@ fn is_preinit_invocation() -> bool {
 /// hands PID 1 seamlessly to `/init`.
 #[cfg(target_os = "linux")]
 fn run_preinit() {
-    use std::ffi::CString;
     use std::io::Write;
 
     let created_proc = !Path::new("/proc").exists();
@@ -151,8 +150,10 @@ fn run_preinit() {
         let _ = std::fs::remove_dir("/proc");
     }
 
-    let init_path = CString::new("/init").unwrap();
+    let init_path = c"/init";
     let argv = [init_path.as_ptr(), std::ptr::null()];
+    // SAFETY: `init_path` is a static NUL-terminated C string and `argv` is a
+    // valid NUL-terminated pointer array alive across `libc::execv`.
     unsafe {
         libc::execv(init_path.as_ptr(), argv.as_ptr());
     }
@@ -169,24 +170,14 @@ fn run_preinit() {
 
 #[cfg(target_os = "linux")]
 fn mount_pseudo(src: &str, target: &str, fstype: &str) -> Result<(), String> {
-    use std::ffi::CString;
     let _ = std::fs::create_dir_all(target);
-    let c_src = CString::new(src).unwrap();
-    let c_target = CString::new(target).unwrap();
-    let c_fs = CString::new(fstype).unwrap();
-    let rc = unsafe {
-        libc::mount(
-            c_src.as_ptr(),
-            c_target.as_ptr(),
-            c_fs.as_ptr(),
-            0,
-            std::ptr::null(),
-        )
-    };
-    if rc != 0 {
-        return Err(std::io::Error::last_os_error().to_string());
-    }
-    Ok(())
+    liferaft_core::sys::mount_fs(
+        src,
+        Path::new(target),
+        fstype,
+        liferaft_core::sys::mount_flags::NONE,
+    )
+    .map_err(|e| e.to_string())
 }
 
 fn run() -> Result<(), String> {

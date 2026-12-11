@@ -185,16 +185,9 @@ pub fn kexec_file_load_and_boot(
     );
     let _ = std::io::stdout().flush();
     let _ = std::io::stderr().flush();
-    unsafe {
-        libc::sync();
-        let r = libc::reboot(libc::LINUX_REBOOT_CMD_KEXEC);
-        if r != 0 {
-            let err = std::io::Error::last_os_error();
-            return Err(KexecError::Syscall(format!(
-                "reboot(LINUX_REBOOT_CMD_KEXEC) failed: {err}"
-            )));
-        }
-    }
+    crate::sys::sync_and_reboot(crate::sys::RebootCommand::Kexec).map_err(|err| {
+        KexecError::Syscall(format!("reboot(LINUX_REBOOT_CMD_KEXEC) failed: {err}"))
+    })?;
 
     Ok(())
 }
@@ -583,16 +576,9 @@ pub fn kexec_load_with_dtb_and_boot(
 
     let _ = std::io::stdout().flush();
     let _ = std::io::stderr().flush();
-    unsafe {
-        libc::sync();
-        let r = libc::reboot(libc::LINUX_REBOOT_CMD_KEXEC);
-        if r != 0 {
-            let err = std::io::Error::last_os_error();
-            return Err(KexecError::Syscall(format!(
-                "reboot(LINUX_REBOOT_CMD_KEXEC) failed: {err}"
-            )));
-        }
-    }
+    crate::sys::sync_and_reboot(crate::sys::RebootCommand::Kexec).map_err(|err| {
+        KexecError::Syscall(format!("reboot(LINUX_REBOOT_CMD_KEXEC) failed: {err}"))
+    })?;
 
     Ok(())
 }
@@ -621,6 +607,7 @@ fn kexec_load_arm64_native(
         combine_initrds(initrd_blobs)
     };
 
+    // SAFETY: `libc::sysconf(_SC_PAGESIZE)` is a pure query taking no pointers.
     let page_size_raw = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
     let page_size = if page_size_raw > 0 {
         page_size_raw as u64
@@ -689,6 +676,10 @@ fn kexec_load_arm64_native(
         memsz: layout.trampoline_memsz as libc::size_t,
     });
 
+    // SAFETY: Every `KexecSegment` buffer (`kernel`, `combined_initrd`,
+    // `final_dtb`, `trampoline`) stays alive and immutable across the syscall,
+    // `segments.as_ptr()` points to `segments.len()` initialized entries, and
+    // each physical target range is page-aligned within verified free RAM.
     let rc = unsafe {
         libc::syscall(
             libc::SYS_kexec_load,
@@ -854,6 +845,10 @@ fn kexec_file_load_raw(
     #[cfg(target_arch = "x86_64")]
     const SYS_KEXEC_FILE_LOAD: libc::c_long = 320;
 
+    // SAFETY: `kernel_fd` and (when non-negative) `initrd_fd` are valid open
+    // memfds owned by this function; `cmdline_ptr` is either null (when
+    // `cmdline_len == 0`) or a valid NUL-terminated C string of length
+    // `cmdline_len` kept alive by `c_cmdline` for the duration of the syscall.
     let rc = unsafe {
         libc::syscall(
             SYS_KEXEC_FILE_LOAD,
@@ -865,6 +860,9 @@ fn kexec_file_load_raw(
         )
     };
 
+    // SAFETY: `kernel_fd` and any non-negative `initrd_fd` were freshly created
+    // by `create_memfd` and are uniquely owned here; wrapping them in `File`
+    // closes each descriptor exactly once on drop.
     unsafe {
         let _ = std::fs::File::from_raw_fd(kernel_fd);
         if initrd_fd >= 0 {
@@ -888,11 +886,14 @@ fn create_memfd(name: &str, data: &[u8]) -> Result<libc::c_int, KexecError> {
     use std::io::{Seek, SeekFrom, Write};
     use std::os::fd::{FromRawFd, IntoRawFd};
 
-    let cname = CString::new(name).expect("static memfd name");
+    let cname = CString::new(name)
+        .map_err(|e| KexecError::Syscall(format!("invalid memfd name '{name}': {e}")))?;
+    // SAFETY: `cname` is a valid NUL-terminated C string alive for the call.
     let fd = unsafe { libc::memfd_create(cname.as_ptr(), 0) };
     if fd < 0 {
         return Err(KexecError::Io(std::io::Error::last_os_error()));
     }
+    // SAFETY: `fd >= 0` is a newly created, uniquely owned file descriptor.
     let mut file = unsafe { std::fs::File::from_raw_fd(fd) };
     file.write_all(data)?;
     file.seek(SeekFrom::Start(0))?;

@@ -188,7 +188,7 @@ pub(crate) fn summarize_disks_fast() -> String {
 }
 
 pub(crate) fn print_console_banner(status: &Arc<Mutex<AgentStatus>>) {
-    let s = status.lock().unwrap().clone();
+    let s = crate::state::lock_or_recover(status).clone();
     let disks_summary = summarize_disks_fast();
     let banner = render_console_banner(&s, &disks_summary);
     write_console(&banner);

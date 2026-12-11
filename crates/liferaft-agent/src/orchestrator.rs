@@ -10,13 +10,13 @@ use std::thread;
 use std::time::Duration;
 
 fn mark_boot_error(ctx: &AgentContext, err: String) {
-    let mut s = ctx.status.lock().unwrap();
+    let mut s = crate::state::lock_or_recover(&ctx.status);
     s.state = format!("error:{err}");
     s.boot.mark_failed(err);
 }
 
 fn mark_boot_ready_held(ctx: &AgentContext) {
-    let mut s = ctx.status.lock().unwrap();
+    let mut s = crate::state::lock_or_recover(&ctx.status);
     s.state = "ready".to_string();
     s.boot.mark_held();
 }
@@ -31,7 +31,7 @@ pub(crate) fn run_local_with_countdown(
     let target_desc = format!("local:{}", local_spec.source.describe());
     let Some(secs) = timeout_secs else {
         println!("[LIFERAFT] AUTO_BOOT_HOLD target={target_desc} reason=timeout-null");
-        let mut s = ctx.status.lock().unwrap();
+        let mut s = crate::state::lock_or_recover(&ctx.status);
         s.state = "held".to_string();
         s.boot.mark_held();
         ctx.boot_ctrl.countdown.finish(gen);
@@ -40,7 +40,7 @@ pub(crate) fn run_local_with_countdown(
 
     if secs > 0 {
         {
-            let mut s = ctx.status.lock().unwrap();
+            let mut s = crate::state::lock_or_recover(&ctx.status);
             s.state = format!("countdown:{target_desc}");
             s.boot.mark_countdown("local", &target_desc, secs);
         }
@@ -53,7 +53,7 @@ pub(crate) fn run_local_with_countdown(
                 return;
             }
             {
-                let mut s = ctx.status.lock().unwrap();
+                let mut s = crate::state::lock_or_recover(&ctx.status);
                 s.boot.update_countdown(rem);
             }
             if rem != secs && (rem % 5 == 0 || rem <= 5) {
@@ -86,7 +86,7 @@ pub(crate) fn run_local_with_countdown(
 }
 
 fn take_startup_boot_entry(ctx: &AgentContext, mac: &str) -> (BootTargetEntry, Option<u64>, bool) {
-    let mut cfg = ctx.boot_ctrl.config.lock().unwrap();
+    let mut cfg = crate::state::lock_or_recover(&ctx.boot_ctrl.config);
     let timeout = cfg.auto_boot_timeout_secs;
     if let Some(next) = cfg.next_boot.take() {
         let updated = cfg.clone();
@@ -142,7 +142,7 @@ fn handle_smee_script_outcome(
     let fallback_enabled = entry.fallback_to_local.unwrap_or(false);
     println!("[LIFERAFT] SMEE_PROBE_OK status=200 url={url}");
     {
-        let mut s = ctx.status.lock().unwrap();
+        let mut s = crate::state::lock_or_recover(&ctx.status);
         s.boot.set_probe_result("http-200");
     }
     match resolve_ipxe_chain_from_initial(url, body, mac, ctx.boot_cfg.download_timeout) {
@@ -152,12 +152,12 @@ fn handle_smee_script_outcome(
                 return;
             };
             {
-                let mut s = ctx.status.lock().unwrap();
+                let mut s = crate::state::lock_or_recover(&ctx.status);
                 s.state = format!("fetching-ipxe:{url}");
                 s.boot.mark_fetching(url);
             }
             let mut on_progress = |phase: &str, bytes: u64| {
-                let mut s = ctx.status.lock().unwrap();
+                let mut s = crate::state::lock_or_recover(&ctx.status);
                 match phase {
                     "fetching" => {
                         if bytes > 0 {
@@ -195,7 +195,7 @@ fn handle_smee_script_outcome(
         Ok(None) => {
             println!("[LIFERAFT] SMEE_PROBE_EXIT url={url}");
             {
-                let mut s = ctx.status.lock().unwrap();
+                let mut s = crate::state::lock_or_recover(&ctx.status);
                 s.boot.set_probe_result("ipxe-exit");
             }
             if fallback_enabled {
@@ -229,7 +229,7 @@ fn execute_startup_ipxe_entry(
     let raw_url = entry.ipxe_url.clone().unwrap_or_default();
     let expanded = expand_boot_url(&raw_url, mac, std::env::consts::ARCH);
     {
-        let mut s = ctx.status.lock().unwrap();
+        let mut s = crate::state::lock_or_recover(&ctx.status);
         s.state = format!("probing-ipxe:{expanded}");
         s.boot.mark_probing(&expanded);
     }
@@ -250,7 +250,7 @@ fn execute_startup_ipxe_entry(
                 "[LIFERAFT] SMEE_PROBE_DENIED status={code} url={url} fallback_local={fallback_enabled}"
             );
             {
-                let mut s = ctx.status.lock().unwrap();
+                let mut s = crate::state::lock_or_recover(&ctx.status);
                 s.boot.set_probe_result(format!("http-{code}"));
             }
             if fallback_enabled {
@@ -266,14 +266,14 @@ fn execute_startup_ipxe_entry(
                 "[LIFERAFT] SMEE_PROBE_UNREACHABLE url={url} reason={reason} fallback_local={fallback_enabled}"
             );
             {
-                let mut s = ctx.status.lock().unwrap();
+                let mut s = crate::state::lock_or_recover(&ctx.status);
                 s.boot.set_probe_result("unreachable");
             }
             if fallback_enabled {
                 fallback_local_or_error(entry, timeout_secs, gen, mac, ctx, None);
             } else {
                 ctx.boot_ctrl.countdown.finish(gen);
-                let mut s = ctx.status.lock().unwrap();
+                let mut s = crate::state::lock_or_recover(&ctx.status);
                 s.state = format!("error:smee-unreachable:{reason}");
                 s.boot.mark_failed(format!("Smee unreachable: {reason}"));
             }
@@ -337,12 +337,12 @@ pub(crate) fn run_boot_plan(plan: ResolvedKexecPlan, mac: &str, ctx: &AgentConte
             fallback_local,
         } => {
             {
-                let mut s = ctx.status.lock().unwrap();
+                let mut s = crate::state::lock_or_recover(&ctx.status);
                 s.state = format!("fetching-ipxe:{url}");
                 s.boot.mark_fetching(&url);
             }
             let mut on_progress = |phase: &str, bytes: u64| {
-                let mut s = ctx.status.lock().unwrap();
+                let mut s = crate::state::lock_or_recover(&ctx.status);
                 match phase {
                     "fetching" => {
                         if bytes > 0 {
@@ -398,12 +398,12 @@ pub(crate) fn run_boot_plan(plan: ResolvedKexecPlan, mac: &str, ctx: &AgentConte
         ResolvedKexecPlan::Local(local_spec) => {
             let desc = local_spec.source.describe();
             {
-                let mut s = ctx.status.lock().unwrap();
+                let mut s = crate::state::lock_or_recover(&ctx.status);
                 s.state = format!("verifying-local-boot:{desc}");
                 s.boot.mark_verifying(&desc);
             }
             let mut on_phase = |phase: &str, sha: Option<String>| {
-                let mut s = ctx.status.lock().unwrap();
+                let mut s = crate::state::lock_or_recover(&ctx.status);
                 match phase {
                     "verifying" => {
                         s.state = format!("verifying-local-boot:{desc}");

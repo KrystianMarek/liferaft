@@ -282,9 +282,7 @@ pub fn write_boot_config_to_esp_root(esp_root: &Path, cfg: &BootConfig) -> Resul
         if let Ok(dir_fd) = fs::File::open(&liferaft_dir) {
             let _ = dir_fd.sync_all();
         }
-        unsafe {
-            libc::sync();
-        }
+        crate::sys::sync_filesystems();
     }
     Ok(())
 }

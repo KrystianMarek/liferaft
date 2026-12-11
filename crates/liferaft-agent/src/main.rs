@@ -269,7 +269,7 @@ fn main() {
         synthesize_initial_boot_config(&esp_cfg, ipxe_url.as_deref(), wait_only, &boot_cfg);
     if initial_boot_config.default_target.mode == BootTargetMode::Ipxe {
         if let Some(ref u) = initial_boot_config.default_target.ipxe_url {
-            status.lock().unwrap().ipxe_url = Some(u.clone());
+            crate::state::lock_or_recover(&status).ipxe_url = Some(u.clone());
         }
     }
     let ctx = AgentContext {
@@ -317,7 +317,7 @@ fn main() {
 fn init_early_linux() {
     #[cfg(target_os = "linux")]
     {
-        use std::ffi::CString;
+        use liferaft_core::sys::{mount_flags, mount_fs};
         use std::process::Command;
 
         if std::env::var_os("PATH").is_none() {
@@ -344,18 +344,7 @@ fn init_early_linux() {
         ];
         for (src, dst, fstype) in mounts {
             let _ = std::fs::create_dir_all(dst);
-            let c_src = CString::new(src).unwrap();
-            let c_dst = CString::new(dst).unwrap();
-            let c_fs = CString::new(fstype).unwrap();
-            unsafe {
-                let _ = libc::mount(
-                    c_src.as_ptr(),
-                    c_dst.as_ptr(),
-                    c_fs.as_ptr(),
-                    0,
-                    std::ptr::null(),
-                );
-            }
+            let _ = mount_fs(src, Path::new(dst), fstype, mount_flags::NONE);
         }
         for d in ["/run/lvm", "/run/lock/lvm"] {
             let _ = std::fs::create_dir_all(d);
@@ -370,18 +359,7 @@ fn init_early_linux() {
         // Mount efivarfs after loading modules so LoaderDevicePartUUID is readable
         let efivars = Path::new("/sys/firmware/efi/efivars");
         if efivars.exists() {
-            let c_src = CString::new("efivarfs").unwrap();
-            let c_dst = CString::new("/sys/firmware/efi/efivars").unwrap();
-            let c_fs = CString::new("efivarfs").unwrap();
-            unsafe {
-                let _ = libc::mount(
-                    c_src.as_ptr(),
-                    c_dst.as_ptr(),
-                    c_fs.as_ptr(),
-                    0,
-                    std::ptr::null(),
-                );
-            }
+            let _ = mount_fs("efivarfs", efivars, "efivarfs", mount_flags::NONE);
         }
     }
 }

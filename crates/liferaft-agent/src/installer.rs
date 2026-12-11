@@ -52,10 +52,7 @@ fn wait_for_enter_keypress() {
 fn reboot_system_now() {
     #[cfg(target_os = "linux")]
     {
-        unsafe {
-            libc::sync();
-            libc::reboot(libc::LINUX_REBOOT_CMD_RESTART);
-        }
+        let _ = liferaft_core::sys::sync_and_reboot(liferaft_core::sys::RebootCommand::Restart);
     }
 }
 

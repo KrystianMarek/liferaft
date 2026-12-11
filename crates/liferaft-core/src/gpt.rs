@@ -85,6 +85,8 @@ pub fn ioctl_logical_sector_size(file: &File) -> Option<u64> {
     // _IO(0x12, 104) = 0x1268 on Linux across x86_64 and aarch64
     const BLKSSZGET: libc::Ioctl = 0x1268;
     let mut ssz: libc::c_int = 0;
+    // SAFETY: `file` is an open descriptor and `BLKSSZGET` writes a single
+    // `c_int` into `&mut ssz`, which is valid and aligned for the call.
     let rc = unsafe { libc::ioctl(file.as_raw_fd(), BLKSSZGET, &mut ssz) };
     if rc == 0 && (ssz == 512 || ssz == 4096) {
         Some(ssz as u64)
@@ -106,6 +108,8 @@ pub fn device_or_file_size_bytes(file: &mut File) -> Result<u64, String> {
     // _IOR(0x12, 114, size_t) = 0x80081272 on 64-bit Linux
     const BLKGETSIZE64: libc::Ioctl = 0x8008_1272u32 as libc::Ioctl;
     let mut size: u64 = 0;
+    // SAFETY: `file` is an open descriptor and `BLKGETSIZE64` writes a single
+    // `u64` into `&mut size`, which is valid and aligned for the call.
     let rc = unsafe { libc::ioctl(file.as_raw_fd(), BLKGETSIZE64, &mut size) };
     if rc == 0 && size > 0 {
         return Ok(size);
@@ -152,6 +156,28 @@ fn crc32(bytes: &[u8]) -> u32 {
     h.finalize()
 }
 
+fn read_u32_le(buf: &[u8], offset: usize) -> Result<u32, String> {
+    let bytes: [u8; 4] = buf
+        .get(offset..offset + 4)
+        .and_then(|s| s.try_into().ok())
+        .ok_or_else(|| format!("truncated GPT field at offset {offset} (need 4 bytes)"))?;
+    Ok(u32::from_le_bytes(bytes))
+}
+
+fn read_u64_le(buf: &[u8], offset: usize) -> Result<u64, String> {
+    let bytes: [u8; 8] = buf
+        .get(offset..offset + 8)
+        .and_then(|s| s.try_into().ok())
+        .ok_or_else(|| format!("truncated GPT field at offset {offset} (need 8 bytes)"))?;
+    Ok(u64::from_le_bytes(bytes))
+}
+
+fn read_bytes_16(buf: &[u8], offset: usize) -> Result<[u8; 16], String> {
+    buf.get(offset..offset + 16)
+        .and_then(|s| s.try_into().ok())
+        .ok_or_else(|| format!("truncated GPT GUID at offset {offset} (need 16 bytes)"))
+}
+
 fn read_header_at(
     f: &mut File,
     sector_size: u64,
@@ -175,7 +201,7 @@ fn read_header_at(
         return Ok(None);
     }
 
-    let header_size = u32::from_le_bytes(base[12..16].try_into().unwrap()) as usize;
+    let header_size = read_u32_le(&base, 12)? as usize;
     if header_size < 92 || header_size > sector_size as usize {
         return Err(format!(
             "invalid GPT header size {header_size} at LBA {lba} (sector_size={sector_size})"
@@ -189,20 +215,20 @@ fn read_header_at(
             .map_err(|e| format!("read extended GPT header at LBA {lba} failed: {e}"))?;
     }
 
-    let stored_hdr_crc = u32::from_le_bytes(full_hdr[16..20].try_into().unwrap());
+    let stored_hdr_crc = read_u32_le(&full_hdr, 16)?;
     let mut crc_buf = full_hdr.clone();
     crc_buf[16..20].fill(0);
     let computed_hdr_crc = crc32(&crc_buf);
 
-    let my_lba = u64::from_le_bytes(full_hdr[24..32].try_into().unwrap());
-    let alternate_lba = u64::from_le_bytes(full_hdr[32..40].try_into().unwrap());
-    let first_usable_lba = u64::from_le_bytes(full_hdr[40..48].try_into().unwrap());
-    let last_usable_lba = u64::from_le_bytes(full_hdr[48..56].try_into().unwrap());
-    let disk_guid: [u8; 16] = full_hdr[56..72].try_into().unwrap();
-    let entries_lba = u64::from_le_bytes(full_hdr[72..80].try_into().unwrap());
-    let num_entries = u32::from_le_bytes(full_hdr[80..84].try_into().unwrap());
-    let entry_size = u32::from_le_bytes(full_hdr[84..88].try_into().unwrap());
-    let stored_entries_crc = u32::from_le_bytes(full_hdr[88..92].try_into().unwrap());
+    let my_lba = read_u64_le(&full_hdr, 24)?;
+    let alternate_lba = read_u64_le(&full_hdr, 32)?;
+    let first_usable_lba = read_u64_le(&full_hdr, 40)?;
+    let last_usable_lba = read_u64_le(&full_hdr, 48)?;
+    let disk_guid = read_bytes_16(&full_hdr, 56)?;
+    let entries_lba = read_u64_le(&full_hdr, 72)?;
+    let num_entries = read_u32_le(&full_hdr, 80)?;
+    let entry_size = read_u32_le(&full_hdr, 84)?;
+    let stored_entries_crc = read_u32_le(&full_hdr, 88)?;
 
     Ok(Some((
         RawGptHeader {
@@ -261,11 +287,11 @@ fn read_entries_array(
         if slice[0..16].iter().all(|&b| b == 0) {
             continue;
         }
-        let type_guid: [u8; 16] = slice[0..16].try_into().unwrap();
-        let unique_guid: [u8; 16] = slice[16..32].try_into().unwrap();
-        let start_lba = u64::from_le_bytes(slice[32..40].try_into().unwrap());
-        let end_lba = u64::from_le_bytes(slice[40..48].try_into().unwrap());
-        let attributes = u64::from_le_bytes(slice[48..56].try_into().unwrap());
+        let type_guid = read_bytes_16(slice, 0)?;
+        let unique_guid = read_bytes_16(slice, 16)?;
+        let start_lba = read_u64_le(slice, 32)?;
+        let end_lba = read_u64_le(slice, 40)?;
+        let attributes = read_u64_le(slice, 48)?;
         let name = parse_gpt_part_name(&slice[56..128]);
         entries.push(RawGptEntry {
             number: (idx + 1) as u32,

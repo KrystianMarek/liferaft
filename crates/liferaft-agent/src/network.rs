@@ -711,7 +711,7 @@ pub(crate) fn spawn_background_network_retry(
                     "static",
                     None,
                 );
-                status.lock().unwrap().network = net;
+                crate::state::lock_or_recover(&status).network = net;
                 print_console_banner(&status);
                 return;
             }
@@ -723,7 +723,7 @@ pub(crate) fn spawn_background_network_retry(
                     mac.as_deref().unwrap_or("unknown"),
                     ipv4.as_deref().unwrap_or("unknown")
                 );
-                status.lock().unwrap().network = NetworkStatus {
+                crate::state::lock_or_recover(&status).network = NetworkStatus {
                     iface: Some(iface.clone()),
                     mac,
                     ipv4,
@@ -743,13 +743,13 @@ pub(crate) fn spawn_background_network_retry(
                 dns.as_deref(),
             ) {
                 Ok(net) => {
-                    status.lock().unwrap().network = net;
+                    crate::state::lock_or_recover(&status).network = net;
                     print_console_banner(&status);
                     return;
                 }
                 Err((wlan_iface, detail)) => {
                     let changed = {
-                        let mut guard = status.lock().unwrap();
+                        let mut guard = crate::state::lock_or_recover(&status);
                         let prev = guard.network.clone();
                         if let Some(iface) = wlan_iface {
                             guard.network.mac = read_iface_mac(&iface);
