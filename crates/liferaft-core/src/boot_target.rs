@@ -723,17 +723,25 @@ pub struct InspectedBootTarget {
 /// Inspect a mounted directory for `liferaft-boot/manifest.json` without reading
 /// large kernel/initrd payloads into memory. Checks manifest schema, referenced
 /// file presence (no symlinks), and trust anchor status.
-#[allow(clippy::too_many_arguments)]
+/// Trust and architecture verification options for [`inspect_boot_target_from_dir`].
+pub struct InspectBootTargetOptions<'a> {
+    pub expected_arch: &'a str,
+    pub expected_manifest_sha256: Option<&'a str>,
+    pub signature_verifier: Option<ManifestSignatureVerifier<'a>>,
+    pub allow_unsigned_dev: bool,
+}
+
 pub fn inspect_boot_target_from_dir(
     mount_root: &Path,
     source: BootTargetSource,
     device_path: String,
     fs_type: String,
-    expected_arch: &str,
-    expected_manifest_sha256: Option<&str>,
-    signature_verifier: Option<ManifestSignatureVerifier<'_>>,
-    allow_unsigned_dev: bool,
+    opts: &InspectBootTargetOptions<'_>,
 ) -> Option<InspectedBootTarget> {
+    let expected_arch = opts.expected_arch;
+    let expected_manifest_sha256 = opts.expected_manifest_sha256;
+    let signature_verifier = opts.signature_verifier;
+    let allow_unsigned_dev = opts.allow_unsigned_dev;
     let manifest_bytes =
         read_confined_file(mount_root, BOOT_TARGET_MANIFEST_REL, MAX_MANIFEST_BYTES).ok()?;
     let manifest_sha256 = sha256_hex(&manifest_bytes);

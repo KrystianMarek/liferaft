@@ -93,9 +93,22 @@ struct Segment {
 ///   `imgfree`, `exit`
 /// - `kernel [--name <n>] <url> [cmdline...]`, `imgargs <cmdline...>`,
 ///   `initrd [--name <n>] <url>`, `chain [--autofree] <url>`, `boot`
-pub fn evaluate(script: &str, ctx: &EvalContext) -> Result<IpxeAction, IpxeError> {
-    let lines = preprocess_lines(script)?;
-    let mut labels: HashMap<String, usize> = HashMap::new();
+struct EvalState {
+    vars: HashMap<String, String>,
+    kernel_url: Option<String>,
+    kernel_args: Vec<String>,
+    initrd_urls: Vec<String>,
+    echo_log: Vec<String>,
+}
+
+enum StepOutcome {
+    Continue(bool),
+    Jump(usize),
+    Return(IpxeAction),
+}
+
+fn index_labels(lines: &[ScriptLine]) -> HashMap<String, usize> {
+    let mut labels = HashMap::new();
     for (idx, line) in lines.iter().enumerate() {
         let trimmed = line.text.trim();
         if let Some(label) = trimmed.strip_prefix(':') {
@@ -105,12 +118,185 @@ pub fn evaluate(script: &str, ctx: &EvalContext) -> Result<IpxeAction, IpxeError
             }
         }
     }
+    labels
+}
 
-    let mut vars = ctx.vars.clone();
-    let mut kernel_url: Option<String> = None;
-    let mut kernel_args: Vec<String> = Vec::new();
-    let mut initrd_urls: Vec<String> = Vec::new();
-    let mut echo_log: Vec<String> = Vec::new();
+fn skip_image_flags(args: &[String]) -> usize {
+    let mut i = 0;
+    while i < args.len() && args[i].starts_with("--") {
+        if args[i] == "--name" {
+            i += 2;
+        } else {
+            i += 1;
+        }
+    }
+    i
+}
+
+fn eval_command(
+    state: &mut EvalState,
+    cmd: &str,
+    args: &[String],
+    line_no: usize,
+    labels: &HashMap<String, usize>,
+) -> Result<StepOutcome, IpxeError> {
+    let ok = match cmd {
+        "set" => {
+            if let Some(raw_name) = args.first() {
+                let (name, kind) = split_typed_var(raw_name);
+                let value = args[1..].join(" ");
+                if kind == Some("ipv4") && value.parse::<std::net::Ipv4Addr>().is_err() {
+                    false
+                } else {
+                    state.vars.insert(name.to_string(), value);
+                    true
+                }
+            } else {
+                false
+            }
+        }
+        "clear" => {
+            if let Some(raw_name) = args.first() {
+                let (name, _) = split_typed_var(raw_name);
+                state.vars.remove(name);
+            }
+            true
+        }
+        "inc" => {
+            if let Some(raw_name) = args.first() {
+                let (name, _) = split_typed_var(raw_name);
+                let cur: i64 = state
+                    .vars
+                    .get(name)
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(0);
+                state.vars.insert(name.to_string(), (cur + 1).to_string());
+                true
+            } else {
+                false
+            }
+        }
+        "iseq" => {
+            let a = args.first().map(String::as_str).unwrap_or("");
+            let b = args.get(1).map(String::as_str).unwrap_or("");
+            a == b
+        }
+        "isset" => !args.first().map(String::as_str).unwrap_or("").is_empty(),
+        "goto" => {
+            let target = args.first().ok_or_else(|| IpxeError::Syntax {
+                line: line_no,
+                message: "goto requires a label".into(),
+            })?;
+            let target_pc = labels
+                .get(target)
+                .copied()
+                .ok_or_else(|| IpxeError::LabelNotFound(target.clone()))?;
+            return Ok(StepOutcome::Jump(target_pc));
+        }
+        "echo" => {
+            state.echo_log.push(args.join(" "));
+            true
+        }
+        "sleep" | "prompt" | "dhcp" | "ifopen" => true,
+        "nslookup" => {
+            // Without live DNS in pure evaluation, treat literal IPs as resolvable
+            // and hostnames as unresolved unless pre-populated.
+            if args.len() >= 2 {
+                let (dest, _) = split_typed_var(&args[0]);
+                let host = &args[1];
+                if host.parse::<std::net::IpAddr>().is_ok() {
+                    state.vars.insert(dest.to_string(), host.clone());
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            }
+        }
+        "imgfree" => {
+            state.kernel_url = None;
+            state.kernel_args.clear();
+            state.initrd_urls.clear();
+            true
+        }
+        "kernel" => {
+            let i = skip_image_flags(args);
+            if i >= args.len() {
+                return Err(IpxeError::Syntax {
+                    line: line_no,
+                    message: "kernel requires a URL".into(),
+                });
+            }
+            state.kernel_url = Some(args[i].clone());
+            state.kernel_args = args[i + 1..].to_vec();
+            true
+        }
+        "imgargs" => {
+            // `imgargs <image-name> <args...>` or `imgargs <args...>`
+            if args.len() >= 2 && !args[0].contains('=') {
+                state.kernel_args = args[1..].to_vec();
+            } else {
+                state.kernel_args = args.to_vec();
+            }
+            true
+        }
+        "initrd" => {
+            let i = skip_image_flags(args);
+            if i >= args.len() {
+                return Err(IpxeError::Syntax {
+                    line: line_no,
+                    message: "initrd requires a URL".into(),
+                });
+            }
+            state.initrd_urls.push(args[i].clone());
+            true
+        }
+        "chain" => {
+            let mut autofree = false;
+            let mut url: Option<String> = None;
+            for a in args {
+                if a == "--autofree" || a == "--replace" {
+                    autofree = true;
+                } else if !a.starts_with("--") && url.is_none() {
+                    url = Some(a.clone());
+                }
+            }
+            let url = url.ok_or_else(|| IpxeError::Syntax {
+                line: line_no,
+                message: "chain requires a URL".into(),
+            })?;
+            return Ok(StepOutcome::Return(IpxeAction::Chain { url, autofree }));
+        }
+        "boot" => {
+            let Some(kurl) = state.kernel_url.take() else {
+                return Err(IpxeError::MissingKernel);
+            };
+            return Ok(StepOutcome::Return(IpxeAction::Boot(BootSpec {
+                kernel_url: kurl,
+                initrd_urls: std::mem::take(&mut state.initrd_urls),
+                cmdline: state.kernel_args.join(" "),
+                echo_log: std::mem::take(&mut state.echo_log),
+            })));
+        }
+        "exit" => return Ok(StepOutcome::Return(IpxeAction::Exit)),
+        // Unknown non-fatal iPXE command (e.g. console, colour, cpuid)
+        _ => false,
+    };
+    Ok(StepOutcome::Continue(ok))
+}
+
+pub fn evaluate(script: &str, ctx: &EvalContext) -> Result<IpxeAction, IpxeError> {
+    let lines = preprocess_lines(script)?;
+    let labels = index_labels(&lines);
+
+    let mut state = EvalState {
+        vars: ctx.vars.clone(),
+        kernel_url: None,
+        kernel_args: Vec::new(),
+        initrd_urls: Vec::new(),
+        echo_log: Vec::new(),
+    };
 
     let mut pc: usize = 0;
     let mut steps: usize = 0;
@@ -142,173 +328,25 @@ pub fn evaluate(script: &str, ctx: &EvalContext) -> Result<IpxeAction, IpxeError
                 continue;
             }
 
-            let expanded: Vec<String> = seg.tokens.iter().map(|t| expand_vars(t, &vars)).collect();
-            let cmd = expanded[0].as_str();
-            let args = &expanded[1..];
-
-            match cmd {
-                "set" => {
-                    if let Some(raw_name) = args.first() {
-                        let (name, kind) = split_typed_var(raw_name);
-                        let value = args[1..].join(" ");
-                        if kind == Some("ipv4") && value.parse::<std::net::Ipv4Addr>().is_err() {
-                            last_ok = false;
-                        } else {
-                            vars.insert(name.to_string(), value);
-                            last_ok = true;
-                        }
-                    } else {
-                        last_ok = false;
-                    }
-                }
-                "clear" => {
-                    if let Some(raw_name) = args.first() {
-                        let (name, _) = split_typed_var(raw_name);
-                        vars.remove(name);
-                    }
-                    last_ok = true;
-                }
-                "inc" => {
-                    if let Some(raw_name) = args.first() {
-                        let (name, _) = split_typed_var(raw_name);
-                        let cur: i64 = vars.get(name).and_then(|v| v.parse().ok()).unwrap_or(0);
-                        vars.insert(name.to_string(), (cur + 1).to_string());
-                        last_ok = true;
-                    } else {
-                        last_ok = false;
-                    }
-                }
-                "iseq" => {
-                    let a = args.first().map(String::as_str).unwrap_or("");
-                    let b = args.get(1).map(String::as_str).unwrap_or("");
-                    last_ok = a == b;
-                }
-                "isset" => {
-                    let v = args.first().map(String::as_str).unwrap_or("");
-                    last_ok = !v.is_empty();
-                }
-                "goto" => {
-                    let target = args.first().ok_or_else(|| IpxeError::Syntax {
-                        line: line.line_no,
-                        message: "goto requires a label".into(),
-                    })?;
-                    let target_pc = labels
-                        .get(target)
-                        .copied()
-                        .ok_or_else(|| IpxeError::LabelNotFound(target.clone()))?;
+            let expanded: Vec<String> = seg
+                .tokens
+                .iter()
+                .map(|t| expand_vars(t, &state.vars))
+                .collect();
+            match eval_command(
+                &mut state,
+                &expanded[0],
+                &expanded[1..],
+                line.line_no,
+                &labels,
+            )? {
+                StepOutcome::Continue(ok) => last_ok = ok,
+                StepOutcome::Jump(target_pc) => {
                     pc = target_pc;
                     jumped = true;
                     break;
                 }
-                "echo" => {
-                    echo_log.push(args.join(" "));
-                    last_ok = true;
-                }
-                "sleep" | "prompt" | "dhcp" | "ifopen" => {
-                    last_ok = true;
-                }
-                "nslookup" => {
-                    // Without live DNS in pure evaluation, treat literal IPs as resolvable
-                    // and hostnames as unresolved unless pre-populated.
-                    if args.len() >= 2 {
-                        let (dest, _) = split_typed_var(&args[0]);
-                        let host = &args[1];
-                        if host.parse::<std::net::IpAddr>().is_ok() {
-                            vars.insert(dest.to_string(), host.clone());
-                            last_ok = true;
-                        } else {
-                            last_ok = false;
-                        }
-                    } else {
-                        last_ok = false;
-                    }
-                }
-                "imgfree" => {
-                    kernel_url = None;
-                    kernel_args.clear();
-                    initrd_urls.clear();
-                    last_ok = true;
-                }
-                "kernel" => {
-                    let mut i = 0;
-                    while i < args.len() && args[i].starts_with("--") {
-                        if args[i] == "--name" {
-                            i += 2;
-                        } else {
-                            i += 1;
-                        }
-                    }
-                    if i >= args.len() {
-                        return Err(IpxeError::Syntax {
-                            line: line.line_no,
-                            message: "kernel requires a URL".into(),
-                        });
-                    }
-                    kernel_url = Some(args[i].clone());
-                    kernel_args = args[i + 1..].to_vec();
-                    last_ok = true;
-                }
-                "imgargs" => {
-                    // `imgargs <image-name> <args...>` or `imgargs <args...>`
-                    if args.len() >= 2 && !args[0].contains('=') {
-                        kernel_args = args[1..].to_vec();
-                    } else {
-                        kernel_args = args.to_vec();
-                    }
-                    last_ok = true;
-                }
-                "initrd" => {
-                    let mut i = 0;
-                    while i < args.len() && args[i].starts_with("--") {
-                        if args[i] == "--name" {
-                            i += 2;
-                        } else {
-                            i += 1;
-                        }
-                    }
-                    if i >= args.len() {
-                        return Err(IpxeError::Syntax {
-                            line: line.line_no,
-                            message: "initrd requires a URL".into(),
-                        });
-                    }
-                    initrd_urls.push(args[i].clone());
-                    last_ok = true;
-                }
-                "chain" => {
-                    let mut autofree = false;
-                    let mut url: Option<String> = None;
-                    for a in args {
-                        if a == "--autofree" || a == "--replace" {
-                            autofree = true;
-                        } else if !a.starts_with("--") && url.is_none() {
-                            url = Some(a.clone());
-                        }
-                    }
-                    let url = url.ok_or_else(|| IpxeError::Syntax {
-                        line: line.line_no,
-                        message: "chain requires a URL".into(),
-                    })?;
-                    return Ok(IpxeAction::Chain { url, autofree });
-                }
-                "boot" => {
-                    let Some(kurl) = kernel_url else {
-                        return Err(IpxeError::MissingKernel);
-                    };
-                    return Ok(IpxeAction::Boot(BootSpec {
-                        kernel_url: kurl,
-                        initrd_urls,
-                        cmdline: kernel_args.join(" "),
-                        echo_log,
-                    }));
-                }
-                "exit" => {
-                    return Ok(IpxeAction::Exit);
-                }
-                _ => {
-                    // Unknown non-fatal iPXE command (e.g. console, colour, cpuid)
-                    last_ok = false;
-                }
+                StepOutcome::Return(action) => return Ok(action),
             }
         }
 
@@ -317,14 +355,14 @@ pub fn evaluate(script: &str, ctx: &EvalContext) -> Result<IpxeAction, IpxeError
         }
     }
 
-    // If a script staged a kernel without an explicit trailing `boot`, treat
-    // that as an error unless `exit` was called.
-    if let Some(kurl) = kernel_url {
+    // If a script staged a kernel without an explicit trailing `boot`, emit Boot;
+    // otherwise default to Exit.
+    if let Some(kurl) = state.kernel_url {
         return Ok(IpxeAction::Boot(BootSpec {
             kernel_url: kurl,
-            initrd_urls,
-            cmdline: kernel_args.join(" "),
-            echo_log,
+            initrd_urls: state.initrd_urls,
+            cmdline: state.kernel_args.join(" "),
+            echo_log: state.echo_log,
         }));
     }
 

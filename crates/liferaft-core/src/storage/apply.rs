@@ -305,322 +305,377 @@ fn build_post_step_failure(
     }
 }
 
+fn exec_create_gpt_partition(plan: &StoragePlan, action: &StorageAction) -> Result<String, String> {
+    let StorageAction::CreateGptPartition {
+        disk,
+        part_num,
+        part_path,
+        name,
+        type_guid,
+        size_mib,
+    } = action
+    else {
+        unreachable!()
+    };
+    if *part_num == 1 {
+        return Err("refusing to create/overwrite partition 1 (reserved for UEFI ESP)".to_string());
+    }
+    let new_spec = match size_mib {
+        Some(m) => format!("{part_num}:0:+{m}M"),
+        None => format!("{part_num}:0:0"),
+    };
+    // Ensure backup GPT header sits at the true end of disk if image/drive grew.
+    run_cmd("sgdisk", &["-e", disk])?;
+    run_cmd(
+        "sgdisk",
+        &[
+            "--new",
+            &new_spec,
+            &format!("--typecode={part_num}:{type_guid}"),
+            &format!("--change-name={part_num}:{name}"),
+            disk,
+        ],
+    )?;
+    reread_partitions(disk)?;
+    verify_gpt_and_kernel_geometry(plan, *part_num, part_path, None, None)?;
+    Ok(format!(
+        "CREATED_GPT part={part_path} name={name} size_mib={size_mib:?}"
+    ))
+}
+
+fn exec_expand_gpt_partition(plan: &StoragePlan, action: &StorageAction) -> Result<String, String> {
+    let StorageAction::ExpandGptPartition {
+        disk,
+        part_num,
+        part_path,
+        part_uuid,
+        name,
+        type_guid,
+        start_lba,
+        vg_name,
+    } = action
+    else {
+        unreachable!()
+    };
+    if *part_num == 1 {
+        return Err("refusing to modify partition 1 (reserved for UEFI ESP)".to_string());
+    }
+    if part_uuid.is_empty() {
+        return Err(format!(
+            "refusing to expand partition {part_path} without known PARTUUID to preserve"
+        ));
+    }
+    // Deactivate ONLY the owned target VG so kernel accepts partition table reread.
+    if let Some(vg) = vg_name {
+        deactivate_scoped_vg(vg)?;
+    }
+    run_cmd("sgdisk", &["-e", disk])?;
+    run_cmd(
+        "sgdisk",
+        &[
+            &format!("--delete={part_num}"),
+            &format!("--new={part_num}:{start_lba}:0"),
+            &format!("--partition-guid={part_num}:{part_uuid}"),
+            &format!("--typecode={part_num}:{type_guid}"),
+            &format!("--change-name={part_num}:{name}"),
+            disk,
+        ],
+    )?;
+    reread_partitions(disk)?;
+    verify_gpt_and_kernel_geometry(
+        plan,
+        *part_num,
+        part_path,
+        Some(*start_lba),
+        Some(part_uuid.as_str()),
+    )?;
+    if let Some(vg) = vg_name {
+        activate_scoped_vg(vg)?;
+    }
+    Ok(format!(
+        "EXPANDED_GPT part={part_path} start_lba={start_lba} part_uuid={part_uuid}"
+    ))
+}
+
+fn exec_create_lv(
+    vg_name: &str,
+    lv_name: &str,
+    lv_path: &str,
+    size_mib: Option<u64>,
+    percent_free: Option<u8>,
+) -> Result<String, String> {
+    let mut args = vec!["lvcreate", "-y", "-W", "y", "-Z", "y"];
+    let size_arg;
+    if let Some(m) = size_mib {
+        size_arg = format!("{m}M");
+        args.push("-L");
+        args.push(&size_arg);
+    } else {
+        let pct = percent_free.unwrap_or(100);
+        size_arg = format!("{pct}%FREE");
+        args.push("-l");
+        args.push(&size_arg);
+    }
+    args.push("-n");
+    args.push(lv_name);
+    args.push(vg_name);
+    run_cmd("lvm", &args)?;
+    let _ = Command::new(crate::storage::resolve_bin("lvm"))
+        .args(["vgmknodes", vg_name])
+        .output();
+    wait_for_device(lv_path)?;
+    Ok(format!("CREATED_LV path={lv_path} size={size_arg}"))
+}
+
+fn exec_extend_lv(
+    vg_name: &str,
+    lv_name: &str,
+    lv_path: &str,
+    target_mib: Option<u64>,
+    fill_free: bool,
+) -> Result<String, String> {
+    activate_scoped_vg(vg_name)?;
+    if fill_free {
+        run_cmd("lvm", &["lvextend", "-y", "-l", "+100%FREE", lv_path])?;
+    } else if let Some(m) = target_mib {
+        let sz = format!("{m}M");
+        run_cmd("lvm", &["lvextend", "-y", "-L", &sz, lv_path])?;
+    }
+    let _ = Command::new(crate::storage::resolve_bin("lvm"))
+        .args(["vgmknodes", vg_name])
+        .output();
+    wait_for_device(lv_path)?;
+    Ok(format!(
+        "EXTENDED_LV vg={vg_name} lv={lv_name} target_mib={target_mib:?} fill_free={fill_free}"
+    ))
+}
+
+fn exec_shrink_fs(
+    plan: &StoragePlan,
+    device: &str,
+    filesystem: FsType,
+    target_mib: u64,
+    shrunk_fs_devices: &mut BTreeSet<String>,
+) -> Result<String, String> {
+    if filesystem != FsType::Ext4 {
+        return Err(format!(
+            "refusing to shrink non-ext4 filesystem ({filesystem:?}) on {device}"
+        ));
+    }
+    if let Some(vg) = &plan.target_vg {
+        activate_scoped_vg(vg)?;
+    }
+    wait_for_device(device)?;
+    run_e2fsck(device)?;
+    verify_ext4_shrink_headroom(device, target_mib)?;
+    let sz = format!("{target_mib}M");
+    run_cmd("resize2fs", &[device, &sz])?;
+    shrunk_fs_devices.insert(device.to_string());
+    Ok(format!(
+        "SHRUNK_FS device={device} ext4 target_mib={target_mib}"
+    ))
+}
+
+fn exec_shrink_lv(
+    vg_name: &str,
+    lv_name: &str,
+    lv_path: &str,
+    target_mib: u64,
+    allow_raw_shrink: bool,
+    shrunk_fs_devices: &BTreeSet<String>,
+) -> Result<String, String> {
+    if !allow_raw_shrink && !shrunk_fs_devices.contains(lv_path) {
+        return Err(format!(
+            "refusing to run lvreduce on {lv_path} without a preceding verified ShrinkFs"
+        ));
+    }
+    activate_scoped_vg(vg_name)?;
+    let sz = format!("{target_mib}M");
+    run_cmd("lvm", &["lvreduce", "-y", "-f", "-L", &sz, lv_path])?;
+    let _ = Command::new(crate::storage::resolve_bin("lvm"))
+        .args(["vgmknodes", vg_name])
+        .output();
+    Ok(format!(
+        "SHRUNK_LV vg={vg_name} lv={lv_name} target_mib={target_mib}"
+    ))
+}
+
+fn exec_format_fs(
+    plan: &StoragePlan,
+    device: &str,
+    filesystem: FsType,
+    label: Option<&str>,
+) -> Result<String, String> {
+    if let Some(vg) = &plan.target_vg {
+        if device.starts_with(&format!("/dev/{vg}/")) {
+            activate_scoped_vg(vg)?;
+        }
+    }
+    wait_for_device(device)?;
+    match filesystem {
+        FsType::Ext4 => {
+            let mut args = vec!["-t", "ext4", "-F"];
+            if let Some(lbl) = label {
+                args.push("-L");
+                args.push(lbl);
+            }
+            args.push(device);
+            run_cmd("mke2fs", &args)?;
+        }
+        FsType::Xfs => {
+            let mut args = vec!["-f"];
+            if let Some(lbl) = label {
+                // XFS volume labels are capped at 12 characters.
+                args.push("-L");
+                args.push(&lbl[..lbl.len().min(12)]);
+            }
+            args.push(device);
+            run_cmd("mkfs.xfs", &args)?;
+        }
+        FsType::Raw => {}
+    }
+    Ok(format!(
+        "FORMATTED_FS device={device} fs={}",
+        filesystem.as_str()
+    ))
+}
+
+fn exec_grow_fs(plan: &StoragePlan, device: &str, filesystem: FsType) -> Result<String, String> {
+    if let Some(vg) = &plan.target_vg {
+        if device.starts_with(&format!("/dev/{vg}/")) {
+            activate_scoped_vg(vg)?;
+        }
+    }
+    wait_for_device(device)?;
+    if filesystem != FsType::Raw {
+        let actual = detect_fs_signature(Path::new(device));
+        if actual.as_deref() != Some(filesystem.as_str()) {
+            return Err(format!(
+                "refusing GrowFs on {device}: expected '{}' signature, found {:?}",
+                filesystem.as_str(),
+                actual
+            ));
+        }
+    }
+    match filesystem {
+        FsType::Ext4 => {
+            run_e2fsck(device)?;
+            run_cmd("resize2fs", &[device])?;
+        }
+        FsType::Xfs => {
+            let mp = Path::new("/run/liferaft-xfs-grow");
+            mount_rw(device, mp, "xfs")?;
+            let res = run_cmd("xfs_growfs", &[mp.to_string_lossy().as_ref()]);
+            let _ = unmount_path(mp);
+            res?;
+        }
+        FsType::Raw => {}
+    }
+    Ok(format!(
+        "GREW_FS device={device} fs={}",
+        filesystem.as_str()
+    ))
+}
+
+fn exec_position_os_files(
+    plan: &StoragePlan,
+    lv_path: &str,
+    filesystem: FsType,
+    files: &std::collections::BTreeMap<String, String>,
+) -> Result<String, String> {
+    if let Some(vg) = &plan.target_vg {
+        let expected_prefix = format!("/dev/{vg}/");
+        if !lv_path.starts_with(&expected_prefix) {
+            return Err(format!(
+                "refusing PositionOsFiles on unowned LV {lv_path} (expected prefix {expected_prefix})"
+            ));
+        }
+        activate_scoped_vg(vg)?;
+    } else {
+        return Err(format!(
+            "refusing PositionOsFiles on {lv_path}: plan has no owned target VG"
+        ));
+    }
+    wait_for_device(lv_path)?;
+    let mp = Path::new("/run/liferaft-os-root");
+    mount_rw(lv_path, mp, filesystem.as_str())?;
+    let write_res = write_confined_marker_files(mp, files);
+    #[cfg(target_os = "linux")]
+    unsafe {
+        libc::sync();
+    }
+    let _ = unmount_path(mp);
+    write_res?;
+    Ok(format!(
+        "POSITIONED_OS_FILES lv={lv_path} count={}",
+        files.len()
+    ))
+}
+
 fn execute_action(
     plan: &StoragePlan,
     action: &StorageAction,
     shrunk_fs_devices: &mut BTreeSet<String>,
 ) -> Result<String, String> {
     match action {
-        StorageAction::CreateGptPartition {
-            disk,
-            part_num,
-            part_path,
-            name,
-            type_guid,
-            size_mib,
-        } => {
-            if *part_num == 1 {
-                return Err(
-                    "refusing to create/overwrite partition 1 (reserved for UEFI ESP)".to_string(),
-                );
-            }
-            let new_spec = match size_mib {
-                Some(m) => format!("{part_num}:0:+{m}M"),
-                None => format!("{part_num}:0:0"),
-            };
-            // Ensure backup GPT header sits at the true end of disk if image/drive grew.
-            run_cmd("sgdisk", &["-e", disk])?;
-            run_cmd(
-                "sgdisk",
-                &[
-                    "--new",
-                    &new_spec,
-                    &format!("--typecode={part_num}:{type_guid}"),
-                    &format!("--change-name={part_num}:{name}"),
-                    disk,
-                ],
-            )?;
-            reread_partitions(disk)?;
-            verify_gpt_and_kernel_geometry(plan, *part_num, part_path, None, None)?;
-            Ok(format!(
-                "CREATED_GPT part={part_path} name={name} size_mib={size_mib:?}"
-            ))
-        }
-
-        StorageAction::ExpandGptPartition {
-            disk,
-            part_num,
-            part_path,
-            part_uuid,
-            name,
-            type_guid,
-            start_lba,
-            vg_name,
-        } => {
-            if *part_num == 1 {
-                return Err("refusing to modify partition 1 (reserved for UEFI ESP)".to_string());
-            }
-            if part_uuid.is_empty() {
-                return Err(format!(
-                    "refusing to expand partition {part_path} without known PARTUUID to preserve"
-                ));
-            }
-            // Deactivate ONLY the owned target VG so kernel accepts partition table reread.
-            if let Some(vg) = vg_name {
-                deactivate_scoped_vg(vg)?;
-            }
-            run_cmd("sgdisk", &["-e", disk])?;
-            run_cmd(
-                "sgdisk",
-                &[
-                    &format!("--delete={part_num}"),
-                    &format!("--new={part_num}:{start_lba}:0"),
-                    &format!("--partition-guid={part_num}:{part_uuid}"),
-                    &format!("--typecode={part_num}:{type_guid}"),
-                    &format!("--change-name={part_num}:{name}"),
-                    disk,
-                ],
-            )?;
-            reread_partitions(disk)?;
-            verify_gpt_and_kernel_geometry(
-                plan,
-                *part_num,
-                part_path,
-                Some(*start_lba),
-                Some(part_uuid.as_str()),
-            )?;
-            if let Some(vg) = vg_name {
-                activate_scoped_vg(vg)?;
-            }
-            Ok(format!(
-                "EXPANDED_GPT part={part_path} start_lba={start_lba} part_uuid={part_uuid}"
-            ))
-        }
-
+        StorageAction::CreateGptPartition { .. } => exec_create_gpt_partition(plan, action),
+        StorageAction::ExpandGptPartition { .. } => exec_expand_gpt_partition(plan, action),
         StorageAction::CreatePv { device } => {
             run_cmd("lvm", &["pvcreate", "-ff", "-y", device])?;
             Ok(format!("CREATED_PV device={device}"))
         }
-
         StorageAction::ResizePv { device } => {
             run_cmd("lvm", &["pvresize", device])?;
             Ok(format!("RESIZED_PV device={device}"))
         }
-
         StorageAction::CreateVg { vg_name, pv_device } => {
             run_cmd("lvm", &["vgcreate", "-y", vg_name, pv_device])?;
             Ok(format!("CREATED_VG vg={vg_name} pv={pv_device}"))
         }
-
         StorageAction::CreateLv {
             vg_name,
             lv_name,
             lv_path,
             size_mib,
             percent_free,
-        } => {
-            let mut args = vec!["lvcreate", "-y", "-W", "y", "-Z", "y"];
-            let size_arg;
-            if let Some(m) = size_mib {
-                size_arg = format!("{m}M");
-                args.push("-L");
-                args.push(&size_arg);
-            } else {
-                let pct = percent_free.unwrap_or(100);
-                size_arg = format!("{pct}%FREE");
-                args.push("-l");
-                args.push(&size_arg);
-            }
-            args.push("-n");
-            args.push(lv_name);
-            args.push(vg_name);
-            run_cmd("lvm", &args)?;
-            let _ = Command::new(crate::storage::resolve_bin("lvm"))
-                .args(["vgmknodes", vg_name])
-                .output();
-            wait_for_device(lv_path)?;
-            Ok(format!("CREATED_LV path={lv_path} size={size_arg}"))
-        }
-
+        } => exec_create_lv(vg_name, lv_name, lv_path, *size_mib, *percent_free),
         StorageAction::ExtendLv {
             vg_name,
             lv_name,
             lv_path,
             target_mib,
             fill_free,
-        } => {
-            activate_scoped_vg(vg_name)?;
-            if *fill_free {
-                run_cmd("lvm", &["lvextend", "-y", "-l", "+100%FREE", lv_path])?;
-            } else if let Some(m) = target_mib {
-                let sz = format!("{m}M");
-                run_cmd("lvm", &["lvextend", "-y", "-L", &sz, lv_path])?;
-            }
-            let _ = Command::new(crate::storage::resolve_bin("lvm"))
-                .args(["vgmknodes", vg_name])
-                .output();
-            wait_for_device(lv_path)?;
-            Ok(format!(
-                "EXTENDED_LV vg={vg_name} lv={lv_name} target_mib={target_mib:?} fill_free={fill_free}"
-            ))
-        }
-
+        } => exec_extend_lv(vg_name, lv_name, lv_path, *target_mib, *fill_free),
         StorageAction::ShrinkFs {
             device,
             filesystem,
             target_mib,
-        } => {
-            if *filesystem != FsType::Ext4 {
-                return Err(format!(
-                    "refusing to shrink non-ext4 filesystem ({filesystem:?}) on {device}"
-                ));
-            }
-            if let Some(vg) = &plan.target_vg {
-                activate_scoped_vg(vg)?;
-            }
-            wait_for_device(device)?;
-            run_e2fsck(device)?;
-            verify_ext4_shrink_headroom(device, *target_mib)?;
-            let sz = format!("{target_mib}M");
-            run_cmd("resize2fs", &[device, &sz])?;
-            shrunk_fs_devices.insert(device.clone());
-            Ok(format!(
-                "SHRUNK_FS device={device} ext4 target_mib={target_mib}"
-            ))
-        }
-
+        } => exec_shrink_fs(plan, device, *filesystem, *target_mib, shrunk_fs_devices),
         StorageAction::ShrinkLv {
             vg_name,
             lv_name,
             lv_path,
             target_mib,
             allow_raw_shrink,
-        } => {
-            if !*allow_raw_shrink && !shrunk_fs_devices.contains(lv_path) {
-                return Err(format!(
-                    "refusing to run lvreduce on {lv_path} without a preceding verified ShrinkFs"
-                ));
-            }
-            activate_scoped_vg(vg_name)?;
-            let sz = format!("{target_mib}M");
-            run_cmd("lvm", &["lvreduce", "-y", "-f", "-L", &sz, lv_path])?;
-            let _ = Command::new(crate::storage::resolve_bin("lvm"))
-                .args(["vgmknodes", vg_name])
-                .output();
-            Ok(format!(
-                "SHRUNK_LV vg={vg_name} lv={lv_name} target_mib={target_mib}"
-            ))
-        }
-
+        } => exec_shrink_lv(
+            vg_name,
+            lv_name,
+            lv_path,
+            *target_mib,
+            *allow_raw_shrink,
+            shrunk_fs_devices,
+        ),
         StorageAction::FormatFs {
             device,
             filesystem,
             label,
-        } => {
-            if let Some(vg) = &plan.target_vg {
-                if device.starts_with(&format!("/dev/{vg}/")) {
-                    activate_scoped_vg(vg)?;
-                }
-            }
-            wait_for_device(device)?;
-            match filesystem {
-                FsType::Ext4 => {
-                    let mut args = vec!["-t", "ext4", "-F"];
-                    if let Some(lbl) = label {
-                        args.push("-L");
-                        args.push(lbl);
-                    }
-                    args.push(device);
-                    run_cmd("mke2fs", &args)?;
-                }
-                FsType::Xfs => {
-                    let mut args = vec!["-f"];
-                    if let Some(lbl) = label {
-                        // XFS volume labels are capped at 12 characters.
-                        args.push("-L");
-                        args.push(&lbl[..lbl.len().min(12)]);
-                    }
-                    args.push(device);
-                    run_cmd("mkfs.xfs", &args)?;
-                }
-                FsType::Raw => {}
-            }
-            Ok(format!(
-                "FORMATTED_FS device={device} fs={}",
-                filesystem.as_str()
-            ))
-        }
-
-        StorageAction::GrowFs { device, filesystem } => {
-            if let Some(vg) = &plan.target_vg {
-                if device.starts_with(&format!("/dev/{vg}/")) {
-                    activate_scoped_vg(vg)?;
-                }
-            }
-            wait_for_device(device)?;
-            if *filesystem != FsType::Raw {
-                let actual = detect_fs_signature(Path::new(device));
-                if actual.as_deref() != Some(filesystem.as_str()) {
-                    return Err(format!(
-                        "refusing GrowFs on {device}: expected '{}' signature, found {:?}",
-                        filesystem.as_str(),
-                        actual
-                    ));
-                }
-            }
-            match filesystem {
-                FsType::Ext4 => {
-                    run_e2fsck(device)?;
-                    run_cmd("resize2fs", &[device])?;
-                }
-                FsType::Xfs => {
-                    let mp = Path::new("/run/liferaft-xfs-grow");
-                    mount_rw(device, mp, "xfs")?;
-                    let res = run_cmd("xfs_growfs", &[mp.to_string_lossy().as_ref()]);
-                    let _ = unmount_path(mp);
-                    res?;
-                }
-                FsType::Raw => {}
-            }
-            Ok(format!(
-                "GREW_FS device={device} fs={}",
-                filesystem.as_str()
-            ))
-        }
-
+        } => exec_format_fs(plan, device, *filesystem, label.as_deref()),
+        StorageAction::GrowFs { device, filesystem } => exec_grow_fs(plan, device, *filesystem),
         StorageAction::PositionOsFiles {
             lv_path,
             filesystem,
             files,
-        } => {
-            if let Some(vg) = &plan.target_vg {
-                let expected_prefix = format!("/dev/{vg}/");
-                if !lv_path.starts_with(&expected_prefix) {
-                    return Err(format!(
-                        "refusing PositionOsFiles on unowned LV {lv_path} (expected prefix {expected_prefix})"
-                    ));
-                }
-                activate_scoped_vg(vg)?;
-            } else {
-                return Err(format!(
-                    "refusing PositionOsFiles on {lv_path}: plan has no owned target VG"
-                ));
-            }
-            wait_for_device(lv_path)?;
-            let mp = Path::new("/run/liferaft-os-root");
-            mount_rw(lv_path, mp, filesystem.as_str())?;
-            let write_res = write_confined_marker_files(mp, files);
-            #[cfg(target_os = "linux")]
-            unsafe {
-                libc::sync();
-            }
-            let _ = unmount_path(mp);
-            write_res?;
-            Ok(format!(
-                "POSITIONED_OS_FILES lv={lv_path} count={}",
-                files.len()
-            ))
-        }
+        } => exec_position_os_files(plan, lv_path, *filesystem, files),
     }
 }
 

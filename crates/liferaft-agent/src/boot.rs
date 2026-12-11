@@ -4,9 +4,9 @@ use liferaft_core::boot_target::{
     inspect_boot_target_from_dir, load_verified_local_boot_from_dir, mount_boot_source,
     resolve_local_boot_source, sha256_hex, unmount_boot_source, validate_sha256_hex,
     write_staged_local_boot_to_dir, BootArtifactRef, BootTargetError, BootTargetManifest,
-    BootTargetSource, InspectedBootTarget, LocalBootTrustAnchor, ResolvedLocalBootSource,
-    BOOT_TARGET_API_VERSION, BOOT_TARGET_KIND, DEFAULT_LOCAL_BOOT_PART_LABEL,
-    DEFAULT_MAX_BOOT_ARTIFACT_BYTES,
+    BootTargetSource, InspectBootTargetOptions, InspectedBootTarget, LocalBootTrustAnchor,
+    ResolvedLocalBootSource, BOOT_TARGET_API_VERSION, BOOT_TARGET_KIND,
+    DEFAULT_LOCAL_BOOT_PART_LABEL, DEFAULT_MAX_BOOT_ARTIFACT_BYTES,
 };
 use liferaft_core::cpio::{build_newc_archive, CpioFile};
 use liferaft_core::esp::{BootMediaStatus, DiskTransport, EspBootstrapConfig};
@@ -1586,15 +1586,18 @@ pub fn list_staged_local_targets(
                         ..Default::default()
                     }
                 };
+                let inspect_opts = InspectBootTargetOptions {
+                    expected_arch: std::env::consts::ARCH,
+                    expected_manifest_sha256: pinned,
+                    signature_verifier: verifier,
+                    allow_unsigned_dev: allow_unsigned,
+                };
                 if let Some(item) = inspect_boot_target_from_dir(
                     mount_dir,
                     source,
                     part.path.clone(),
                     fs_type.to_string(),
-                    std::env::consts::ARCH,
-                    pinned,
-                    verifier,
-                    allow_unsigned,
+                    &inspect_opts,
                 ) {
                     results.push(item);
                 }
@@ -1625,15 +1628,18 @@ pub fn list_staged_local_targets(
                 lv: Some(format!("{}/{}", lv.vg_name, lv.lv_name)),
                 ..Default::default()
             };
+            let inspect_opts = InspectBootTargetOptions {
+                expected_arch: std::env::consts::ARCH,
+                expected_manifest_sha256: pinned,
+                signature_verifier: verifier,
+                allow_unsigned_dev: allow_unsigned,
+            };
             if let Some(item) = inspect_boot_target_from_dir(
                 mount_dir,
                 source,
                 dev_str,
                 fs_type.to_string(),
-                std::env::consts::ARCH,
-                pinned,
-                verifier,
-                allow_unsigned,
+                &inspect_opts,
             ) {
                 results.push(item);
             }

@@ -1,8 +1,8 @@
 use crate::storage::inspect::{
-    partition_dev_path, DiskInfo, EspAttestation, FsProbeStatus, StorageState,
+    partition_dev_path, DiskInfo, EspAttestation, FsProbeStatus, GptPartInfo, LvInfo, StorageState,
 };
 use crate::storage::schema::{
-    FsType, OsPositioningMode, PvSize, ResizePolicy, SizeSpec, StorageTemplate,
+    FsType, LvSpec, LvmSpec, OsPositioningMode, PvSize, ResizePolicy, SizeSpec, StorageTemplate,
 };
 use crate::storage::{GPT_LVM_TYPE_GUID_STR, MIB};
 use serde::{Deserialize, Serialize};
@@ -265,11 +265,24 @@ pub fn plan_storage(
 /// Pure reconciliation planner enforcing strict backing-device ownership,
 /// probe completeness, non-destructive safety invariants, and server + template
 /// protection policy.
-pub fn plan_storage_with_policy(
+struct ValidatedTarget<'a> {
+    disk: &'a DiskInfo,
+    esp: &'a GptPartInfo,
+    esp_before: EspAttestation,
+    protected_vgs: BTreeSet<String>,
+    protected_part_labels: BTreeSet<String>,
+}
+
+struct DiskLayoutCursor {
+    next_part_num: u32,
+    allocated_bytes: u64,
+}
+
+fn validate_target_and_esp<'a>(
     template: &StorageTemplate,
-    state: &StorageState,
+    state: &'a StorageState,
     policy: &StoragePolicy,
-) -> Result<StoragePlan, StorageError> {
+) -> Result<ValidatedTarget<'a>, StorageError> {
     if !state.probe_complete || !state.probes.all_complete() {
         let errs = state.probes.summary_errors();
         let detail = if errs.is_empty() {
@@ -331,12 +344,22 @@ pub fn plan_storage_with_policy(
         });
     }
 
-    let mut actions = Vec::new();
-    let mut next_part_num = disk.partitions.iter().map(|p| p.number).max().unwrap_or(1) + 1;
-    let mut allocated_bytes: u64 =
-        disk.partitions.iter().map(|p| p.size_bytes).sum::<u64>() + 2 * MIB; // GPT header/alignment overhead
+    Ok(ValidatedTarget {
+        disk,
+        esp,
+        esp_before,
+        protected_vgs,
+        protected_part_labels,
+    })
+}
 
-    // 1) Reconcile explicit fixed GPT partitions (e.g., Talos META/STATE/EPHEMERAL)
+fn plan_gpt_partitions(
+    disk: &DiskInfo,
+    template: &StorageTemplate,
+    protected_part_labels: &BTreeSet<String>,
+    cursor: &mut DiskLayoutCursor,
+    actions: &mut Vec<StorageAction>,
+) -> Result<(), StorageError> {
     for spec_part in &template.spec.gpt_partitions {
         if protected_part_labels.contains(&spec_part.name) {
             return Err(StorageError::ProtectedPartition(spec_part.name.clone()));
@@ -372,517 +395,532 @@ pub fn plan_storage_with_policy(
                     });
                 }
             }
-        } else {
-            let needed = spec_part.size_mib * MIB;
-            if allocated_bytes + needed > disk.size_bytes {
-                return Err(StorageError::InsufficientSpace(
-                    disk.path.clone(),
-                    format!("not enough space for GPT partition '{}'", spec_part.name),
-                ));
-            }
-            let part_num = next_part_num;
-            next_part_num += 1;
-            let part_path = partition_dev_path(&disk.name, part_num);
-            allocated_bytes += needed;
-
-            actions.push(StorageAction::CreateGptPartition {
-                disk: disk.path.clone(),
-                part_num,
-                part_path: part_path.clone(),
-                name: spec_part.name.clone(),
-                type_guid: spec_part.type_guid.clone(),
-                size_mib: Some(spec_part.size_mib),
-            });
-
-            if spec_part.filesystem != FsType::Raw {
-                actions.push(StorageAction::FormatFs {
-                    device: part_path,
-                    filesystem: spec_part.filesystem,
-                    label: spec_part
-                        .label
-                        .clone()
-                        .or_else(|| Some(spec_part.name.clone())),
-                });
-            }
-        }
-    }
-
-    // 2) Reconcile LVM PV / VG / LVs with strict disk -> PV -> VG -> LV ownership.
-    if let Some(lvm) = &template.spec.lvm {
-        if protected_vgs.contains(&lvm.volume_group) {
-            return Err(StorageError::ProtectedVg(lvm.volume_group.clone()));
-        }
-        if protected_part_labels.contains(&lvm.pv_partition_name) {
-            return Err(StorageError::ProtectedPartition(
-                lvm.pv_partition_name.clone(),
-            ));
+            continue;
         }
 
-        let pv_candidates: Vec<_> = disk
-            .partitions
-            .iter()
-            .filter(|p| {
-                p.number != 1
-                    && (p.name == lvm.pv_partition_name
-                        || p.type_guid.eq_ignore_ascii_case(GPT_LVM_TYPE_GUID_STR)
-                        || p.detected_fs.as_deref() == Some("lvm2_pv")
-                        || state.pvs.iter().any(|pv| pv.pv_name == p.path))
-            })
-            .collect();
-
-        if pv_candidates.len() > 1 {
-            let paths: Vec<String> = pv_candidates.iter().map(|p| p.path.clone()).collect();
-            return Err(StorageError::AmbiguousPv(
+        let needed = spec_part.size_mib * MIB;
+        if cursor.allocated_bytes + needed > disk.size_bytes {
+            return Err(StorageError::InsufficientSpace(
                 disk.path.clone(),
-                format!("multiple candidate PV partitions found: {paths:?}"),
+                format!("not enough space for GPT partition '{}'", spec_part.name),
             ));
         }
+        let part_num = cursor.next_part_num;
+        cursor.next_part_num += 1;
+        let part_path = partition_dev_path(&disk.name, part_num);
+        cursor.allocated_bytes += needed;
 
-        let existing_pv_part = pv_candidates.into_iter().next();
+        actions.push(StorageAction::CreateGptPartition {
+            disk: disk.path.clone(),
+            part_num,
+            part_path: part_path.clone(),
+            name: spec_part.name.clone(),
+            type_guid: spec_part.type_guid.clone(),
+            size_mib: Some(spec_part.size_mib),
+        });
 
-        // Check global VG ownership before touching anything.
-        let vg_exists_globally = state.vgs.iter().any(|v| v.vg_name == lvm.volume_group);
-        let vg_pvs: Vec<String> = state
-            .pvs
-            .iter()
-            .filter(|pv| pv.vg_name == lvm.volume_group)
-            .map(|pv| pv.pv_name.clone())
-            .collect();
-
-        if vg_exists_globally || !vg_pvs.is_empty() {
-            match existing_pv_part {
-                None => {
-                    return Err(StorageError::ForeignVgOwnership {
-                        vg: lvm.volume_group.clone(),
-                        target_disk: disk.path.clone(),
-                        pvs: vg_pvs,
-                    });
-                }
-                Some(part) => {
-                    if vg_pvs.is_empty() || vg_pvs.iter().any(|pv_name| pv_name != &part.path) {
-                        return Err(StorageError::ForeignVgOwnership {
-                            vg: lvm.volume_group.clone(),
-                            target_disk: disk.path.clone(),
-                            pvs: vg_pvs,
-                        });
-                    }
-                }
-            }
-        }
-
-        let (pv_dev, estimated_vg_bytes) = if let Some(part) = existing_pv_part {
-            if protected_part_labels.contains(&part.name) {
-                return Err(StorageError::ProtectedPartition(part.name.clone()));
-            }
-            if let Some(sig) = &part.detected_fs {
-                if sig != "lvm2_pv" {
-                    return Err(StorageError::ExistingDataOnPartition {
-                        device: part.path.clone(),
-                        detected_fs: sig.clone(),
-                    });
-                }
-            }
-            if let Some(pv_rec) = state.pvs.iter().find(|p| p.pv_name == part.path) {
-                if !pv_rec.vg_name.is_empty() && pv_rec.vg_name != lvm.volume_group {
-                    if protected_vgs.contains(&pv_rec.vg_name) {
-                        return Err(StorageError::ProtectedVg(pv_rec.vg_name.clone()));
-                    }
-                    return Err(StorageError::ForeignPv {
-                        device: part.path.clone(),
-                        actual_vg: pv_rec.vg_name.clone(),
-                        expected_vg: lvm.volume_group.clone(),
-                    });
-                }
-            } else if part.detected_fs.as_deref() == Some("lvm2_pv") {
-                return Err(StorageError::AmbiguousPv(
-                    disk.path.clone(),
-                    format!(
-                        "partition {} has an lvm2_pv signature but is absent from LVM PV inventory",
-                        part.path
-                    ),
-                ));
-            } else if part.fs_probe_status != FsProbeStatus::ProbedEmpty {
-                return Err(StorageError::UnprobedPartition(part.path.clone()));
-            }
-
-            let mut pv_bytes = part.size_bytes;
-
-            // Check if disk was expanded past the last partition and pvSize == Remaining.
-            let is_last_part = disk
-                .partitions
-                .iter()
-                .all(|other| other.end_lba <= part.end_lba);
-            let part_end_bytes = (part.end_lba + 1).saturating_mul(disk.sector_size);
-            let tail_free_bytes = disk.size_bytes.saturating_sub(part_end_bytes);
-
-            if is_last_part
-                && lvm.pv_size == PvSize::Remaining
-                && tail_free_bytes >= EXPAND_THRESHOLD_BYTES
-            {
-                actions.push(StorageAction::ExpandGptPartition {
-                    disk: disk.path.clone(),
-                    part_num: part.number,
-                    part_path: part.path.clone(),
-                    part_uuid: part.part_uuid.clone(),
-                    name: if part.name.is_empty() {
-                        lvm.pv_partition_name.clone()
-                    } else {
-                        part.name.clone()
-                    },
-                    type_guid: GPT_LVM_TYPE_GUID_STR.to_string(),
-                    start_lba: part.start_lba,
-                    vg_name: state
-                        .pvs
-                        .iter()
-                        .find(|p| p.pv_name == part.path && !p.vg_name.is_empty())
-                        .map(|p| p.vg_name.clone()),
-                });
-                actions.push(StorageAction::ResizePv {
-                    device: part.path.clone(),
-                });
-                pv_bytes = part.size_bytes + tail_free_bytes.saturating_sub(2 * MIB);
-            }
-
-            let pv_registered = state.pvs.iter().any(|p| p.pv_name == part.path);
-            if !pv_registered && part.detected_fs.as_deref() != Some("lvm2_pv") {
-                actions.push(StorageAction::CreatePv {
-                    device: part.path.clone(),
-                });
-            }
-
-            let vg_exists = state.vgs.iter().any(|v| v.vg_name == lvm.volume_group);
-            if !vg_exists {
-                actions.push(StorageAction::CreateVg {
-                    vg_name: lvm.volume_group.clone(),
-                    pv_device: part.path.clone(),
-                });
-            }
-
-            let vg_bytes = state
-                .vgs
-                .iter()
-                .find(|v| v.vg_name == lvm.volume_group)
-                .map(|v| v.vg_size_bytes.max(pv_bytes.saturating_sub(8 * MIB)))
-                .unwrap_or_else(|| pv_bytes.saturating_sub(8 * MIB));
-
-            (part.path.clone(), vg_bytes)
-        } else {
-            let part_num = next_part_num;
-            let part_path = partition_dev_path(&disk.name, part_num);
-            let (size_mib_opt, pv_bytes) = match lvm.pv_size {
-                PvSize::Remaining => {
-                    let rem = disk.size_bytes.saturating_sub(allocated_bytes);
-                    if rem < 32 * MIB {
-                        return Err(StorageError::InsufficientSpace(
-                            disk.path.clone(),
-                            "less than 32 MiB remaining for LVM PV partition".to_string(),
-                        ));
-                    }
-                    (None, rem)
-                }
-                PvSize::FixedMiB(m) => {
-                    let needed = m * MIB;
-                    if allocated_bytes + needed > disk.size_bytes {
-                        return Err(StorageError::InsufficientSpace(
-                            disk.path.clone(),
-                            format!("not enough space for {m} MiB LVM PV partition"),
-                        ));
-                    }
-                    (Some(m), needed)
-                }
-            };
-
-            actions.push(StorageAction::CreateGptPartition {
-                disk: disk.path.clone(),
-                part_num,
-                part_path: part_path.clone(),
-                name: lvm.pv_partition_name.clone(),
-                type_guid: GPT_LVM_TYPE_GUID_STR.to_string(),
-                size_mib: size_mib_opt,
-            });
-            actions.push(StorageAction::CreatePv {
-                device: part_path.clone(),
-            });
-            actions.push(StorageAction::CreateVg {
-                vg_name: lvm.volume_group.clone(),
-                pv_device: part_path.clone(),
-            });
-
-            (part_path, pv_bytes.saturating_sub(8 * MIB))
-        };
-
-        let _ = pv_dev;
-
-        // Plan fixed / %VG LVs first, then %FREE LVs last so free space is accurate.
-        // Emit shrink actions before create/extend actions so freed extents are
-        // immediately available to growing LVs within the same template apply.
-        let mut ordered_lvs: Vec<_> = lvm.logical_volumes.iter().collect();
-        ordered_lvs.sort_by_key(|lv| matches!(lv.size, SizeSpec::PercentFree(_)) as u8);
-
-        let mut planned_fixed_bytes: u64 = 0;
-        let mut lv_shrink_actions = Vec::new();
-        let mut lv_grow_or_create_actions = Vec::new();
-        let mut lv_percent_free_actions = Vec::new();
-
-        for lv in ordered_lvs {
-            let lv_path = format!("/dev/{}/{}", lvm.volume_group, lv.name);
-            let existing_lv = state
-                .lvs
-                .iter()
-                .find(|e| e.vg_name == lvm.volume_group && e.lv_name == lv.name);
-
-            match lv.size {
-                SizeSpec::FixedMiB(target_mib) => {
-                    let target_bytes = target_mib * MIB;
-                    planned_fixed_bytes += target_bytes;
-
-                    if let Some(cur) = existing_lv {
-                        let mut lv_ops = Vec::new();
-                        reconcile_existing_lv(
-                            &lvm.volume_group,
-                            &lv.name,
-                            &lv_path,
-                            cur.lv_size_bytes,
-                            target_bytes,
-                            cur.detected_fs.as_deref(),
-                            cur.fs_probe_status,
-                            lv.filesystem,
-                            lv.label.clone(),
-                            lv.resize_policy,
-                            &mut lv_ops,
-                        )?;
-                        let is_shrink = lv_ops.iter().any(|a| {
-                            matches!(
-                                a,
-                                StorageAction::ShrinkFs { .. } | StorageAction::ShrinkLv { .. }
-                            )
-                        });
-                        if is_shrink {
-                            lv_shrink_actions.extend(lv_ops);
-                        } else {
-                            lv_grow_or_create_actions.extend(lv_ops);
-                        }
-                    } else {
-                        lv_grow_or_create_actions.push(StorageAction::CreateLv {
-                            vg_name: lvm.volume_group.clone(),
-                            lv_name: lv.name.clone(),
-                            lv_path: lv_path.clone(),
-                            size_mib: Some(target_mib),
-                            percent_free: None,
-                        });
-                        if lv.filesystem != FsType::Raw {
-                            lv_grow_or_create_actions.push(StorageAction::FormatFs {
-                                device: lv_path,
-                                filesystem: lv.filesystem,
-                                label: lv.label.clone(),
-                            });
-                        }
-                    }
-                }
-                SizeSpec::PercentVg(pct) => {
-                    let target_mib =
-                        ((estimated_vg_bytes as u128 * pct as u128 / 100) as u64 / MIB).max(4);
-                    let target_bytes = target_mib * MIB;
-                    planned_fixed_bytes += target_bytes;
-
-                    if let Some(cur) = existing_lv {
-                        let mut lv_ops = Vec::new();
-                        reconcile_existing_lv(
-                            &lvm.volume_group,
-                            &lv.name,
-                            &lv_path,
-                            cur.lv_size_bytes,
-                            target_bytes,
-                            cur.detected_fs.as_deref(),
-                            cur.fs_probe_status,
-                            lv.filesystem,
-                            lv.label.clone(),
-                            lv.resize_policy,
-                            &mut lv_ops,
-                        )?;
-                        let is_shrink = lv_ops.iter().any(|a| {
-                            matches!(
-                                a,
-                                StorageAction::ShrinkFs { .. } | StorageAction::ShrinkLv { .. }
-                            )
-                        });
-                        if is_shrink {
-                            lv_shrink_actions.extend(lv_ops);
-                        } else {
-                            lv_grow_or_create_actions.extend(lv_ops);
-                        }
-                    } else {
-                        lv_grow_or_create_actions.push(StorageAction::CreateLv {
-                            vg_name: lvm.volume_group.clone(),
-                            lv_name: lv.name.clone(),
-                            lv_path: lv_path.clone(),
-                            size_mib: Some(target_mib),
-                            percent_free: None,
-                        });
-                        if lv.filesystem != FsType::Raw {
-                            lv_grow_or_create_actions.push(StorageAction::FormatFs {
-                                device: lv_path,
-                                filesystem: lv.filesystem,
-                                label: lv.label.clone(),
-                            });
-                        }
-                    }
-                }
-                SizeSpec::PercentFree(pct) => {
-                    if let Some(cur) = existing_lv {
-                        let vg_free = state
-                            .vgs
-                            .iter()
-                            .find(|v| v.vg_name == lvm.volume_group)
-                            .map(|v| v.vg_free_bytes)
-                            .unwrap_or(0);
-                        let expanded = actions
-                            .iter()
-                            .any(|a| matches!(a, StorageAction::ResizePv { .. }))
-                            || !lv_shrink_actions.is_empty();
-                        if lv.filesystem != FsType::Raw {
-                            if let Some(sig) = &cur.detected_fs {
-                                if sig != lv.filesystem.as_str() {
-                                    return Err(StorageError::ExistingDataOnLv {
-                                        lv_path: lv_path.clone(),
-                                        detected_fs: sig.clone(),
-                                        expected_fs: lv.filesystem,
-                                    });
-                                }
-                            }
-                        }
-                        if pct == 100
-                            && (vg_free >= EXPAND_THRESHOLD_BYTES || expanded)
-                            && lv.resize_policy != ResizePolicy::Fixed
-                        {
-                            lv_percent_free_actions.push(StorageAction::ExtendLv {
-                                vg_name: lvm.volume_group.clone(),
-                                lv_name: lv.name.clone(),
-                                lv_path: lv_path.clone(),
-                                target_mib: None,
-                                fill_free: true,
-                            });
-                            if lv.filesystem != FsType::Raw {
-                                if cur.detected_fs.as_deref() == Some(lv.filesystem.as_str())
-                                    || cur.fs_probe_status == FsProbeStatus::LvInactive
-                                {
-                                    lv_percent_free_actions.push(StorageAction::GrowFs {
-                                        device: lv_path.clone(),
-                                        filesystem: lv.filesystem,
-                                    });
-                                } else if cur.fs_probe_status == FsProbeStatus::ProbedEmpty
-                                    && cur.detected_fs.is_none()
-                                {
-                                    lv_percent_free_actions.push(StorageAction::FormatFs {
-                                        device: lv_path.clone(),
-                                        filesystem: lv.filesystem,
-                                        label: lv.label.clone(),
-                                    });
-                                }
-                            }
-                        } else if lv.filesystem != FsType::Raw
-                            && cur.fs_probe_status == FsProbeStatus::ProbedEmpty
-                            && cur.detected_fs.is_none()
-                        {
-                            lv_percent_free_actions.push(StorageAction::FormatFs {
-                                device: lv_path,
-                                filesystem: lv.filesystem,
-                                label: lv.label.clone(),
-                            });
-                        }
-                    } else {
-                        if estimated_vg_bytes <= planned_fixed_bytes + 4 * MIB {
-                            return Err(StorageError::InsufficientSpace(
-                                lvm.volume_group.clone(),
-                                format!("no free VG extents left for %FREE LV '{}'", lv.name),
-                            ));
-                        }
-                        lv_percent_free_actions.push(StorageAction::CreateLv {
-                            vg_name: lvm.volume_group.clone(),
-                            lv_name: lv.name.clone(),
-                            lv_path: lv_path.clone(),
-                            size_mib: None,
-                            percent_free: Some(pct),
-                        });
-                        if lv.filesystem != FsType::Raw {
-                            lv_percent_free_actions.push(StorageAction::FormatFs {
-                                device: lv_path,
-                                filesystem: lv.filesystem,
-                                label: lv.label.clone(),
-                            });
-                        }
-                    }
-                }
-            }
-        }
-
-        actions.extend(lv_shrink_actions);
-        actions.extend(lv_grow_or_create_actions);
-        actions.extend(lv_percent_free_actions);
-    }
-
-    // 3) Optional OS positioning step (strictly confined to an owned LV in the target VG)
-    if let Some(os_pos) = &template.spec.os_positioning {
-        if os_pos.mode == OsPositioningMode::KexecLvmRoot && !os_pos.marker_files.is_empty() {
-            let root_lv = os_pos
-                .root_lv
-                .as_deref()
-                .ok_or_else(|| StorageError::UnownedRootLv("<missing>".to_string()))?;
-            let lvm = template
-                .spec
-                .lvm
-                .as_ref()
-                .ok_or_else(|| StorageError::UnownedRootLv(root_lv.to_string()))?;
-
-            let stripped = root_lv.strip_prefix("/dev/").unwrap_or(root_lv);
-            let (vg, lv_name) = stripped
-                .split_once('/')
-                .ok_or_else(|| StorageError::UnownedRootLv(root_lv.to_string()))?;
-            if vg != lvm.volume_group || lv_name.contains('/') || lv_name.is_empty() {
-                return Err(StorageError::UnownedRootLv(root_lv.to_string()));
-            }
-            let lv_spec = lvm
-                .logical_volumes
-                .iter()
-                .find(|l| l.name == lv_name)
-                .ok_or_else(|| StorageError::UnownedRootLv(root_lv.to_string()))?;
-            if lv_spec.filesystem == FsType::Raw {
-                return Err(StorageError::UnownedRootLv(format!(
-                    "{root_lv} (raw filesystem cannot be mounted)"
-                )));
-            }
-            let lv_path = format!("/dev/{vg}/{lv_name}");
-            actions.push(StorageAction::PositionOsFiles {
-                lv_path,
-                filesystem: lv_spec.filesystem,
-                files: os_pos.marker_files.clone(),
+        if spec_part.filesystem != FsType::Raw {
+            actions.push(StorageAction::FormatFs {
+                device: part_path,
+                filesystem: spec_part.filesystem,
+                label: spec_part
+                    .label
+                    .clone()
+                    .or_else(|| Some(spec_part.name.clone())),
             });
         }
     }
+    Ok(())
+}
 
-    let expanded_part_nums: std::collections::BTreeSet<u32> = actions
-        .iter()
-        .filter_map(|a| match a {
-            StorageAction::ExpandGptPartition { part_num, .. } => Some(*part_num),
-            _ => None,
-        })
-        .collect();
-
-    let untouched_partitions: Vec<PartitionIdentitySnapshot> = disk
+fn find_and_validate_existing_pv<'a>(
+    disk: &'a DiskInfo,
+    state: &StorageState,
+    lvm: &LvmSpec,
+) -> Result<Option<&'a GptPartInfo>, StorageError> {
+    let pv_candidates: Vec<_> = disk
         .partitions
         .iter()
-        .filter(|p| !expanded_part_nums.contains(&p.number))
-        .map(|p| PartitionIdentitySnapshot {
-            number: p.number,
-            part_uuid: p.part_uuid.clone(),
-            type_guid: p.type_guid.clone(),
-            start_lba: p.start_lba,
-            end_lba: p.end_lba,
+        .filter(|p| {
+            p.number != 1
+                && (p.name == lvm.pv_partition_name
+                    || p.type_guid.eq_ignore_ascii_case(GPT_LVM_TYPE_GUID_STR)
+                    || p.detected_fs.as_deref() == Some("lvm2_pv")
+                    || state.pvs.iter().any(|pv| pv.pv_name == p.path))
         })
         .collect();
 
-    // Verify no planned action touches partition 1 or overlaps the ESP byte range.
-    let esp_untouched = esp_before.is_attested()
+    if pv_candidates.len() > 1 {
+        let paths: Vec<String> = pv_candidates.iter().map(|p| p.path.clone()).collect();
+        return Err(StorageError::AmbiguousPv(
+            disk.path.clone(),
+            format!("multiple candidate PV partitions found: {paths:?}"),
+        ));
+    }
+
+    let existing_pv_part = pv_candidates.into_iter().next();
+
+    // Check global VG ownership before touching anything.
+    let vg_exists_globally = state.vgs.iter().any(|v| v.vg_name == lvm.volume_group);
+    let vg_pvs: Vec<String> = state
+        .pvs
+        .iter()
+        .filter(|pv| pv.vg_name == lvm.volume_group)
+        .map(|pv| pv.pv_name.clone())
+        .collect();
+
+    if vg_exists_globally || !vg_pvs.is_empty() {
+        let owned_by_part = existing_pv_part.is_some_and(|part| {
+            !vg_pvs.is_empty() && vg_pvs.iter().all(|pv_name| pv_name == &part.path)
+        });
+        if !owned_by_part {
+            return Err(StorageError::ForeignVgOwnership {
+                vg: lvm.volume_group.clone(),
+                target_disk: disk.path.clone(),
+                pvs: vg_pvs,
+            });
+        }
+    }
+
+    Ok(existing_pv_part)
+}
+
+fn plan_existing_pv_partition(
+    target: &ValidatedTarget<'_>,
+    state: &StorageState,
+    lvm: &LvmSpec,
+    part: &GptPartInfo,
+    actions: &mut Vec<StorageAction>,
+) -> Result<u64, StorageError> {
+    let disk = target.disk;
+    if target.protected_part_labels.contains(&part.name) {
+        return Err(StorageError::ProtectedPartition(part.name.clone()));
+    }
+    if let Some(sig) = &part.detected_fs {
+        if sig != "lvm2_pv" {
+            return Err(StorageError::ExistingDataOnPartition {
+                device: part.path.clone(),
+                detected_fs: sig.clone(),
+            });
+        }
+    }
+    if let Some(pv_rec) = state.pvs.iter().find(|p| p.pv_name == part.path) {
+        if !pv_rec.vg_name.is_empty() && pv_rec.vg_name != lvm.volume_group {
+            if target.protected_vgs.contains(&pv_rec.vg_name) {
+                return Err(StorageError::ProtectedVg(pv_rec.vg_name.clone()));
+            }
+            return Err(StorageError::ForeignPv {
+                device: part.path.clone(),
+                actual_vg: pv_rec.vg_name.clone(),
+                expected_vg: lvm.volume_group.clone(),
+            });
+        }
+    } else if part.detected_fs.as_deref() == Some("lvm2_pv") {
+        return Err(StorageError::AmbiguousPv(
+            disk.path.clone(),
+            format!(
+                "partition {} has an lvm2_pv signature but is absent from LVM PV inventory",
+                part.path
+            ),
+        ));
+    } else if part.fs_probe_status != FsProbeStatus::ProbedEmpty {
+        return Err(StorageError::UnprobedPartition(part.path.clone()));
+    }
+
+    let mut pv_bytes = part.size_bytes;
+
+    // Check if disk was expanded past the last partition and pvSize == Remaining.
+    let is_last_part = disk
+        .partitions
+        .iter()
+        .all(|other| other.end_lba <= part.end_lba);
+    let part_end_bytes = (part.end_lba + 1).saturating_mul(disk.sector_size);
+    let tail_free_bytes = disk.size_bytes.saturating_sub(part_end_bytes);
+
+    if is_last_part && lvm.pv_size == PvSize::Remaining && tail_free_bytes >= EXPAND_THRESHOLD_BYTES
+    {
+        actions.push(StorageAction::ExpandGptPartition {
+            disk: disk.path.clone(),
+            part_num: part.number,
+            part_path: part.path.clone(),
+            part_uuid: part.part_uuid.clone(),
+            name: if part.name.is_empty() {
+                lvm.pv_partition_name.clone()
+            } else {
+                part.name.clone()
+            },
+            type_guid: GPT_LVM_TYPE_GUID_STR.to_string(),
+            start_lba: part.start_lba,
+            vg_name: state
+                .pvs
+                .iter()
+                .find(|p| p.pv_name == part.path && !p.vg_name.is_empty())
+                .map(|p| p.vg_name.clone()),
+        });
+        actions.push(StorageAction::ResizePv {
+            device: part.path.clone(),
+        });
+        pv_bytes = part.size_bytes + tail_free_bytes.saturating_sub(2 * MIB);
+    }
+
+    let pv_registered = state.pvs.iter().any(|p| p.pv_name == part.path);
+    if !pv_registered && part.detected_fs.as_deref() != Some("lvm2_pv") {
+        actions.push(StorageAction::CreatePv {
+            device: part.path.clone(),
+        });
+    }
+
+    let vg_exists = state.vgs.iter().any(|v| v.vg_name == lvm.volume_group);
+    if !vg_exists {
+        actions.push(StorageAction::CreateVg {
+            vg_name: lvm.volume_group.clone(),
+            pv_device: part.path.clone(),
+        });
+    }
+
+    let vg_bytes = state
+        .vgs
+        .iter()
+        .find(|v| v.vg_name == lvm.volume_group)
+        .map(|v| v.vg_size_bytes.max(pv_bytes.saturating_sub(8 * MIB)))
+        .unwrap_or_else(|| pv_bytes.saturating_sub(8 * MIB));
+    Ok(vg_bytes)
+}
+
+fn plan_new_pv_partition(
+    disk: &DiskInfo,
+    lvm: &LvmSpec,
+    cursor: &DiskLayoutCursor,
+    actions: &mut Vec<StorageAction>,
+) -> Result<u64, StorageError> {
+    let part_num = cursor.next_part_num;
+    let part_path = partition_dev_path(&disk.name, part_num);
+    let (size_mib_opt, pv_bytes) = match lvm.pv_size {
+        PvSize::Remaining => {
+            let rem = disk.size_bytes.saturating_sub(cursor.allocated_bytes);
+            if rem < 32 * MIB {
+                return Err(StorageError::InsufficientSpace(
+                    disk.path.clone(),
+                    "less than 32 MiB remaining for LVM PV partition".to_string(),
+                ));
+            }
+            (None, rem)
+        }
+        PvSize::FixedMiB(m) => {
+            let needed = m * MIB;
+            if cursor.allocated_bytes + needed > disk.size_bytes {
+                return Err(StorageError::InsufficientSpace(
+                    disk.path.clone(),
+                    format!("not enough space for {m} MiB LVM PV partition"),
+                ));
+            }
+            (Some(m), needed)
+        }
+    };
+
+    actions.push(StorageAction::CreateGptPartition {
+        disk: disk.path.clone(),
+        part_num,
+        part_path: part_path.clone(),
+        name: lvm.pv_partition_name.clone(),
+        type_guid: GPT_LVM_TYPE_GUID_STR.to_string(),
+        size_mib: size_mib_opt,
+    });
+    actions.push(StorageAction::CreatePv {
+        device: part_path.clone(),
+    });
+    actions.push(StorageAction::CreateVg {
+        vg_name: lvm.volume_group.clone(),
+        pv_device: part_path,
+    });
+
+    Ok(pv_bytes.saturating_sub(8 * MIB))
+}
+
+fn plan_sized_lv(
+    vg_name: &str,
+    lv: &LvSpec,
+    existing_lv: Option<&LvInfo>,
+    target_mib: u64,
+    lv_shrink_actions: &mut Vec<StorageAction>,
+    lv_grow_or_create_actions: &mut Vec<StorageAction>,
+) -> Result<(), StorageError> {
+    let lv_path = format!("/dev/{vg_name}/{}", lv.name);
+    let target_bytes = target_mib * MIB;
+    if let Some(cur) = existing_lv {
+        let mut lv_ops = Vec::new();
+        reconcile_existing_lv(vg_name, lv, cur, target_bytes, &mut lv_ops)?;
+        let is_shrink = lv_ops.iter().any(|a| {
+            matches!(
+                a,
+                StorageAction::ShrinkFs { .. } | StorageAction::ShrinkLv { .. }
+            )
+        });
+        if is_shrink {
+            lv_shrink_actions.extend(lv_ops);
+        } else {
+            lv_grow_or_create_actions.extend(lv_ops);
+        }
+    } else {
+        lv_grow_or_create_actions.push(StorageAction::CreateLv {
+            vg_name: vg_name.to_string(),
+            lv_name: lv.name.clone(),
+            lv_path: lv_path.clone(),
+            size_mib: Some(target_mib),
+            percent_free: None,
+        });
+        if lv.filesystem != FsType::Raw {
+            lv_grow_or_create_actions.push(StorageAction::FormatFs {
+                device: lv_path,
+                filesystem: lv.filesystem,
+                label: lv.label.clone(),
+            });
+        }
+    }
+    Ok(())
+}
+
+struct PercentFreeContext<'a> {
+    vg_name: &'a str,
+    state: &'a StorageState,
+    estimated_vg_bytes: u64,
+    planned_fixed_bytes: u64,
+    vg_space_expanded: bool,
+}
+
+fn plan_percent_free_lv(
+    ctx: &PercentFreeContext<'_>,
+    lv: &LvSpec,
+    existing_lv: Option<&LvInfo>,
+    pct: u8,
+    lv_percent_free_actions: &mut Vec<StorageAction>,
+) -> Result<(), StorageError> {
+    let lv_path = format!("/dev/{}/{}", ctx.vg_name, lv.name);
+    if let Some(cur) = existing_lv {
+        let vg_free = ctx
+            .state
+            .vgs
+            .iter()
+            .find(|v| v.vg_name == ctx.vg_name)
+            .map(|v| v.vg_free_bytes)
+            .unwrap_or(0);
+        if lv.filesystem != FsType::Raw {
+            if let Some(sig) = &cur.detected_fs {
+                if sig != lv.filesystem.as_str() {
+                    return Err(StorageError::ExistingDataOnLv {
+                        lv_path,
+                        detected_fs: sig.clone(),
+                        expected_fs: lv.filesystem,
+                    });
+                }
+            }
+        }
+        if pct == 100
+            && (vg_free >= EXPAND_THRESHOLD_BYTES || ctx.vg_space_expanded)
+            && lv.resize_policy != ResizePolicy::Fixed
+        {
+            lv_percent_free_actions.push(StorageAction::ExtendLv {
+                vg_name: ctx.vg_name.to_string(),
+                lv_name: lv.name.clone(),
+                lv_path: lv_path.clone(),
+                target_mib: None,
+                fill_free: true,
+            });
+            if lv.filesystem != FsType::Raw {
+                if cur.detected_fs.as_deref() == Some(lv.filesystem.as_str())
+                    || cur.fs_probe_status == FsProbeStatus::LvInactive
+                {
+                    lv_percent_free_actions.push(StorageAction::GrowFs {
+                        device: lv_path,
+                        filesystem: lv.filesystem,
+                    });
+                } else if cur.fs_probe_status == FsProbeStatus::ProbedEmpty
+                    && cur.detected_fs.is_none()
+                {
+                    lv_percent_free_actions.push(StorageAction::FormatFs {
+                        device: lv_path,
+                        filesystem: lv.filesystem,
+                        label: lv.label.clone(),
+                    });
+                }
+            }
+        } else if lv.filesystem != FsType::Raw
+            && cur.fs_probe_status == FsProbeStatus::ProbedEmpty
+            && cur.detected_fs.is_none()
+        {
+            lv_percent_free_actions.push(StorageAction::FormatFs {
+                device: lv_path,
+                filesystem: lv.filesystem,
+                label: lv.label.clone(),
+            });
+        }
+        return Ok(());
+    }
+
+    if ctx.estimated_vg_bytes <= ctx.planned_fixed_bytes + 4 * MIB {
+        return Err(StorageError::InsufficientSpace(
+            ctx.vg_name.to_string(),
+            format!("no free VG extents left for %FREE LV '{}'", lv.name),
+        ));
+    }
+    lv_percent_free_actions.push(StorageAction::CreateLv {
+        vg_name: ctx.vg_name.to_string(),
+        lv_name: lv.name.clone(),
+        lv_path: lv_path.clone(),
+        size_mib: None,
+        percent_free: Some(pct),
+    });
+    if lv.filesystem != FsType::Raw {
+        lv_percent_free_actions.push(StorageAction::FormatFs {
+            device: lv_path,
+            filesystem: lv.filesystem,
+            label: lv.label.clone(),
+        });
+    }
+    Ok(())
+}
+
+fn plan_lvm_reconciliation(
+    target: &ValidatedTarget<'_>,
+    state: &StorageState,
+    lvm: &LvmSpec,
+    cursor: &DiskLayoutCursor,
+    actions: &mut Vec<StorageAction>,
+) -> Result<(), StorageError> {
+    if target.protected_vgs.contains(&lvm.volume_group) {
+        return Err(StorageError::ProtectedVg(lvm.volume_group.clone()));
+    }
+    if target
+        .protected_part_labels
+        .contains(&lvm.pv_partition_name)
+    {
+        return Err(StorageError::ProtectedPartition(
+            lvm.pv_partition_name.clone(),
+        ));
+    }
+
+    let existing_pv_part = find_and_validate_existing_pv(target.disk, state, lvm)?;
+    let estimated_vg_bytes = if let Some(part) = existing_pv_part {
+        plan_existing_pv_partition(target, state, lvm, part, actions)?
+    } else {
+        plan_new_pv_partition(target.disk, lvm, cursor, actions)?
+    };
+
+    // Plan fixed / %VG LVs first, then %FREE LVs last so free space is accurate.
+    // Emit shrink actions before create/extend actions so freed extents are
+    // immediately available to growing LVs within the same template apply.
+    let mut ordered_lvs: Vec<_> = lvm.logical_volumes.iter().collect();
+    ordered_lvs.sort_by_key(|lv| matches!(lv.size, SizeSpec::PercentFree(_)) as u8);
+
+    let mut planned_fixed_bytes: u64 = 0;
+    let mut lv_shrink_actions = Vec::new();
+    let mut lv_grow_or_create_actions = Vec::new();
+    let mut lv_percent_free_actions = Vec::new();
+
+    for lv in ordered_lvs {
+        let existing_lv = state
+            .lvs
+            .iter()
+            .find(|e| e.vg_name == lvm.volume_group && e.lv_name == lv.name);
+
+        match lv.size {
+            SizeSpec::FixedMiB(target_mib) => {
+                planned_fixed_bytes += target_mib * MIB;
+                plan_sized_lv(
+                    &lvm.volume_group,
+                    lv,
+                    existing_lv,
+                    target_mib,
+                    &mut lv_shrink_actions,
+                    &mut lv_grow_or_create_actions,
+                )?;
+            }
+            SizeSpec::PercentVg(pct) => {
+                let target_mib =
+                    ((estimated_vg_bytes as u128 * pct as u128 / 100) as u64 / MIB).max(4);
+                planned_fixed_bytes += target_mib * MIB;
+                plan_sized_lv(
+                    &lvm.volume_group,
+                    lv,
+                    existing_lv,
+                    target_mib,
+                    &mut lv_shrink_actions,
+                    &mut lv_grow_or_create_actions,
+                )?;
+            }
+            SizeSpec::PercentFree(pct) => {
+                let pf_ctx = PercentFreeContext {
+                    vg_name: &lvm.volume_group,
+                    state,
+                    estimated_vg_bytes,
+                    planned_fixed_bytes,
+                    vg_space_expanded: actions
+                        .iter()
+                        .any(|a| matches!(a, StorageAction::ResizePv { .. }))
+                        || !lv_shrink_actions.is_empty(),
+                };
+                plan_percent_free_lv(&pf_ctx, lv, existing_lv, pct, &mut lv_percent_free_actions)?;
+            }
+        }
+    }
+
+    actions.extend(lv_shrink_actions);
+    actions.extend(lv_grow_or_create_actions);
+    actions.extend(lv_percent_free_actions);
+    Ok(())
+}
+
+fn plan_os_positioning(
+    template: &StorageTemplate,
+    actions: &mut Vec<StorageAction>,
+) -> Result<(), StorageError> {
+    let Some(os_pos) = &template.spec.os_positioning else {
+        return Ok(());
+    };
+    if os_pos.mode != OsPositioningMode::KexecLvmRoot || os_pos.marker_files.is_empty() {
+        return Ok(());
+    }
+    let root_lv = os_pos
+        .root_lv
+        .as_deref()
+        .ok_or_else(|| StorageError::UnownedRootLv("<missing>".to_string()))?;
+    let lvm = template
+        .spec
+        .lvm
+        .as_ref()
+        .ok_or_else(|| StorageError::UnownedRootLv(root_lv.to_string()))?;
+
+    let stripped = root_lv.strip_prefix("/dev/").unwrap_or(root_lv);
+    let (vg, lv_name) = stripped
+        .split_once('/')
+        .ok_or_else(|| StorageError::UnownedRootLv(root_lv.to_string()))?;
+    if vg != lvm.volume_group || lv_name.contains('/') || lv_name.is_empty() {
+        return Err(StorageError::UnownedRootLv(root_lv.to_string()));
+    }
+    let lv_spec = lvm
+        .logical_volumes
+        .iter()
+        .find(|l| l.name == lv_name)
+        .ok_or_else(|| StorageError::UnownedRootLv(root_lv.to_string()))?;
+    if lv_spec.filesystem == FsType::Raw {
+        return Err(StorageError::UnownedRootLv(format!(
+            "{root_lv} (raw filesystem cannot be mounted)"
+        )));
+    }
+    actions.push(StorageAction::PositionOsFiles {
+        lv_path: format!("/dev/{vg}/{lv_name}"),
+        filesystem: lv_spec.filesystem,
+        files: os_pos.marker_files.clone(),
+    });
+    Ok(())
+}
+
+fn verify_esp_untouched(
+    esp: &GptPartInfo,
+    esp_before: &EspAttestation,
+    actions: &[StorageAction],
+) -> bool {
+    esp_before.is_attested()
         && !actions.iter().any(|a| match a {
             StorageAction::CreateGptPartition {
                 part_num,
@@ -905,8 +943,62 @@ pub fn plan_storage_with_policy(
             StorageAction::CreateLv { .. }
             | StorageAction::ExtendLv { .. }
             | StorageAction::ShrinkLv { .. } => false,
-        });
+        })
+}
 
+pub fn plan_storage_with_policy(
+    template: &StorageTemplate,
+    state: &StorageState,
+    policy: &StoragePolicy,
+) -> Result<StoragePlan, StorageError> {
+    let target = validate_target_and_esp(template, state, policy)?;
+    let disk = target.disk;
+
+    let mut actions = Vec::new();
+    let mut cursor = DiskLayoutCursor {
+        next_part_num: disk.partitions.iter().map(|p| p.number).max().unwrap_or(1) + 1,
+        allocated_bytes: disk.partitions.iter().map(|p| p.size_bytes).sum::<u64>() + 2 * MIB,
+    };
+
+    // 1) Reconcile explicit fixed GPT partitions (e.g., Talos META/STATE/EPHEMERAL)
+    plan_gpt_partitions(
+        disk,
+        template,
+        &target.protected_part_labels,
+        &mut cursor,
+        &mut actions,
+    )?;
+
+    // 2) Reconcile LVM PV / VG / LVs with strict disk -> PV -> VG -> LV ownership.
+    if let Some(lvm) = &template.spec.lvm {
+        plan_lvm_reconciliation(&target, state, lvm, &cursor, &mut actions)?;
+    }
+
+    // 3) Optional OS positioning step (strictly confined to an owned LV in the target VG)
+    plan_os_positioning(template, &mut actions)?;
+
+    let expanded_part_nums: BTreeSet<u32> = actions
+        .iter()
+        .filter_map(|a| match a {
+            StorageAction::ExpandGptPartition { part_num, .. } => Some(*part_num),
+            _ => None,
+        })
+        .collect();
+
+    let untouched_partitions: Vec<PartitionIdentitySnapshot> = disk
+        .partitions
+        .iter()
+        .filter(|p| !expanded_part_nums.contains(&p.number))
+        .map(|p| PartitionIdentitySnapshot {
+            number: p.number,
+            part_uuid: p.part_uuid.clone(),
+            type_guid: p.type_guid.clone(),
+            start_lba: p.start_lba,
+            end_lba: p.end_lba,
+        })
+        .collect();
+
+    let esp_untouched = verify_esp_untouched(target.esp, &target.esp_before, &actions);
     let state_digest = state.state_digest();
     let mut plan = StoragePlan {
         template_name: template.metadata.name.clone(),
@@ -915,8 +1007,8 @@ pub fn plan_storage_with_policy(
         disk_guid: disk.disk_guid.clone(),
         sector_size: disk.sector_size,
         target_vg: template.spec.lvm.as_ref().map(|l| l.volume_group.clone()),
-        esp_partition: esp.path.clone(),
-        esp_before,
+        esp_partition: target.esp.path.clone(),
+        esp_before: target.esp_before,
         esp_preserved: esp_untouched,
         untouched_partitions,
         already_converged: actions.is_empty(),
@@ -943,28 +1035,28 @@ pub fn compute_plan_digest(plan: &StoragePlan) -> String {
     out
 }
 
-#[allow(clippy::too_many_arguments)]
 fn reconcile_existing_lv(
     vg: &str,
-    lv: &str,
-    lv_path: &str,
-    current_bytes: u64,
+    lv: &LvSpec,
+    cur: &LvInfo,
     target_bytes: u64,
-    detected_fs: Option<&str>,
-    fs_probe_status: FsProbeStatus,
-    target_fs: FsType,
-    label: Option<String>,
-    policy: ResizePolicy,
     actions: &mut Vec<StorageAction>,
 ) -> Result<(), StorageError> {
+    let lv_path = format!("/dev/{vg}/{}", lv.name);
+    let current_bytes = cur.lv_size_bytes;
     let current_mib = current_bytes / MIB;
     let target_mib = target_bytes / MIB;
+    let detected_fs = cur.detected_fs.as_deref();
+    let fs_probe_status = cur.fs_probe_status;
+    let target_fs = lv.filesystem;
+    let label = lv.label.clone();
+    let policy = lv.resize_policy;
 
     if target_fs != FsType::Raw {
         if let Some(sig) = detected_fs {
             if sig != target_fs.as_str() {
                 return Err(StorageError::ExistingDataOnLv {
-                    lv_path: lv_path.to_string(),
+                    lv_path,
                     detected_fs: sig.to_string(),
                     expected_fs: target_fs,
                 });
@@ -976,15 +1068,15 @@ fn reconcile_existing_lv(
         if policy == ResizePolicy::Fixed {
             return Err(StorageError::ResizeForbidden {
                 vg: vg.to_string(),
-                lv: lv.to_string(),
+                lv: lv.name.clone(),
                 current_mib,
                 target_mib,
             });
         }
         actions.push(StorageAction::ExtendLv {
             vg_name: vg.to_string(),
-            lv_name: lv.to_string(),
-            lv_path: lv_path.to_string(),
+            lv_name: lv.name.clone(),
+            lv_path: lv_path.clone(),
             target_mib: Some(target_mib),
             fill_free: false,
         });
@@ -993,12 +1085,12 @@ fn reconcile_existing_lv(
                 || fs_probe_status == FsProbeStatus::LvInactive
             {
                 actions.push(StorageAction::GrowFs {
-                    device: lv_path.to_string(),
+                    device: lv_path,
                     filesystem: target_fs,
                 });
             } else if fs_probe_status == FsProbeStatus::ProbedEmpty && detected_fs.is_none() {
                 actions.push(StorageAction::FormatFs {
-                    device: lv_path.to_string(),
+                    device: lv_path,
                     filesystem: target_fs,
                     label,
                 });
@@ -1008,7 +1100,7 @@ fn reconcile_existing_lv(
         if target_fs == FsType::Xfs || detected_fs == Some("xfs") {
             return Err(StorageError::XfsCannotShrink {
                 vg: vg.to_string(),
-                lv: lv.to_string(),
+                lv: lv.name.clone(),
                 current_mib,
                 target_mib,
             });
@@ -1016,7 +1108,7 @@ fn reconcile_existing_lv(
         if policy != ResizePolicy::GrowAndShrink {
             return Err(StorageError::ShrinkNotPermitted {
                 vg: vg.to_string(),
-                lv: lv.to_string(),
+                lv: lv.name.clone(),
                 current_mib,
                 target_mib,
                 policy,
@@ -1027,7 +1119,7 @@ fn reconcile_existing_lv(
                 if detected_fs == Some("ext4") && fs_probe_status == FsProbeStatus::Probed {
                     // Safety invariant: always shrink the filesystem BEFORE lvreduce!
                     actions.push(StorageAction::ShrinkFs {
-                        device: lv_path.to_string(),
+                        device: lv_path.clone(),
                         filesystem: FsType::Ext4,
                         target_mib,
                     });
@@ -1035,7 +1127,7 @@ fn reconcile_existing_lv(
                 } else {
                     return Err(StorageError::UnverifiedFsShrink {
                         vg: vg.to_string(),
-                        lv: lv.to_string(),
+                        lv: lv.name.clone(),
                         reason: format!(
                             "expected probed ext4 signature before shrink, observed fs={detected_fs:?} probe={fs_probe_status:?}"
                         ),
@@ -1048,7 +1140,7 @@ fn reconcile_existing_lv(
                 } else {
                     return Err(StorageError::UnverifiedFsShrink {
                         vg: vg.to_string(),
-                        lv: lv.to_string(),
+                        lv: lv.name.clone(),
                         reason: format!(
                             "raw LV shrink requires empty probed device, observed fs={detected_fs:?} probe={fs_probe_status:?}"
                         ),
@@ -1059,8 +1151,8 @@ fn reconcile_existing_lv(
         };
         actions.push(StorageAction::ShrinkLv {
             vg_name: vg.to_string(),
-            lv_name: lv.to_string(),
-            lv_path: lv_path.to_string(),
+            lv_name: lv.name.clone(),
+            lv_path,
             target_mib,
             allow_raw_shrink,
         });
@@ -1069,7 +1161,7 @@ fn reconcile_existing_lv(
         && detected_fs.is_none()
     {
         actions.push(StorageAction::FormatFs {
-            device: lv_path.to_string(),
+            device: lv_path,
             filesystem: target_fs,
             label,
         });

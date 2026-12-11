@@ -323,12 +323,10 @@ fn read_regular_file_bytes(path: &Path) -> Result<Vec<u8>, BootstrapInstallError
 /// Read and SHA-256 hash all required and opted-in bootstrap assets from a
 /// mounted source USB ESP directory (`esp_root`), plus synthesize
 /// `liferaft/config.env`.
-pub fn collect_source_assets_from_dir(
+fn collect_uefi_boot_assets(
     esp_root: &Path,
-    req: &BootstrapInstallRequest,
-) -> Result<CollectedBootstrapAssets, BootstrapInstallError> {
-    let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
-
+    files: &mut BTreeMap<String, Vec<u8>>,
+) -> Result<(), BootstrapInstallError> {
     // 1) UEFI fallback bootloader (BOOTX64.EFI / BOOTAA64.EFI)
     let mut found_boot_efi = false;
     for boot_name in ["BOOTX64.EFI", "BOOTAA64.EFI"] {
@@ -370,13 +368,11 @@ pub fn collect_source_assets_from_dir(
             efi_linux_dir.display()
         ))
     })?;
-    let mut uki_names: Vec<String> = Vec::new();
-    for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().to_string();
-        if name.starts_with("liferaft-") && name.ends_with(".efi") {
-            uki_names.push(name);
-        }
-    }
+    let mut uki_names: Vec<String> = entries
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().to_string())
+        .filter(|name| name.starts_with("liferaft-") && name.ends_with(".efi"))
+        .collect();
     uki_names.sort();
     if uki_names.is_empty() {
         return Err(BootstrapInstallError::VerificationFailed(format!(
@@ -404,162 +400,196 @@ pub fn collect_source_assets_from_dir(
         b"default liferaft-*.efi\ntimeout 0\nconsole-mode keep\n".to_vec()
     };
     files.insert(loader_conf_rel, loader_bytes);
+    Ok(())
+}
 
-    // 5) Synthesized /liferaft/config.env
-    let config_env = synthesize_config_env(&req.config_overrides)?;
-    files.insert("liferaft/config.env".to_string(), config_env.into_bytes());
-
-    // 6) Optional /liferaft/pki/{ca.crt,node.crt,node.key} (fail closed on partial bundle)
-    let mut pki_present = false;
-    if req.copy_pki {
-        let pki_dir = esp_root.join("liferaft/pki");
-        if pki_dir.exists() {
-            let ca_path = if pki_dir.join("ca.crt").exists() {
-                Some(pki_dir.join("ca.crt"))
-            } else if pki_dir.join("ca.pem").exists() {
-                Some(pki_dir.join("ca.pem"))
-            } else {
-                None
-            };
-            let cert_path = pki_dir.join("node.crt");
-            let key_path = pki_dir.join("node.key");
-            let has_any = ca_path.is_some() || cert_path.exists() || key_path.exists();
-            if has_any {
-                let ca_path = ca_path.ok_or_else(|| {
-                    BootstrapInstallError::VerificationFailed(
-                        "partial PKI bundle on source USB ESP: missing ca.crt/ca.pem".to_string(),
-                    )
-                })?;
-                if !cert_path.exists() || !key_path.exists() {
-                    return Err(BootstrapInstallError::VerificationFailed(
-                        "partial PKI bundle on source USB ESP: missing node.crt or node.key"
-                            .to_string(),
-                    ));
-                }
-                let ca_bytes = read_regular_file_bytes(&ca_path)?;
-                let cert_bytes = read_regular_file_bytes(&cert_path)?;
-                let key_bytes = read_regular_file_bytes(&key_path)?;
-                if ca_bytes.is_empty() || cert_bytes.is_empty() || key_bytes.is_empty() {
-                    return Err(BootstrapInstallError::VerificationFailed(
-                        "empty PKI file on source USB ESP".to_string(),
-                    ));
-                }
-                files.insert("liferaft/pki/ca.crt".to_string(), ca_bytes);
-                files.insert("liferaft/pki/node.crt".to_string(), cert_bytes);
-                files.insert("liferaft/pki/node.key".to_string(), key_bytes);
-                pki_present = true;
-            }
-        }
+fn collect_optional_pki(
+    esp_root: &Path,
+    files: &mut BTreeMap<String, Vec<u8>>,
+) -> Result<bool, BootstrapInstallError> {
+    let pki_dir = esp_root.join("liferaft/pki");
+    if !pki_dir.exists() {
+        return Ok(false);
     }
-
-    // 7) Optional Wi-Fi credentials (opt-in)
-    let mut wifi_present = false;
-    if req.copy_wifi {
-        for rel in ["liferaft/wifi.env", "liferaft/wpa_supplicant.conf"] {
-            let p = esp_root.join(rel);
-            if p.exists() {
-                let bytes = read_regular_file_bytes(&p)?;
-                if !bytes.is_empty() {
-                    files.insert(rel.to_string(), bytes);
-                    wifi_present = true;
-                }
-            }
-        }
+    let ca_path = if pki_dir.join("ca.crt").exists() {
+        Some(pki_dir.join("ca.crt"))
+    } else if pki_dir.join("ca.pem").exists() {
+        Some(pki_dir.join("ca.pem"))
+    } else {
+        None
+    };
+    let cert_path = pki_dir.join("node.crt");
+    let key_path = pki_dir.join("node.key");
+    if ca_path.is_none() && !cert_path.exists() && !key_path.exists() {
+        return Ok(false);
     }
+    let ca_path = ca_path.ok_or_else(|| {
+        BootstrapInstallError::VerificationFailed(
+            "partial PKI bundle on source USB ESP: missing ca.crt/ca.pem".to_string(),
+        )
+    })?;
+    if !cert_path.exists() || !key_path.exists() {
+        return Err(BootstrapInstallError::VerificationFailed(
+            "partial PKI bundle on source USB ESP: missing node.crt or node.key".to_string(),
+        ));
+    }
+    let ca_bytes = read_regular_file_bytes(&ca_path)?;
+    let cert_bytes = read_regular_file_bytes(&cert_path)?;
+    let key_bytes = read_regular_file_bytes(&key_path)?;
+    if ca_bytes.is_empty() || cert_bytes.is_empty() || key_bytes.is_empty() {
+        return Err(BootstrapInstallError::VerificationFailed(
+            "empty PKI file on source USB ESP".to_string(),
+        ));
+    }
+    files.insert("liferaft/pki/ca.crt".to_string(), ca_bytes);
+    files.insert("liferaft/pki/node.crt".to_string(), cert_bytes);
+    files.insert("liferaft/pki/node.key".to_string(), key_bytes);
+    Ok(true)
+}
 
-    // 8) Optional SSH authorized_keys (opt-in)
-    let mut authorized_keys_present = false;
-    if req.copy_authorized_keys {
-        let rel = "liferaft/authorized_keys";
+fn collect_optional_wifi(
+    esp_root: &Path,
+    files: &mut BTreeMap<String, Vec<u8>>,
+) -> Result<bool, BootstrapInstallError> {
+    let mut present = false;
+    for rel in ["liferaft/wifi.env", "liferaft/wpa_supplicant.conf"] {
         let p = esp_root.join(rel);
         if p.exists() {
             let bytes = read_regular_file_bytes(&p)?;
             if !bytes.is_empty() {
                 files.insert(rel.to_string(), bytes);
-                authorized_keys_present = true;
+                present = true;
             }
         }
     }
+    Ok(present)
+}
 
-    // 9) Optional Raspberry Pi 5 board firmware files on ESP root
+fn collect_optional_authorized_keys(
+    esp_root: &Path,
+    files: &mut BTreeMap<String, Vec<u8>>,
+) -> Result<bool, BootstrapInstallError> {
+    let rel = "liferaft/authorized_keys";
+    let p = esp_root.join(rel);
+    if !p.exists() {
+        return Ok(false);
+    }
+    let bytes = read_regular_file_bytes(&p)?;
+    if bytes.is_empty() {
+        return Ok(false);
+    }
+    files.insert(rel.to_string(), bytes);
+    Ok(true)
+}
+
+fn collect_optional_board_firmware(
+    esp_root: &Path,
+    files: &mut BTreeMap<String, Vec<u8>>,
+) -> Result<bool, BootstrapInstallError> {
+    // Optional Raspberry Pi 5 board firmware files on ESP root
     // (config.txt, u-boot.bin, bcm2712*.dtb / *.dtb, overlays/*.dtbo + overlay_map.dtb)
     // so NVMe Partition 1 can cold-boot directly without the microSD card inserted.
-    let mut board_firmware_present = false;
     let config_txt_path = esp_root.join("config.txt");
     let uboot_bin_path = esp_root.join("u-boot.bin");
-    if config_txt_path.exists() || uboot_bin_path.exists() {
-        if !config_txt_path.exists() || !uboot_bin_path.exists() {
-            return Err(BootstrapInstallError::VerificationFailed(
-                "partial board firmware bundle on source ESP: both config.txt and u-boot.bin are required"
-                    .to_string(),
-            ));
-        }
-        for rel in ["config.txt", "u-boot.bin"] {
-            let bytes = read_regular_file_bytes(&esp_root.join(rel))?;
-            if bytes.is_empty() {
-                return Err(BootstrapInstallError::VerificationFailed(format!(
-                    "source board firmware file {rel} is empty"
-                )));
-            }
-            files.insert(rel.to_string(), bytes);
-        }
-
-        let root_entries = std::fs::read_dir(esp_root).map_err(|e| {
-            BootstrapInstallError::ExecutionFailed(format!(
-                "failed to list source ESP root {}: {e}",
-                esp_root.display()
-            ))
-        })?;
-        let mut dtb_names: Vec<String> = Vec::new();
-        for entry in root_entries.flatten() {
-            let name = entry.file_name().to_string_lossy().to_string();
-            if name.ends_with(".dtb") {
-                dtb_names.push(name);
-            }
-        }
-        dtb_names.sort();
-        if dtb_names.is_empty() {
+    if !config_txt_path.exists() && !uboot_bin_path.exists() {
+        return Ok(false);
+    }
+    if !config_txt_path.exists() || !uboot_bin_path.exists() {
+        return Err(BootstrapInstallError::VerificationFailed(
+            "partial board firmware bundle on source ESP: both config.txt and u-boot.bin are required"
+                .to_string(),
+        ));
+    }
+    for rel in ["config.txt", "u-boot.bin"] {
+        let bytes = read_regular_file_bytes(&esp_root.join(rel))?;
+        if bytes.is_empty() {
             return Err(BootstrapInstallError::VerificationFailed(format!(
-                "source board firmware ESP {} contains config.txt + u-boot.bin but no *.dtb files",
-                esp_root.display()
+                "source board firmware file {rel} is empty"
             )));
         }
-        for name in dtb_names {
-            let bytes = read_regular_file_bytes(&esp_root.join(&name))?;
-            if bytes.is_empty() {
-                return Err(BootstrapInstallError::VerificationFailed(format!(
-                    "source DTB {name} is empty"
-                )));
-            }
-            files.insert(name, bytes);
-        }
-
-        let overlays_dir = esp_root.join("overlays");
-        if overlays_dir.is_dir() {
-            let overlay_entries = std::fs::read_dir(&overlays_dir).map_err(|e| {
-                BootstrapInstallError::ExecutionFailed(format!(
-                    "failed to list overlays dir {}: {e}",
-                    overlays_dir.display()
-                ))
-            })?;
-            let mut overlay_names: Vec<String> = Vec::new();
-            for entry in overlay_entries.flatten() {
-                let name = entry.file_name().to_string_lossy().to_string();
-                if name.ends_with(".dtbo") || name == "overlay_map.dtb" {
-                    overlay_names.push(name);
-                }
-            }
-            overlay_names.sort();
-            for name in overlay_names {
-                let rel = format!("overlays/{name}");
-                let bytes = read_regular_file_bytes(&esp_root.join(&rel))?;
-                if !bytes.is_empty() {
-                    files.insert(rel, bytes);
-                }
-            }
-        }
-        board_firmware_present = true;
+        files.insert(rel.to_string(), bytes);
     }
+
+    let root_entries = std::fs::read_dir(esp_root).map_err(|e| {
+        BootstrapInstallError::ExecutionFailed(format!(
+            "failed to list source ESP root {}: {e}",
+            esp_root.display()
+        ))
+    })?;
+    let mut dtb_names: Vec<String> = root_entries
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().to_string())
+        .filter(|name| name.ends_with(".dtb"))
+        .collect();
+    dtb_names.sort();
+    if dtb_names.is_empty() {
+        return Err(BootstrapInstallError::VerificationFailed(format!(
+            "source board firmware ESP {} contains config.txt + u-boot.bin but no *.dtb files",
+            esp_root.display()
+        )));
+    }
+    for name in dtb_names {
+        let bytes = read_regular_file_bytes(&esp_root.join(&name))?;
+        if bytes.is_empty() {
+            return Err(BootstrapInstallError::VerificationFailed(format!(
+                "source DTB {name} is empty"
+            )));
+        }
+        files.insert(name, bytes);
+    }
+
+    let overlays_dir = esp_root.join("overlays");
+    if overlays_dir.is_dir() {
+        let overlay_entries = std::fs::read_dir(&overlays_dir).map_err(|e| {
+            BootstrapInstallError::ExecutionFailed(format!(
+                "failed to list overlays dir {}: {e}",
+                overlays_dir.display()
+            ))
+        })?;
+        let mut overlay_names: Vec<String> = overlay_entries
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().to_string())
+            .filter(|name| name.ends_with(".dtbo") || name == "overlay_map.dtb")
+            .collect();
+        overlay_names.sort();
+        for name in overlay_names {
+            let rel = format!("overlays/{name}");
+            let bytes = read_regular_file_bytes(&esp_root.join(&rel))?;
+            if !bytes.is_empty() {
+                files.insert(rel, bytes);
+            }
+        }
+    }
+    Ok(true)
+}
+
+pub fn collect_source_assets_from_dir(
+    esp_root: &Path,
+    req: &BootstrapInstallRequest,
+) -> Result<CollectedBootstrapAssets, BootstrapInstallError> {
+    let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+
+    collect_uefi_boot_assets(esp_root, &mut files)?;
+
+    let config_env = synthesize_config_env(&req.config_overrides)?;
+    files.insert("liferaft/config.env".to_string(), config_env.into_bytes());
+
+    let pki_present = if req.copy_pki {
+        collect_optional_pki(esp_root, &mut files)?
+    } else {
+        false
+    };
+    let wifi_present = if req.copy_wifi {
+        collect_optional_wifi(esp_root, &mut files)?
+    } else {
+        false
+    };
+    let authorized_keys_present = if req.copy_authorized_keys {
+        collect_optional_authorized_keys(esp_root, &mut files)?
+    } else {
+        false
+    };
+    let board_firmware_present = collect_optional_board_firmware(esp_root, &mut files)?;
 
     let digests = files
         .iter()
