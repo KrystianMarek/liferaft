@@ -13,6 +13,13 @@ Timeline: `grep "^## \[" doc/log.md | head`.
 
 ---
 
+## [2026-12-11] progress | Verified combined live `ttyAMA0` console + Talos `rpi5-worker-01` boot in Run #8C-2 (`liferaft-rpi5-talos-kexec-console`)
+
+- Closed `liferaft-rpi5-talos-kexec-console` after Run #8C-2 verified both a live GPIO 14/15 `ttyAMA0` console (+786 lines streaming in `minicom` through `machine is running and ready`) and Talos v1.14.7 `rpi5-worker-01` (`192.168.10.127:50000`, `kubelet` healthy) in the same boot with unpatched 85,275-byte Talos `board.dtb` and conflicting `console=ttyAMA10,115200 console=ttyAMA0,115200` cmdline; updated [doc/development/2026-12-10-rpi5-talos-kexec-investigation.md](development/2026-12-10-rpi5-talos-kexec-investigation.md):
+  - Extended `patch_rp1_uart_for_upstream_sbsa` (`crates/liferaft-core/src/fdt.rs`, scoped to `rp1_nexus`) to rewrite `arm,pl011-axi` and `arm,pl011` in addition to `arm,primecell` to `arm,sbsa-uart` (`current-speed = <115200>`), fixing unpatched Talos `bcm2712-rpi-5-b.dtb`.
+  - Updated `adjust_cmdline_for_dtb` (`crates/liferaft-core/src/kexec.rs`) to automatically drop earlier conflicting `console=ttyAMA*` tokens (e.g. `console=ttyAMA10,115200`) and append `clk_ignore_unused` whenever `has_enabled_rp1_sbsa_uart()` is true and `console=ttyAMA0*` is the last `ttyAMA*` console.
+  - Built & deployed `build/aarch64/liferaft-rpi5-dev.efi` (`3f85fa9f...`) to all 3 NVMe ESP paths; `make lint` and `make test-unit` (91/91 tests) pass.
+
 ## [2026-12-11] progress | Resolved RPi 5 `arm64` `kexec` -> Talos v1.14.7 (`6.18.65-talos`) end-to-end (`liferaft-rpi5-talos-kexec`)
 
 - Completed `liferaft-rpi5-talos-kexec` (`-pcie-rp1`, `-console`, `-cleanup`) on physical 16 GiB Raspberry Pi 5 hardware; updated [doc/development/2026-12-10-rpi5-talos-kexec-investigation.md](development/2026-12-10-rpi5-talos-kexec-investigation.md) with Runs #6–#8B:

@@ -470,24 +470,54 @@ pub fn build_arm64_kexec_trampoline(kernel_entry: u64, dtb_phys: u64) -> [u8; 48
     out
 }
 
-/// Append `clk_ignore_unused` when booting an FDT whose RP1 UART was bound via
-/// `arm,sbsa-uart` and the target cmdline selects `console=ttyAMA0`, so Linux's
-/// `clk_disable_unused()` does not gate `RP1_CLK_UART` before userspace starts.
+fn is_console_ttyama0(tok: &str) -> bool {
+    tok == "console=ttyAMA0" || tok.starts_with("console=ttyAMA0,")
+}
+
+fn is_console_ttyama(tok: &str) -> bool {
+    tok.starts_with("console=ttyAMA")
+}
+
+/// Adjust the kernel command line for an FDT whose RP1 UART was bound via
+/// `arm,sbsa-uart` when `console=ttyAMA0` is the preferred `ttyAMA*` console:
+///
+/// 1. Drop earlier conflicting `console=ttyAMA*` tokens (such as
+///    `console=ttyAMA10,115200`). Upstream `amba-pl011.c` shares a single global
+///    `struct console amba_console` (`drivers/tty/serial/serial_core.c:2608`),
+///    so an early-probing BCM2712 `ttyAMA10` permanently blocks the late-probing
+///    RP1 `ttyAMA0` from ever registering as a kernel console.
+/// 2. Append `clk_ignore_unused` if absent, because `sbsa_uart_probe()` does not
+///    acquire DT clocks and `clk_disable_unused()` would otherwise gate
+///    `RP1_CLK_UART` before userspace starts.
 pub fn adjust_cmdline_for_dtb(cmdline: &str, dtb_bytes: &[u8]) -> String {
-    let uses_ttyama0 = cmdline
-        .split_whitespace()
-        .any(|tok| tok == "console=ttyAMA0" || tok.starts_with("console=ttyAMA0,"));
-    let has_clk_ignore = cmdline
-        .split_whitespace()
-        .any(|tok| tok == "clk_ignore_unused");
-    if uses_ttyama0 && !has_clk_ignore && crate::fdt::has_enabled_rp1_sbsa_uart(dtb_bytes) {
-        if cmdline.is_empty() {
-            "clk_ignore_unused".to_string()
-        } else {
-            format!("{cmdline} clk_ignore_unused")
+    let tokens: Vec<&str> = cmdline.split_whitespace().collect();
+    let last_ttyama = tokens.iter().copied().rev().find(|t| is_console_ttyama(t));
+    if !last_ttyama.is_some_and(is_console_ttyama0)
+        || !crate::fdt::has_enabled_rp1_sbsa_uart(dtb_bytes)
+    {
+        return cmdline.to_string();
+    }
+
+    let mut out: Vec<&str> = Vec::with_capacity(tokens.len() + 1);
+    let mut has_clk_ignore = false;
+    let mut dropped_conflicting = false;
+    for tok in tokens {
+        if is_console_ttyama(tok) && !is_console_ttyama0(tok) {
+            dropped_conflicting = true;
+            continue;
         }
-    } else {
+        if tok == "clk_ignore_unused" {
+            has_clk_ignore = true;
+        }
+        out.push(tok);
+    }
+    if !has_clk_ignore {
+        out.push("clk_ignore_unused");
+    }
+    if !dropped_conflicting && has_clk_ignore {
         cmdline.to_string()
+    } else {
+        out.join(" ")
     }
 }
 
@@ -537,7 +567,7 @@ pub fn kexec_load_with_dtb_and_boot(
     let effective_cmdline = adjust_cmdline_for_dtb(cmdline, &merged_dtb);
     if effective_cmdline != cmdline {
         println!(
-            "[LIFERAFT] CMDLINE_ADJUSTED appended clk_ignore_unused for RP1 arm,sbsa-uart ttyAMA0 console"
+            "[LIFERAFT] CMDLINE_ADJUSTED rp1_sbsa_ttyama0 effective_cmdline={effective_cmdline}"
         );
     }
 
@@ -1057,15 +1087,30 @@ mod tests {
             adjust_cmdline_for_dtb("console=tty0 console=ttyAMA0,115200 pti=on", &dtb),
             "console=tty0 console=ttyAMA0,115200 pti=on clk_ignore_unused"
         );
+        // Drops earlier conflicting ttyAMA10 when ttyAMA0 is the preferred (last) ttyAMA console.
+        assert_eq!(
+            adjust_cmdline_for_dtb(
+                "console=tty0 console=ttyAMA10,115200 console=ttyAMA0,115200 pti=on",
+                &dtb
+            ),
+            "console=tty0 console=ttyAMA0,115200 pti=on clk_ignore_unused"
+        );
         // Does not duplicate when already present.
         assert_eq!(
             adjust_cmdline_for_dtb("console=ttyAMA0,115200 clk_ignore_unused", &dtb),
             "console=ttyAMA0,115200 clk_ignore_unused"
         );
-        // Untouched when ttyAMA0 is not requested.
+        // Untouched when ttyAMA10 is requested alone or listed after ttyAMA0.
         assert_eq!(
             adjust_cmdline_for_dtb("console=ttyAMA10,115200 pti=on", &dtb),
             "console=ttyAMA10,115200 pti=on"
+        );
+        assert_eq!(
+            adjust_cmdline_for_dtb(
+                "console=ttyAMA0,115200 console=ttyAMA10,115200 pti=on",
+                &dtb
+            ),
+            "console=ttyAMA0,115200 console=ttyAMA10,115200 pti=on"
         );
     }
 }

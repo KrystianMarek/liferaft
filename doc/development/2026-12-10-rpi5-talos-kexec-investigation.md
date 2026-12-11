@@ -138,12 +138,36 @@
   - Talos v1.14.7 (`6.18.65-talos`) booted cleanly via `kexec`, pulled its machine config from Tootles (`192.168.10.244:7080`), and came up live as `rpi5-worker-01`.
   - **Console note (confirms F5):** Because Tinkerbell's `manifest.json` cmdline included both `console=ttyAMA10,115200` and `console=ttyAMA0,115200`, `ttyAMA10` claimed `amba_console` first (`serial_core.c:2608`), leaving GPIO 14/15 (`ttyAMA0`) quiet after `Bye!`. Dropping `console=ttyAMA10,115200` (as proven in Run #8A) restores full live `ttyAMA0` output.
 
+### Run #8C & Run #8C-2 — Combined live `ttyAMA0` console + Talos `rpi5-worker-01` in the same boot
+
+- **Date:** 2026-12-11
+- **Goal:** Verify both a live GPIO 14/15 `ttyAMA0` console in `minicom` (`tmux 0:1.1`) and a fully booted Talos `rpi5-worker-01` (`192.168.10.127:50000`) in the **same** boot, even when the iPXE cmdline contains conflicting `console=ttyAMA10,115200 console=ttyAMA0,115200` and uses `t14`'s newly published unpatched Talos `bcm2712-rpi-5-b.dtb` (85,275 bytes).
+- **Run #8C (`liferaft-rpi5-dev.efi` `7cd315bd...`, `kexec.rs` `amba_console` fix only):**
+  - Caught a real DTB compatibility gap: `t14`'s unpatched Talos `board.dtb` (85,275 bytes) declares RP1 `serial@30000` with `compatible = "arm,pl011-axi"` only (without `"arm,primecell"`) and `status = "disabled"`. Step 6 propagated `status = "okay"` from `/sys/firmware/fdt`, creating `/sys/bus/platform/devices/1f00030000.serial`, while `1f000d0000.gpio` bound to `pinctrl-rp1` and `sbsa-uart` was loaded — but `patch_rp1_uart_for_upstream_sbsa` only checked `"arm,primecell"`, so `1f00030000.serial` remained unbound and `adjust_cmdline_for_dtb` did not fire.
+- **Fix (`crates/liferaft-core/src/fdt.rs` + `crates/liferaft-core/src/kexec.rs`):**
+  - Scoped `patch_rp1_uart_for_upstream_sbsa` strictly under `rp1_nexus` and matched `"arm,primecell"`, `"arm,pl011-axi"`, or `"arm,pl011"` -> `"arm,sbsa-uart"` with `current-speed = <115200>`.
+  - Updated `adjust_cmdline_for_dtb` so that when `has_enabled_rp1_sbsa_uart()` is true and `console=ttyAMA0*` is the last (preferred) `console=ttyAMA*` token, `liferaft` drops earlier conflicting `console=ttyAMA*` tokens (such as `console=ttyAMA10,115200`) and appends `clk_ignore_unused`.
+  - Verified `cargo fmt --all && make lint && make test-unit` (91/91 tests pass), rebuilt `build/aarch64/liferaft-rpi5-dev.efi` (`3f85fa9fc58da60c53fdda5a2e1542e3b45be0003c4cf29438e59665cb714e8b`), and deployed to all 3 NVMe ESP paths.
+- **Run #8C-2 (`3f85fa9f...` + `run8b.ipxe` with conflicting `console=ttyAMA10,115200 console=ttyAMA0,115200` + unpatched 85,275-byte `board.dtb`):**
+  - **SUCCESS (`build/rpi5-serial.log:42250-43036`, +786 lines live in `minicom`):**
+    - `[LIFERAFT] FDT_MERGED target_dtb_bytes=85275 live_fdt_bytes=80332 merged_dtb_bytes=81591`
+    - `[LIFERAFT] CMDLINE_ADJUSTED rp1_sbsa_ttyama0 effective_cmdline=... console=tty0 console=ttyAMA0,115200 ... pti=on ... rdinit=/liferaft-preinit clk_ignore_unused`
+    - `[    0.000000] Linux version 6.18.65-talos ...`
+    - `[    0.763734] 1f00030000.serial: ttyAMA0 at MMIO 0x1f00030000 (irq = 115, base_baud = 0) is a SBSA`
+    - `[    0.763800] printk: console [ttyAMA0] enabled`
+    - `[    0.855181] Run /liferaft-preinit as init process` -> `PEFILE: Unsigned PE binary` (crash UKI loaded)
+    - `[    2.572433] [talos] task enforceKSPPRequirements (1/1): done, 137.404426ms`
+    - `[   14.928058] [talos] boot sequence: done: 11.030802734s`
+    - `[   16.027158] [talos] service[kubelet](Running): Health check successful`
+    - `[   16.454984] [talos] machine is running and ready`
+  - **Verified via `talosctl` against `192.168.10.127:50000`:** `Talos v1.14.7` (`linux/arm64`), `/sys/bus/platform/devices/1f00030000.serial/driver -> sbsa-uart`, `/proc/cmdline` has `console=tty0 console=ttyAMA0,115200 ... clk_ignore_unused` (no `ttyAMA10`).
+
 ---
 
 ## Required Changes in `home-lab` (`t14`)
 
 1. **Required (`pti=on`):** Add `pti=on` to the RPi 5 Talos v1.14.7 Tinkerbell iPXE kernel cmdline alongside `slab_nomerge`. Without `pti=on`, Talos `enforceKSPPRequirements` fails `initialize sequence` at `t = 2.07s` even on `arm64`.
-2. **For GPIO 14/15 serial console (`ttyAMA0`):** Remove `console=ttyAMA10,115200` and keep `console=tty0 console=ttyAMA0,115200` (Linux `amba_console` only supports one `ttyAMA*` instance at a time; `liferaft` handles the RP1 `arm,sbsa-uart` DT rewrite and `clk_ignore_unused` automatically).
+2. **Recommended for GPIO 14/15 serial console (`ttyAMA0`):** Keep `console=tty0 console=ttyAMA0,115200` (and drop `console=ttyAMA10,115200`). `liferaft` now also resolves both unpatched `arm,pl011-axi` RP1 DTBs and conflicting earlier `console=ttyAMA10*` tokens automatically when `console=ttyAMA0*` is the preferred `ttyAMA*` console.
 
 ---
 

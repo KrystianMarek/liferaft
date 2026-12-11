@@ -506,13 +506,21 @@ fn prop_contains_nul_str(prop: &[u8], needle: &[u8]) -> bool {
 /// uses `devm_ioremap_resource() -> __request_region()` (descending cleanly
 /// into PCI BAR1), uses 32-bit MMIO (`vendor_sbsa.access_32b = true`), and
 /// registers `ttyAMA0` via the `serial0` DT alias.
-fn patch_rp1_uart_for_upstream_sbsa(node: &mut FdtNode, target_name: &str) -> usize {
+fn patch_rp1_uart_for_upstream_sbsa(
+    node: &mut FdtNode,
+    target_name: &str,
+    under_rp1_nexus: bool,
+) -> usize {
+    let in_nexus = under_rp1_nexus || node.name == "rp1_nexus";
     let mut updated = 0;
-    if node.name == target_name
+    if in_nexus
+        && node.name == target_name
         && is_status_okay(node)
-        && node
-            .prop("compatible")
-            .is_some_and(|c| prop_contains_nul_str(c, b"arm,primecell"))
+        && node.prop("compatible").is_some_and(|c| {
+            prop_contains_nul_str(c, b"arm,primecell")
+                || prop_contains_nul_str(c, b"arm,pl011-axi")
+                || prop_contains_nul_str(c, b"arm,pl011")
+        })
     {
         node.set_prop("compatible", b"arm,sbsa-uart\0".to_vec());
         if node.prop("current-speed").is_none() {
@@ -522,7 +530,7 @@ fn patch_rp1_uart_for_upstream_sbsa(node: &mut FdtNode, target_name: &str) -> us
         updated += 1;
     }
     for child in &mut node.children {
-        updated += patch_rp1_uart_for_upstream_sbsa(child, target_name);
+        updated += patch_rp1_uart_for_upstream_sbsa(child, target_name, in_nexus);
     }
     updated
 }
@@ -742,7 +750,7 @@ pub fn merge_live_board_fdt(target_dtb: &[u8], live_fdt: &[u8]) -> Result<Vec<u8
     for serial_name in enabled_serial {
         set_status_okay_by_name(&mut target.root, &serial_name);
         if has_rp1_nexus {
-            patch_rp1_uart_for_upstream_sbsa(&mut target.root, &serial_name);
+            patch_rp1_uart_for_upstream_sbsa(&mut target.root, &serial_name, false);
         }
     }
 
@@ -1071,6 +1079,53 @@ mod tests {
             Some([0x88u8, 0xa2, 0x9e, 0x87, 0x90, 0x35].as_slice())
         );
         let uart0 = rp1.child("serial@30000").unwrap();
+        assert_eq!(uart0.prop("status"), Some(b"okay\0".as_slice()));
+        assert_eq!(
+            uart0.prop("compatible"),
+            Some(b"arm,sbsa-uart\0".as_slice())
+        );
+        assert_eq!(
+            uart0.prop("current-speed"),
+            Some(115_200u32.to_be_bytes().as_slice())
+        );
+        assert!(uart0.prop("arm,primecell-periphid").is_none());
+    }
+
+    #[test]
+    fn patches_rp1_pl011_axi_only_uart_to_sbsa_under_rp1_nexus() {
+        let mut target = sample_target_fdt();
+        // Match unpatched Talos/RPi bcm2712-rpi-5-b.dtb: compatible = "arm,pl011-axi" only.
+        let uart = target
+            .root
+            .child_mut("axi")
+            .unwrap()
+            .child_mut("pcie@1000120000")
+            .unwrap()
+            .child_mut("rp1_nexus")
+            .unwrap()
+            .child_mut("rp1")
+            .unwrap()
+            .child_mut("serial@30000")
+            .unwrap();
+        uart.set_prop("compatible", b"arm,pl011-axi\0".to_vec());
+
+        let merged_bytes =
+            merge_live_board_fdt(&target.to_bytes(), &sample_live_fdt().to_bytes()).unwrap();
+        assert!(has_enabled_rp1_sbsa_uart(&merged_bytes));
+
+        let merged = FdtBlob::parse(&merged_bytes).unwrap();
+        let uart0 = merged
+            .root
+            .child("axi")
+            .unwrap()
+            .child("pcie@1000120000")
+            .unwrap()
+            .child("rp1_nexus")
+            .unwrap()
+            .child("rp1")
+            .unwrap()
+            .child("serial@30000")
+            .unwrap();
         assert_eq!(uart0.prop("status"), Some(b"okay\0".as_slice()));
         assert_eq!(
             uart0.prop("compatible"),
