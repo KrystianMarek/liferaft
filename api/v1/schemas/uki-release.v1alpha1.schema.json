@@ -1,0 +1,82 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://liferaft.io/schemas/uki-release.v1alpha1.schema.json",
+  "title": "liferaft UkiRelease Manifest (v1alpha1)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "apiVersion",
+    "kind",
+    "version",
+    "arch",
+    "board",
+    "profile",
+    "filename",
+    "sizeBytes",
+    "sha256"
+  ],
+  "properties": {
+    "apiVersion": {
+      "type": "string",
+      "const": "liferaft.io/v1alpha1"
+    },
+    "kind": {
+      "type": "string",
+      "const": "UkiRelease"
+    },
+    "version": {
+      "type": "string",
+      "minLength": 1
+    },
+    "gitCommit": {
+      "type": "string",
+      "minLength": 1
+    },
+    "arch": {
+      "type": "string",
+      "enum": ["x86_64", "aarch64"]
+    },
+    "board": {
+      "type": "string",
+      "enum": ["rpi5", "generic-aarch64", "generic-x86_64"]
+    },
+    "profile": {
+      "type": "string",
+      "enum": ["prod", "dev"]
+    },
+    "kernelVersion": {
+      "type": "string",
+      "minLength": 1
+    },
+    "filename": {
+      "type": "string",
+      "pattern": "^[^/\\\\]+\\.efi$"
+    },
+    "sizeBytes": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-fA-F]{64}$"
+    },
+    "minEspFreeMiB": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "installPaths": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^EFI/.+\\.efi$"
+      }
+    },
+    "removeObsoletePaths": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^EFI/Linux/[^/]+\\.efi$"
+      }
+    }
+  }
+}

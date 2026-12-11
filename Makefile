@@ -1,7 +1,7 @@
 ARCH ?= aarch64
 PROFILE ?= dev
 
-.PHONY: help lint lint-all test-unit coverage verify verify-r2 probe audit build-uki build-disk build-usb build-usb-img build-rpi5-artifacts build-rpi5-sd flash-usb qemu-boot test-qemu-generic test-qemu-talos test-qemu-crash-generic test-qemu-crash-talos test-qemu-lvm test-qemu-usb test-qemu-usb-install test-qemu-prod-mtls test-qemu-boot-target test-qemu-bootloader clean
+.PHONY: help lint lint-all test-unit coverage verify verify-r2 probe audit build-uki build-upgrader build-disk build-usb build-usb-img build-rpi5-artifacts build-rpi5-sd flash-usb qemu-boot test-qemu-generic test-qemu-talos test-qemu-crash-generic test-qemu-crash-talos test-qemu-lvm test-qemu-usb test-qemu-usb-install test-qemu-prod-mtls test-qemu-boot-target test-qemu-bootloader test-qemu-uki-upgrade clean
 
 INTENT ?= local-dev
 
@@ -16,6 +16,7 @@ help:
 	@echo "  make probe                         Run isolated seeded-defect falsifiability probe"
 	@echo "  make audit                         Run cargo-audit (or locked metadata check if absent)"
 	@echo "  make build-uki ARCH=aarch64|x86_64 Build liferaft UKI via Docker builder"
+	@echo "  make build-upgrader ARCH=...       Build static musl liferaft-uki-upgrade binary"
 	@echo "  make build-disk ARCH=aarch64|x86_64 Build EFI-only GRUB-less GPT ESP disk"
 	@echo "  make build-usb ARCH=x86_64|aarch64 Build hermetic bare-metal UKI + USB image (CI/QEMU)"
 	@echo "  make build-usb-img ARCH=x86_64     Build operator USB .img with defaults (.secret/wifi, SSH key)"
@@ -33,6 +34,7 @@ help:
 	@echo "  make test-qemu-prod-mtls ARCH=...  E2E QEMU test: prod fail-closed (no PKI) + HTTPS mTLS + OU RBAC"
 	@echo "  make test-qemu-boot-target ARCH=... E2E QEMU test: verified local BootTarget staging & offline kexec"
 	@echo "  make test-qemu-bootloader ARCH=... E2E QEMU test: Smee allowPXE pull, persistent boot-config, countdown & hold"
+	@echo "  make test-qemu-uki-upgrade ARCH=.. E2E QEMU test: signed UKI upgrade, reboot into v2, rollback & static CLI"
 
 lint:
 	cargo fmt --all -- --check
@@ -61,6 +63,9 @@ audit:
 
 build-uki:
 	./scripts/build-uki.sh $(ARCH)
+
+build-upgrader:
+	./scripts/build-upgrader.sh $(ARCH)
 
 build-disk: build-uki
 	./scripts/build-esp-disk.sh $(ARCH)
@@ -117,6 +122,9 @@ test-qemu-boot-target:
 
 test-qemu-bootloader:
 	./scripts/test-qemu-bootloader.sh $(ARCH)
+
+test-qemu-uki-upgrade:
+	./scripts/test-qemu-uki-upgrade.sh $(ARCH)
 
 clean:
 	rm -rf build/

@@ -314,6 +314,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "liferaft-uki-upgrade"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "liferaft-core",
+ "ring",
+ "serde",
+ "serde_json",
+ "ureq",
+]
+
+[[package]]
 name = "litemap"
 version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"

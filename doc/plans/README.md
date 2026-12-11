@@ -29,6 +29,7 @@ This directory contains implementation plans, feature roadmaps, and design docum
 | [2026-12-11-rpi5-crashkernel-rp1-nexus.md](2026-12-11-rpi5-crashkernel-rp1-nexus.md) | Upgrade RPi 5 UKI kernel to `rpi-6.18.y` with dual `CONFIG_MFD_RP1` + `CONFIG_MISC_RP1` (`rp1_nexus`) runtime handoff & `liferaft-crashloader` `clk_ignore_unused` fix (`liferaft-rpi5-talos-crash-drill`) | Complete | 2026-12-11 |
 | [2026-12-11-arm64-kexec-uefi-smbios-and-kaslr.md](2026-12-11-arm64-kexec-uefi-smbios-and-kaslr.md) | Preserve validated UEFI/SMBIOS `/chosen` pointers with layout overlap guard and inject fresh `kaslr-seed`/`rng-seed` across `arm64` `SYS_kexec_load` (`liferaft-arm64-kexec-uefi-smbios`, `liferaft-arm64-fdt-kaslr-seed`) | Complete | 2026-12-11 |
 | [2026-12-11-rpi5-prod-uki.md](2026-12-11-rpi5-prod-uki.md) | Build & roll out RPi 5 production mTLS UKI (`liferaft-rpi5-prod.efi`) with two-layer RTC-less clock hardening (SNTPv4 + `MonotonicFloorTimeProvider`), GitOps `cert-manager` PKI, and PE signing analysis (`liferaft-rpi5-prod-uki`) | Complete | 2026-12-11 |
+| [2026-12-11-uki-upgrade.md](2026-12-11-uki-upgrade.md) | Dedicated Ed25519/SHA-256-verified UKI upgrade core, static musl `liferaft-uki-upgrade` CLI (Talos K8s Job + Linux hosts), `POST /v1/uki/upgrade` + `rollback` mTLS API, QEMU E2E, and RPi 5 / T490s rollout (`liferaft-uki-upgrade`) | Complete | 2026-12-11 |
 
 Status vocabulary: `Planning` → `Approved` → `Active` → `Complete` / `Superseded` / `Parked` / `Disabled`.
 

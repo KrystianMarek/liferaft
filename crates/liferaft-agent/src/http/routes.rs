@@ -3,7 +3,7 @@ use crate::boot::{
     ResolvedKexecPlan, StageBootContext, StageBootTargetRequest,
 };
 use crate::console::write_console;
-use crate::http::auth::{authorize_request, RequestAuth};
+use crate::http::auth::{authorize_request, request_wants_storage_commit, RequestAuth};
 use crate::http::parser::{
     parse_storage_apply_intent, HttpRequest, MAX_CONCURRENT_API_CONNS, MAX_HTTP_BODY_BYTES,
     MAX_HTTP_HEADER_BYTES,
@@ -13,6 +13,9 @@ use crate::orchestrator::run_boot_plan;
 use crate::state::{
     parse_power_reset_action, persist_boot_config_live, trigger_power_reset, AgentContext,
     AgentStatus, BootController,
+};
+use crate::uki_upgrade::{
+    uki_rollback_live, uki_upgrade_live, UkiRollbackRequest, UkiUpgradeRequest,
 };
 use liferaft_core::boot_config::{BootConfig, BootTargetMode};
 use liferaft_core::esp::BootMediaStatus;
@@ -83,6 +86,7 @@ pub(crate) fn build_capabilities_response(status: &AgentStatus) -> serde_json::V
         "schemaVersions": {
             "storageTemplate": "liferaft.io/v1alpha1",
             "bootTarget": "liferaft.io/v1alpha1",
+            "ukiRelease": "liferaft.io/v1alpha1",
         },
         "limits": {
             "maxHeaderBytes": MAX_HTTP_HEADER_BYTES,
@@ -101,6 +105,7 @@ pub(crate) fn build_capabilities_response(status: &AgentStatus) -> serde_json::V
             "bootConfigPersistent": true,
             "smeeDirectPull": true,
             "autoBootCountdown": true,
+            "ukiUpgrade": true,
             "typedErrors": true,
         },
         "endpoints": [
@@ -119,6 +124,8 @@ pub(crate) fn build_capabilities_response(status: &AgentStatus) -> serde_json::V
             { "method": "POST", "path": "/v1/boot/target/stage", "role": "readonly (preview) / admin (confirm=true)" },
             { "method": "POST", "path": "/v1/boot/kexec", "role": "bmc-automation" },
             { "method": "POST", "path": "/v1/power/reset", "role": "bmc-automation" },
+            { "method": "POST", "path": "/v1/uki/upgrade", "role": "admin (preview default, confirm=true to apply)" },
+            { "method": "POST", "path": "/v1/uki/rollback", "role": "admin (preview default, confirm=true to apply)" },
         ],
         "errorCodes": API_ERROR_CODES,
     })
@@ -531,6 +538,69 @@ fn handle_post_power_reset(req: &HttpRequest, ctx: &AgentContext) -> (&'static s
     ("HTTP/1.1 202 Accepted", resp.to_string())
 }
 
+fn handle_post_uki_upgrade(req: &HttpRequest, ctx: &AgentContext) -> (&'static str, String) {
+    let uki_req: UkiUpgradeRequest = match serde_json::from_str(&req.body) {
+        Ok(r) => r,
+        Err(e) => {
+            return (
+                "HTTP/1.1 400 Bad Request",
+                api_error(
+                    "invalid_request",
+                    format!("invalid POST /v1/uki/upgrade JSON: {e}"),
+                ),
+            );
+        }
+    };
+    let commit = request_wants_storage_commit(req);
+    let Ok(_guard) = ctx.storage_lock.try_lock() else {
+        return (
+            "HTTP/1.1 409 Conflict",
+            api_error(
+                "mutation_in_progress",
+                "another storage or ESP mutation is already in progress",
+            ),
+        );
+    };
+    match uki_upgrade_live(&ctx.boot_media, &uki_req, &ctx.boot_cfg, commit) {
+        Ok(res) => (
+            "HTTP/1.1 200 OK",
+            serde_json::to_string_pretty(&res).unwrap_or_else(|_| "{}".to_string()),
+        ),
+        Err((status_line, code, msg)) => (status_line, api_error(code, msg)),
+    }
+}
+
+fn handle_post_uki_rollback(req: &HttpRequest, ctx: &AgentContext) -> (&'static str, String) {
+    if !req.body.trim().is_empty() {
+        if let Err(e) = serde_json::from_str::<UkiRollbackRequest>(&req.body) {
+            return (
+                "HTTP/1.1 400 Bad Request",
+                api_error(
+                    "invalid_request",
+                    format!("invalid POST /v1/uki/rollback JSON: {e}"),
+                ),
+            );
+        }
+    }
+    let commit = request_wants_storage_commit(req);
+    let Ok(_guard) = ctx.storage_lock.try_lock() else {
+        return (
+            "HTTP/1.1 409 Conflict",
+            api_error(
+                "mutation_in_progress",
+                "another storage or ESP mutation is already in progress",
+            ),
+        );
+    };
+    match uki_rollback_live(&ctx.boot_media, commit) {
+        Ok(res) => (
+            "HTTP/1.1 200 OK",
+            serde_json::to_string_pretty(&res).unwrap_or_else(|_| "{}".to_string()),
+        ),
+        Err((status_line, code, msg)) => (status_line, api_error(code, msg)),
+    }
+}
+
 pub(crate) fn handle_http_request(
     req: &HttpRequest,
     ctx: &AgentContext,
@@ -586,6 +656,8 @@ pub(crate) fn handle_http_request(
         ("POST", "/v1/boot/target/stage") => handle_post_boot_target_stage(req, ctx),
         ("POST", "/v1/boot/kexec") => handle_post_boot_kexec(req, ctx),
         ("POST", "/v1/power/reset") => handle_post_power_reset(req, ctx),
+        ("POST", "/v1/uki/upgrade") => handle_post_uki_upgrade(req, ctx),
+        ("POST", "/v1/uki/rollback") => handle_post_uki_rollback(req, ctx),
         _ => (
             "HTTP/1.1 404 Not Found",
             api_error(

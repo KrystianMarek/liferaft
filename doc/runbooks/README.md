@@ -15,6 +15,7 @@ These are living documents — update them when configuration changes.
 | [wiki-lint.md](wiki-lint.md) | Health-check the `doc/` LLM Wiki: freshness, contradictions, orphans, coverage, ticket↔wiki consistency |
 | [build-usb-image.md](build-usb-image.md) | Build `liferaft-usb-<profile>.img` with `scripts/build-usb.sh` defaults, flags, and verification |
 | [usb-bootstrap.md](usb-bootstrap.md) | Flash via `dd`, run the bare-metal USB auto-installer, verify internal ESP boot, and upgrade Partition 1 ESP in place |
+| [uki-upgrade.md](uki-upgrade.md) | Sign, verify, atomically upgrade, and roll back Partition 1 ESP UKIs via `liferaft-uki-upgrade` CLI or `POST /v1/uki/upgrade` mTLS API |
 
 ## Runbook Template
 

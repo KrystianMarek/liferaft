@@ -23,10 +23,11 @@ change in [log.md](log.md).
 
 Phase 0 QEMU spikes, physical Raspberry Pi 5 UEFI bring-up, per-target DTB
 native `arm64` `SYS_kexec_load` into Talos v1.14.7, live `6.18.65-talos` crash
-recovery, UEFI/SMBIOS + KASLR preservation, and the production mTLS UKI rollout
-(`liferaft-rpi5-prod-uki`) are done. The open work is the one remaining Phase 0
-design task (`liferaft-arch-capi`), promoting the proposed ADRs, and the queued
-follow-on features/epics filed in `bd` (next up: `liferaft-uki-upgrade`).
+recovery, UEFI/SMBIOS + KASLR preservation, the production mTLS UKI rollout
+(`liferaft-rpi5-prod-uki`), and verified UKI upgrades across both `arm64` and
+`amd64` bare-metal nodes (`liferaft-uki-upgrade`) are done. The open work is
+the one remaining Phase 0 design task (`liferaft-arch-capi`), promoting the
+proposed ADRs, and the queued follow-on features/epics filed in `bd`.
 
 ### Phase 0 leftovers
 
@@ -68,7 +69,6 @@ Epic: `liferaft-arch`
 
 ### Follow-on (filed, open)
 
-- [ ] `liferaft-uki-upgrade` — verified UKI upgrade from a running target OS (RPi 5 3-path ESP + T490s migration off `soft-bmc@3de7cd5`), separate from OS provisioning.
 - [ ] `liferaft-native-tink-agent` — investigate native CaptainOS / `tink-agent` compatibility inside `liferaft` to eliminate the CaptainOS `kexec` hop.
 - [ ] `liferaft-usb-preflight` — network and hardware gate before a destructive USB flash, plus a non-destructive discovery boot.
 - [ ] `liferaft-controller` — controller check-in boot mode (research, then client, then home-lab integration).
@@ -109,7 +109,12 @@ Epic: `liferaft-arch`
   `talosctl get systeminformations`, `KASLR enabled`), and `liferaft-rpi5-prod-uki`
   (generic `liferaft-rpi5-prod.efi` with SNTPv4 + `MonotonicFloorTimeProvider`
   RTC-less clock hardening, `:22` removed, GitOps `cert-manager` mTLS OU RBAC,
-  live cutover on `rpi5-cp-01`).
+  live cutover on `rpi5-cp-01`), and `liferaft-uki-upgrade` (shared
+  Ed25519/SHA-256 ESP upgrade/rollback engine, static musl
+  `liferaft-uki-upgrade` CLI + `FROM scratch` OCI image, `OU=admin`
+  `POST /v1/uki/{upgrade,rollback}` mTLS API, QEMU E2E, live zero-downtime
+  Talos Job on `rpi5-cp-01`, and zero-wipe `thinkpad-t490s` cutover off legacy
+  `soft-bmc@3de7cd5`).
 
 ## Related
 

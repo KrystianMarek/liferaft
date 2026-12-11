@@ -7,6 +7,7 @@ mod orchestrator;
 mod state;
 mod time;
 mod tls;
+mod uki_upgrade;
 
 #[cfg(test)]
 mod tests;

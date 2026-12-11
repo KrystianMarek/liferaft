@@ -201,6 +201,36 @@ components:
         action:
           type: string
           enum: [reboot, poweroff]
+    UkiUpgradeRequest:
+      type: object
+      additionalProperties: false
+      required: [manifestUrl]
+      properties:
+        manifestUrl:
+          type: string
+          description: HTTP(S) URL of the UkiRelease v1alpha1 JSON manifest.
+        ukiUrl:
+          type: string
+          description: Optional override URL for the .efi UKI binary (defaults to sibling of manifestUrl).
+        signatureUrl:
+          type: string
+          description: Optional override URL for the Ed25519 signature (defaults to <manifestUrl>.sig).
+        expectedSha256:
+          type: string
+          pattern: '^[0-9a-fA-F]{64}$'
+          description: Optional pinned SHA-256 digest of the UKI binary.
+        board:
+          type: string
+          enum: [rpi5, generic-aarch64, generic-x86_64]
+        requireBackup:
+          type: boolean
+          default: false
+        allowUnsignedDev:
+          type: boolean
+          default: false
+    UkiRollbackRequest:
+      type: object
+      additionalProperties: false
     BootTargetSource:
       type: object
       additionalProperties: false
@@ -603,6 +633,90 @@ paths:
                 $ref: '#/components/schemas/ApiErrorResponse'
         '409':
           description: Another boot or power transition is already in progress
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiErrorResponse'
+  /v1/uki/upgrade:
+    post:
+      summary: Verify and atomically upgrade the liferaft UKI on Partition 1 ESP (dry-run unless confirm=true)
+      x-liferaft-role: admin
+      parameters:
+        - $ref: '#/components/parameters/ConfirmQuery'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UkiUpgradeRequest'
+      responses:
+        '200':
+          description: Dry-run upgrade plan or committed UKI upgrade result
+        '400':
+          description: Invalid request JSON or UkiRelease manifest schema
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiErrorResponse'
+        '403':
+          description: Insufficient role (admin required)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiErrorResponse'
+        '409':
+          description: Another storage or ESP mutation is already in progress
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiErrorResponse'
+        '422':
+          description: Signature, SHA-256, PE architecture/board, ESP free-space, or boot-media safety check failed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiErrorResponse'
+  /v1/uki/rollback:
+    post:
+      summary: Roll back Partition 1 ESP UKIs from /liferaft/backups/uki/last-upgrade.json (dry-run unless confirm=true)
+      x-liferaft-role: admin
+      parameters:
+        - $ref: '#/components/parameters/ConfirmQuery'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UkiRollbackRequest'
+      responses:
+        '200':
+          description: Dry-run rollback preview or committed rollback result
+        '400':
+          description: Malformed request body
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiErrorResponse'
+        '403':
+          description: Insufficient role (admin required)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiErrorResponse'
+        '404':
+          description: No previous UKI upgrade record found on ESP
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiErrorResponse'
+        '409':
+          description: Another storage or ESP mutation is already in progress
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiErrorResponse'
+        '422':
+          description: Backup verification or boot-media safety check failed
           content:
             application/json:
               schema:

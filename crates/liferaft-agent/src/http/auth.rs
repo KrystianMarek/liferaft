@@ -118,7 +118,9 @@ pub(crate) fn required_role_for_route(
         | ("GET", "/v1/diagnostics/crash")
         | ("GET", "/v1/storage/inspect")
         | ("POST", "/v1/storage/plan") => Ok(ApiRole::ReadOnly),
-        ("PUT", "/v1/boot/config") => Ok(ApiRole::Admin),
+        ("PUT", "/v1/boot/config") | ("POST", "/v1/uki/upgrade") | ("POST", "/v1/uki/rollback") => {
+            Ok(ApiRole::Admin)
+        }
         ("POST", "/v1/storage/apply") | ("POST", "/v1/boot/target/stage") => {
             if request_wants_storage_commit(req) {
                 Ok(ApiRole::Admin)
@@ -145,7 +147,9 @@ pub(crate) fn required_role_for_route(
             | "/v1/storage/apply"
             | "/v1/boot/target/stage"
             | "/v1/boot/kexec"
-            | "/v1/power/reset",
+            | "/v1/power/reset"
+            | "/v1/uki/upgrade"
+            | "/v1/uki/rollback",
         ) => Err((
             "HTTP/1.1 405 Method Not Allowed",
             api_error(

@@ -10,3 +10,4 @@ pub mod kexec;
 pub mod storage;
 pub mod sys;
 pub mod uki;
+pub mod uki_upgrade;

@@ -1,0 +1,22 @@
+{
+  "apiVersion": "liferaft.io/v1alpha1",
+  "kind": "UkiRelease",
+  "version": "0.1.0-20261211",
+  "gitCommit": "5791ee8",
+  "arch": "aarch64",
+  "board": "rpi5",
+  "profile": "prod",
+  "kernelVersion": "6.18.67-v8-4k+",
+  "filename": "liferaft-rpi5-prod.efi",
+  "sizeBytes": 24104448,
+  "sha256": "3664c14df95794609349956b0bb6f0d03664c14df95794609349956b0bb6f0d0",
+  "minEspFreeMiB": 64,
+  "installPaths": [
+    "EFI/BOOT/BOOTAA64.EFI",
+    "EFI/Linux/liferaft-rpi5-prod.efi",
+    "EFI/Linux/liferaft-rpi5.efi"
+  ],
+  "removeObsoletePaths": [
+    "EFI/Linux/liferaft-rpi5-dev.efi"
+  ]
+}

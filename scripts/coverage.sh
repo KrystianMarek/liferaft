@@ -56,7 +56,7 @@ while IFS= read -r bin; do
   esac
 done < <(
   find "$COV_DIR/target/debug" -maxdepth 6 -type f \
-    \( -name 'liferaft_core-*' -o -name 'liferaft_agent-*' -o -name 'liferaft_crashloader-*' -o -name 'factory_gate_suite-*' \) \
+    \( -name 'liferaft_core-*' -o -name 'liferaft_agent-*' -o -name 'liferaft_crashloader-*' -o -name 'liferaft_uki_upgrade-*' -o -name 'factory_gate_suite-*' \) \
     -perm -111 | sort -u
 )
 

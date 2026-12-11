@@ -160,3 +160,36 @@ pub fn set_realtime_clock(unix_secs: u64, nanos: u32) -> io::Result<()> {
         ))
     }
 }
+
+/// Return available non-root filesystem space in bytes for `path` via `statvfs`
+/// on Linux, or `Ok(None)` on non-Linux hosts.
+pub fn available_fs_bytes(path: &Path) -> io::Result<Option<u64>> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::ffi::CString;
+
+        let c_path = CString::new(path.to_string_lossy().as_bytes())
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+        let mut st: libc::statvfs =
+            // SAFETY: `libc::statvfs` is a plain-old-data C struct where all-zero
+            // initialization is valid prior to passing to `libc::statvfs`.
+            unsafe { std::mem::zeroed() };
+        // SAFETY: `c_path` is a valid NUL-terminated C string and `&mut st`
+        // points to writable `libc::statvfs` storage alive for the call.
+        let rc = unsafe { libc::statvfs(c_path.as_ptr(), &mut st) };
+        if rc != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let frsize = if st.f_frsize > 0 {
+            st.f_frsize as u64
+        } else {
+            st.f_bsize as u64
+        };
+        Ok(Some((st.f_bavail as u64).saturating_mul(frsize)))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = path;
+        Ok(None)
+    }
+}

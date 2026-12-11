@@ -1,0 +1,12 @@
+{
+  "apiVersion": "liferaft.io/v1alpha1",
+  "kind": "UkiRelease",
+  "version": "0.1.0",
+  "arch": "aarch64",
+  "board": "rpi5",
+  "profile": "prod",
+  "filename": "liferaft-rpi5-prod.efi",
+  "sizeBytes": 1234,
+  "sha256": "3664c14df95794609349956b0bb6f0d03664c14df95794609349956b0bb6f0d0",
+  "unexpectedField": true
+}

@@ -55,10 +55,14 @@ ThinkPad T490s (`x86_64`), and on a physical 16 GiB Raspberry Pi 5 (`arm64`):
   probe, 30s interruptible local-boot countdown, Ed25519 + SHA-256 verified
   local boot target (`LIFERAFT-BOOT`, including optional `dtb`), and
   `POST /v1/power/reset`.
+- Dedicated Ed25519 / SHA-256 verified in-place UKI upgrade and rollback
+  (`liferaft-uki-upgrade` static musl CLI / `FROM scratch` OCI image for
+  zero-downtime Talos Kubernetes Jobs + `OU=admin` `POST /v1/uki/upgrade` and
+  `POST /v1/uki/rollback` mTLS endpoints; see
+  [UKI upgrade runbook](doc/runbooks/uki-upgrade.md)).
 
 ## Not done yet
 
-- Verified in-place UKI upgrade from a running target OS (`liferaft-uki-upgrade`).
 - CAPI + Tinkerbell + Talos BMC surface and cold-start design (`liferaft-arch-capi`).
 - Native CaptainOS / `tink-agent` compatibility investigation (`liferaft-native-tink-agent`).
 - Promoting proposed ADR-0001 and ADR-0002, and writing the Phase 1 plan.

@@ -176,13 +176,14 @@ Rust-validated cross-language fixtures live under `api/v1/`
 | `POST /v1/boot/target/stage` | `readonly` (preview) / `admin` (`confirm=true`) | Preview or commit ESP-immutable verified local boot target (`LIFERAFT-BOOT` partition or LV; optional `updateBootConfig: true` refreshes `expectedManifestSha256`) |
 | `POST /v1/boot/kexec` | `bmc-automation`+ | Cancel active countdown and run strict iPXE or verified local `kexec_file_load` (`deny_unknown_fields`, `409 boot_in_progress` guard) |
 | `POST /v1/power/reset` | `bmc-automation`+ | Flush filesystems (`sync()`) and cleanly reboot or power off the host |
+| `POST /v1/uki/upgrade` | `admin` | Verify Ed25519 signature or pinned SHA-256, PE arch/board/profile, and atomically upgrade Partition 1 ESP UKIs with backup under `/liferaft/backups/uki/` (dry-run unless `confirm=true`; refuses crash mode & USB bootstrap) |
+| `POST /v1/uki/rollback` | `admin` | Verify backup SHA-256 and restore previous Partition 1 ESP UKIs from `/liferaft/backups/uki/last-upgrade.json` (dry-run unless `confirm=true`) |
 
 ### Planned Endpoints (Future Milestones)
 
 | Method & Path | Role | Purpose | Planned `liferaft-ctl` Command |
 |---|---|---|---|
 | `GET /v1/diagnostics/dmesg` | `readonly`+ | Kernel ring buffer (`?follow=true` stream) | `liferaft-ctl dmesg [-f]` |
-| `POST /v1/uki/update` | `admin` | Stage new UKI into inactive ESP slot (`A`/`B`) with `systemd-boot` `+3` boot count | `liferaft-ctl uki upgrade <file.efi>` |
 | `/redfish/v1/*` (optional) | `bmc-automation`+ | Optional Redfish subset (`Systems/1`, `Reset`, `BootSourceOverride`) | Driven by Rufio / BMC Bridge |
 
 ### `liferaft-ctl` Configuration (`~/.config/liferaft/config.yaml`)

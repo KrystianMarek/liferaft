@@ -13,6 +13,15 @@ Timeline: `grep "^## \[" doc/log.md | head`.
 
 ---
 
+## [2026-12-11] progress | Completed `liferaft-uki-upgrade` (verified UKI upgrade CLI + mTLS API + live RPi 5 & T490s fleet cutover)
+
+- Implemented PE machine-arch & cmdline profile validation (`crates/liferaft-core/src/uki.rs`), shared Ed25519/SHA-256-verified Partition 1 ESP upgrade, inspection, and rollback engine (`crates/liferaft-core/src/uki_upgrade.rs`), static musl CLI (`crates/liferaft-uki-upgrade`, `inspect`/`apply`/`rollback`/`sign`), `tools/upgrader/Containerfile` (`FROM scratch`), and `scripts/build-upgrader.sh`.
+- Added `OU=admin` mTLS endpoints `POST /v1/uki/upgrade` and `POST /v1/uki/rollback` (`crates/liferaft-agent/src/{uki_upgrade.rs,http/auth.rs,http/routes.rs}`), `api/v1/schemas/uki-release.v1alpha1.schema.json`, OpenAPI 3.1.0 entries, contract fixtures, and `scripts/test-qemu-uki-upgrade.sh` (`make test-qemu-uki-upgrade`).
+- Verified with `make verify INTENT=liferaft-uki-upgrade` (`factory-gate` R1 accepted, `64.25%` workspace coverage), `pre-commit run --all-files`, `make test-qemu-uki-upgrade ARCH=aarch64`, and live physical fleet validation across both `talos-lab` nodes with `home-lab` (`t14`, `f4ab9d6`):
+  - `rpi5-cp-01` (`192.168.10.127`, `arm64`): zero-downtime privileged Talos Job (`git.gocy.org/internal/liferaft-uki-upgrade:0.1.0-20261211`) passed `inspect` -> `--dry-run` -> `apply --require-backup` -> idempotent `already-current` in 21.7 s (`trustMode=ed25519`, all 3 ESP paths upgraded to `24,143,872` B / `sha256: 6f530e88...`), followed by hands-free cold reboot into `6.18.65-talos` (`kexec_crash_loaded=1`, `512M`).
+  - `thinkpad-t490s` (`192.168.10.28`, `amd64`): zero-wipe cutover from legacy `soft-bmc@3de7cd5` to `liferaft-baremetal-prod.efi` (`36,964,864` B / `sha256: b8b38f71...`, `systemd-boot` preserved, `loader/loader.conf` updated, `soft-bmc-baremetal-dev.efi` backed up & removed, `LIFERAFT-BOOT` + `cert-manager` PKI staged, live `:8443` mTLS OU RBAC + `OU=admin` `POST /v1/uki/upgrade` `200 already-current` verified, hands-free reboot back to `talos-lab` `Ready`).
+- Published [doc/runbooks/uki-upgrade.md](runbooks/uki-upgrade.md), updated [doc/architecture/control-plane.md](architecture/control-plane.md), marked [doc/plans/2026-12-11-uki-upgrade.md](plans/2026-12-11-uki-upgrade.md) `Complete`, updated [doc/index.md](index.md), [doc/status.md](status.md), [doc/goals.md](goals.md), and [README.md](../README.md), and closed `liferaft-uki-upgrade` in `bd` (`bd status`: 59 total, 13 open, 0 in progress, 4 blocked, 46 closed, 9 ready).
+
 ## [2026-12-11] lint | Wiki & `bd` sync audit (0 orphans across 54 docs; refreshed `index.md`, `goals.md`, `README.md`)
 
 - Verified zero orphan markdown files across all 54 pages under `doc/` against [doc/index.md](index.md) and cross-checked every open/closed ticket against `bd status` (`59` total, `14` open, `0` in progress, `4` blocked, `45` closed, `10` ready).

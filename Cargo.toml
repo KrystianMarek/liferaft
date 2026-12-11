@@ -4,6 +4,7 @@ members = [
     "crates/liferaft-core",
     "crates/liferaft-agent",
     "crates/liferaft-crashloader",
+    "crates/liferaft-uki-upgrade",
 ]
 
 [workspace.package]

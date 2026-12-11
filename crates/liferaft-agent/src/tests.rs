@@ -1346,10 +1346,11 @@ fn api_v1_contract_openapi_schemas_and_fixtures_match_rust_parsers() {
         "openapi.yaml ApiErrorCode enum must match Rust API_ERROR_CODES"
     );
 
-    // 2) Both JSON Schema files parse cleanly as JSON.
+    // 2) All JSON Schema files parse cleanly as JSON.
     for schema_name in [
         "storage-template.v1alpha1.schema.json",
         "boot-target.v1alpha1.schema.json",
+        "uki-release.v1alpha1.schema.json",
     ] {
         let raw = std::fs::read_to_string(api_dir.join("schemas").join(schema_name))
             .unwrap_or_else(|e| panic!("missing schema {schema_name}: {e}"));
@@ -1422,6 +1423,22 @@ fn api_v1_contract_openapi_schemas_and_fixtures_match_rust_parsers() {
     assert!(
         serde_json::from_str::<BootTargetManifest>(&invalid_bt).is_err(),
         "unknown-field boot-target fixture must fail parsing"
+    );
+
+    let valid_uki_rel = std::fs::read_to_string(fixtures.join("uki-release.valid.json")).unwrap();
+    let parsed_uki_rel: liferaft_core::uki_upgrade::UkiReleaseManifest =
+        serde_json::from_str(&valid_uki_rel).expect("valid uki-release fixture must parse");
+    parsed_uki_rel
+        .validate()
+        .expect("valid uki-release fixture must pass validation");
+    assert_eq!(parsed_uki_rel.min_esp_free_mib, Some(64));
+
+    let invalid_uki_rel =
+        std::fs::read_to_string(fixtures.join("uki-release.invalid-unknown-field.json")).unwrap();
+    assert!(
+        serde_json::from_str::<liferaft_core::uki_upgrade::UkiReleaseManifest>(&invalid_uki_rel)
+            .is_err(),
+        "unknown-field uki-release fixture must fail parsing"
     );
 
     let empty_cfg = EspBootstrapConfig::default();
@@ -1678,4 +1695,311 @@ fn parse_storage_apply_intent_validates_digests_duplicates_and_conflicts() {
     assert!(intent.commit);
     assert_eq!(intent.plan_digest.as_deref(), Some("a".repeat(64).as_str()));
     assert_eq!(intent.state_digest.as_deref(), Some(digest_b.as_str()));
+}
+
+fn build_synthetic_test_uki(machine: u16, cmdline: &str, kernel_tag: &[u8]) -> Vec<u8> {
+    let mut pe = vec![0u8; 0x300];
+    pe[0..2].copy_from_slice(b"MZ");
+    let pe_off: usize = 0x80;
+    pe[0x3c..0x40].copy_from_slice(&(pe_off as u32).to_le_bytes());
+    pe[pe_off..pe_off + 4].copy_from_slice(b"PE\0\0");
+    pe[pe_off + 4..pe_off + 6].copy_from_slice(&machine.to_le_bytes());
+    pe[pe_off + 6..pe_off + 8].copy_from_slice(&3u16.to_le_bytes());
+    pe[pe_off + 20..pe_off + 22].copy_from_slice(&0u16.to_le_bytes());
+
+    let linux = kernel_tag;
+    let initrd = b"test-initramfs-cpio-payload";
+    let cmd = cmdline.as_bytes();
+    let sections: [([u8; 8], &[u8]); 3] = [
+        (*b".linux\0\0", linux),
+        (*b".initrd\0", initrd),
+        (*b".cmdline", cmd),
+    ];
+
+    let mut data_off: usize = 0x200;
+    let sec_table = pe_off + 24;
+    for (idx, (name, bytes)) in sections.iter().enumerate() {
+        let sh = sec_table + idx * 40;
+        pe[sh..sh + 8].copy_from_slice(name);
+        pe[sh + 8..sh + 12].copy_from_slice(&(bytes.len() as u32).to_le_bytes());
+        pe[sh + 16..sh + 20].copy_from_slice(&(bytes.len() as u32).to_le_bytes());
+        pe[sh + 20..sh + 24].copy_from_slice(&(data_off as u32).to_le_bytes());
+        if data_off + bytes.len() > pe.len() {
+            pe.resize(data_off + bytes.len(), 0);
+        }
+        pe[data_off..data_off + bytes.len()].copy_from_slice(bytes);
+        data_off += (bytes.len() + 15) & !15;
+    }
+    pe
+}
+
+#[test]
+fn uki_upgrade_and_rollback_rbac_and_safety_guards() {
+    use crate::http::auth::{authorize_request, RequestAuth};
+    use crate::tls::{ApiRole, ClientIdentity};
+    use crate::uki_upgrade::check_esp_writable_for_uki_upgrade;
+    use liferaft_core::esp::{BootedEsp, DiskTransport};
+
+    let make_req = |method: &str, path: &str, query: &str| HttpRequest {
+        method: method.to_string(),
+        path: path.to_string(),
+        query: query.to_string(),
+        headers: HashMap::new(),
+        body: "{}".to_string(),
+    };
+    let mtls = |role: ApiRole| {
+        RequestAuth::Mtls(Ok(ClientIdentity {
+            cn: Some("test".to_string()),
+            ous: vec![role.as_str().to_string()],
+            role,
+        }))
+    };
+
+    for path in ["/v1/uki/upgrade", "/v1/uki/rollback"] {
+        // readonly and bmc-automation are both refused (even on dry-run)
+        let r_ro = authorize_request(&make_req("POST", path, ""), &mtls(ApiRole::ReadOnly));
+        assert!(r_ro.is_err() && r_ro.unwrap_err().0.contains("403"));
+        let r_bmc = authorize_request(
+            &make_req("POST", path, "confirm=true"),
+            &mtls(ApiRole::BmcAutomation),
+        );
+        assert!(r_bmc.is_err() && r_bmc.unwrap_err().0.contains("403"));
+        // admin succeeds
+        assert_eq!(
+            authorize_request(&make_req("POST", path, ""), &mtls(ApiRole::Admin)).unwrap(),
+            ApiRole::Admin
+        );
+        // GET returns 405
+        let r_get = authorize_request(&make_req("GET", path, ""), &mtls(ApiRole::Admin));
+        assert!(r_get.is_err() && r_get.unwrap_err().0.contains("405"));
+    }
+
+    // Crash recovery mode refuses ESP mutations
+    let crash_err = check_esp_writable_for_uki_upgrade(&BootMediaStatus::CrashRecovery {
+        reason: "in crash kernel".to_string(),
+    })
+    .unwrap_err();
+    assert_eq!(crash_err.1, "boot_media_unproven");
+
+    // USB bootstrap ESP refuses UKI mutation
+    let usb_err = check_esp_writable_for_uki_upgrade(&BootMediaStatus::Proven {
+        esp: BootedEsp {
+            disk_name: "sda".to_string(),
+            disk_path: PathBuf::from("/dev/sda"),
+            disk_guid: "00000000-0000-0000-0000-000000000000".to_string(),
+            part_path: PathBuf::from("/dev/sda1"),
+            part_name: "sda1".to_string(),
+            part_uuid: "00000000-0000-0000-0000-000000000001".to_string(),
+            sector_size: 512,
+            removable: true,
+            transport: DiskTransport::Usb,
+            is_usb_bootstrap: true,
+            matched_by: "test".to_string(),
+        },
+    })
+    .unwrap_err();
+    assert_eq!(usb_err.1, "booted_usb_protected");
+}
+
+#[test]
+fn uki_upgrade_and_rollback_signed_end_to_end_on_esp_dir() {
+    use crate::uki_upgrade::{
+        execute_uki_rollback_on_dir, execute_uki_upgrade_on_dir, UkiUpgradeRequest,
+    };
+    use base64::Engine as _;
+    use liferaft_core::uki::{PE_MACHINE_AMD64, PE_MACHINE_ARM64};
+    use liferaft_core::uki_upgrade::{
+        sha256_hex_bytes, UkiReleaseManifest, UKI_RELEASE_API_VERSION, UKI_RELEASE_KIND,
+    };
+    use ring::rand::SystemRandom;
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+
+    let rng = SystemRandom::new();
+    let pkcs8 = Ed25519KeyPair::generate_pkcs8(&rng).unwrap();
+    let kp = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap();
+    let pubkey_b64 = base64::engine::general_purpose::STANDARD.encode(kp.public_key().as_ref());
+
+    let dir = std::env::temp_dir().join(format!(
+        "liferaft-agent-uki-upgrade-test-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("EFI/BOOT")).unwrap();
+    std::fs::create_dir_all(dir.join("EFI/Linux")).unwrap();
+    std::fs::create_dir_all(dir.join("liferaft/pki")).unwrap();
+    std::fs::write(dir.join("liferaft/pki/uki-signing.pub"), &pubkey_b64).unwrap();
+
+    let old_uki = build_synthetic_test_uki(
+        PE_MACHINE_ARM64,
+        "liferaft.profile=prod console=ttyAMA0",
+        b"old-rpi5-kernel-bytes",
+    );
+    let old_sha = sha256_hex_bytes(&old_uki);
+    for rel in [
+        "EFI/BOOT/BOOTAA64.EFI",
+        "EFI/Linux/liferaft-rpi5-prod.efi",
+        "EFI/Linux/liferaft-rpi5.efi",
+    ] {
+        std::fs::write(dir.join(rel), &old_uki).unwrap();
+    }
+
+    let new_uki = build_synthetic_test_uki(
+        PE_MACHINE_ARM64,
+        "liferaft.profile=prod console=ttyAMA0",
+        b"new-rpi5-kernel-bytes-v2",
+    );
+    let new_sha = sha256_hex_bytes(&new_uki);
+    let manifest = UkiReleaseManifest {
+        api_version: UKI_RELEASE_API_VERSION.to_string(),
+        kind: UKI_RELEASE_KIND.to_string(),
+        version: "0.2.0-test".to_string(),
+        git_commit: Some("deadbeef".to_string()),
+        arch: "aarch64".to_string(),
+        board: "rpi5".to_string(),
+        profile: "prod".to_string(),
+        kernel_version: Some("6.18.67-v8-4k+".to_string()),
+        filename: "liferaft-rpi5-prod.efi".to_string(),
+        size_bytes: new_uki.len() as u64,
+        sha256: new_sha.clone(),
+        min_esp_free_mib: Some(1),
+        install_paths: vec![],
+        remove_obsolete_paths: vec![],
+    };
+    let manifest_bytes = serde_json::to_vec_pretty(&manifest).unwrap();
+    let sig_b64 = base64::engine::general_purpose::STANDARD
+        .encode(kp.sign(&manifest_bytes).as_ref())
+        .into_bytes();
+
+    let empty_cfg = EspBootstrapConfig::default();
+    let boot_cfg =
+        BootRuntimeConfig::from_env("prod", &empty_cfg, &HashMap::new(), Path::new("/none"));
+    let req = UkiUpgradeRequest {
+        manifest_url: "http://artifacts.test/liferaft/uki-manifest.json".to_string(),
+        uki_url: None,
+        signature_url: None,
+        expected_sha256: None,
+        board: Some("rpi5".to_string()),
+        require_backup: true,
+        allow_unsigned_dev: false,
+    };
+
+    // 1. Dry-run verifies signature + PE and leaves ESP untouched
+    let dry = execute_uki_upgrade_on_dir(
+        &dir,
+        &req,
+        &boot_cfg,
+        false,
+        Some("aarch64".to_string()),
+        |url, _| match url {
+            "http://artifacts.test/liferaft/uki-manifest.json" => Ok(manifest_bytes.clone()),
+            "http://artifacts.test/liferaft/uki-manifest.json.sig" => Ok(sig_b64.clone()),
+            "http://artifacts.test/liferaft/liferaft-rpi5-prod.efi" => Ok(new_uki.clone()),
+            other => Err(format!("unexpected URL {other}")),
+        },
+    )
+    .expect("dry-run should succeed");
+    assert_eq!(dry.status, "dry-run");
+    assert_eq!(dry.trust_mode, "ed25519");
+    assert_eq!(
+        std::fs::read(dir.join("EFI/BOOT/BOOTAA64.EFI")).unwrap(),
+        old_uki
+    );
+
+    // 2. Tampered signature fails closed with 422 verification_failed
+    let mut bad_sig = sig_b64.clone();
+    bad_sig[0] = if bad_sig[0] == b'A' { b'B' } else { b'A' };
+    let bad_res = execute_uki_upgrade_on_dir(
+        &dir,
+        &req,
+        &boot_cfg,
+        true,
+        Some("aarch64".to_string()),
+        |url, _| match url {
+            "http://artifacts.test/liferaft/uki-manifest.json" => Ok(manifest_bytes.clone()),
+            "http://artifacts.test/liferaft/uki-manifest.json.sig" => Ok(bad_sig.clone()),
+            "http://artifacts.test/liferaft/liferaft-rpi5-prod.efi" => Ok(new_uki.clone()),
+            other => Err(format!("unexpected URL {other}")),
+        },
+    )
+    .unwrap_err();
+    assert_eq!(bad_res.1, "verification_failed");
+
+    // 3. Wrong PE arch (x86_64 UKI on aarch64 host) fails closed
+    let x86_uki = build_synthetic_test_uki(
+        PE_MACHINE_AMD64,
+        "liferaft.profile=prod",
+        b"wrong-arch-kernel",
+    );
+    let mut wrong_manifest = manifest.clone();
+    wrong_manifest.size_bytes = x86_uki.len() as u64;
+    wrong_manifest.sha256 = sha256_hex_bytes(&x86_uki);
+    let wrong_manifest_bytes = serde_json::to_vec(&wrong_manifest).unwrap();
+    let wrong_sig = base64::engine::general_purpose::STANDARD
+        .encode(kp.sign(&wrong_manifest_bytes).as_ref())
+        .into_bytes();
+    let wrong_arch_err = execute_uki_upgrade_on_dir(
+        &dir,
+        &req,
+        &boot_cfg,
+        true,
+        Some("aarch64".to_string()),
+        |url, _| match url {
+            "http://artifacts.test/liferaft/uki-manifest.json" => Ok(wrong_manifest_bytes.clone()),
+            "http://artifacts.test/liferaft/uki-manifest.json.sig" => Ok(wrong_sig.clone()),
+            "http://artifacts.test/liferaft/liferaft-rpi5-prod.efi" => Ok(x86_uki.clone()),
+            other => Err(format!("unexpected URL {other}")),
+        },
+    )
+    .unwrap_err();
+    assert_eq!(wrong_arch_err.1, "verification_failed");
+
+    // 4. Confirmed apply updates all 3 RPi 5 paths and creates backup outside EFI/Linux/
+    let applied = execute_uki_upgrade_on_dir(
+        &dir,
+        &req,
+        &boot_cfg,
+        true,
+        Some("aarch64".to_string()),
+        |url, _| match url {
+            "http://artifacts.test/liferaft/uki-manifest.json" => Ok(manifest_bytes.clone()),
+            "http://artifacts.test/liferaft/uki-manifest.json.sig" => Ok(sig_b64.clone()),
+            "http://artifacts.test/liferaft/liferaft-rpi5-prod.efi" => Ok(new_uki.clone()),
+            other => Err(format!("unexpected URL {other}")),
+        },
+    )
+    .expect("commit apply should succeed");
+    assert_eq!(applied.status, "upgraded");
+    assert_eq!(applied.installed_paths.len(), 3);
+    assert_eq!(
+        std::fs::read(dir.join("EFI/BOOT/BOOTAA64.EFI")).unwrap(),
+        new_uki
+    );
+
+    // 5. Idempotent second call returns already-current
+    let second = execute_uki_upgrade_on_dir(
+        &dir,
+        &req,
+        &boot_cfg,
+        true,
+        Some("aarch64".to_string()),
+        |url, _| match url {
+            "http://artifacts.test/liferaft/uki-manifest.json" => Ok(manifest_bytes.clone()),
+            "http://artifacts.test/liferaft/uki-manifest.json.sig" => Ok(sig_b64.clone()),
+            "http://artifacts.test/liferaft/liferaft-rpi5-prod.efi" => Ok(new_uki.clone()),
+            other => Err(format!("unexpected URL {other}")),
+        },
+    )
+    .expect("idempotent call should succeed");
+    assert_eq!(second.status, "already-current");
+
+    // 6. Rollback restores original UKI across all 3 paths
+    let rb = execute_uki_rollback_on_dir(&dir, true).expect("rollback should succeed");
+    assert_eq!(rb.status, "rolled-back");
+    assert_eq!(rb.restored_sha256, old_sha);
+    assert_eq!(
+        std::fs::read(dir.join("EFI/BOOT/BOOTAA64.EFI")).unwrap(),
+        old_uki
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
 }
