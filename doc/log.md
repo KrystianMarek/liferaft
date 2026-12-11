@@ -13,6 +13,11 @@ Timeline: `grep "^## \[" doc/log.md | head`.
 
 ---
 
+## [2026-12-11] lint | Wiki & `bd` sync audit (0 orphans across 54 docs; refreshed `index.md`, `goals.md`, `README.md`)
+
+- Verified zero orphan markdown files across all 54 pages under `doc/` against [doc/index.md](index.md) and cross-checked every open/closed ticket against `bd status` (`59` total, `14` open, `0` in progress, `4` blocked, `45` closed, `10` ready).
+- Cleared stale open references to closed 2026-12-11 milestones (`liferaft-rpi5-talos-crash-drill`, `liferaft-arm64-kexec-uefi-smbios`, `liferaft-arm64-fdt-kaslr-seed`, `liferaft-rpi5-prod-uki`) in [doc/index.md](index.md), [doc/goals.md](goals.md), and [README.md](../README.md).
+
 ## [2026-12-11] progress | Completed `liferaft-rpi5-prod-uki` (RPi 5 production mTLS UKI, RTC-less SNTP/floor hardening & live cutover)
 
 - Implemented two-layer RTC-less clock hardening to prevent 1970-clock mTLS lockouts on Raspberry Pi 5 cold boots and crashkernel boots:

@@ -33,13 +33,16 @@ ThinkPad T490s (`x86_64`), and on a physical 16 GiB Raspberry Pi 5 (`arm64`):
   physical Raspberry Pi 5).
 - **Raspberry Pi 5 `arm64` production boot path:** Patched U-Boot `v2026.10`
   UEFI, SD-less NVMe cold boot, pure-Rust live FDT board-property merge, native
-  `arm64` `SYS_kexec_load` (48-byte trampoline), automatic RP1 `arm,sbsa-uart`
-  GPIO 14/15 `ttyAMA0` console fix, and hands-free Smee -> `LIFERAFT-BOOT`
-  fallback into Talos v1.14.7 (~33 s cold boot; see
-  [arm64 architecture](doc/architecture/arm64-kexec-and-fdt.md)).
-- Crash-kernel recovery (`rdinit=/liferaft-preinit`) with a live REST API, dev
-  SSH, and valid ELF `/proc/vmcore` after panic (`crashkernel=384M` on
-  `x86_64` bare metal; `crashkernel=512M` on Raspberry Pi 5).
+  `arm64` `SYS_kexec_load` (48-byte trampoline) with UEFI/SMBIOS preservation
+  and fresh `kaslr-seed`/`rng-seed` injection, automatic RP1 `arm,sbsa-uart`
+  GPIO 14/15 `ttyAMA0` console fix, production mTLS UKI (`liferaft-rpi5-prod.efi`,
+  zero SSH, pure-Rust SNTPv4 + `MonotonicFloorTimeProvider` for RTC-less boots),
+  and hands-free Smee -> `LIFERAFT-BOOT` fallback into Talos v1.14.7 (~33 s cold
+  boot; see [arm64 architecture](doc/architecture/arm64-kexec-and-fdt.md)).
+- Crash-kernel recovery (`rdinit=/liferaft-preinit`, dual-RP1 `rpi-6.18.y` on
+  RPi 5) with live REST API (`https-mtls` in prod, dev SSH in dev) and valid ELF
+  `/proc/vmcore` after panic (`crashkernel=384M` on `x86_64` bare metal;
+  `crashkernel=512M` on Raspberry Pi 5, verified live on `6.18.65-talos`).
 - Declarative LVM template: inspect, plan, apply, OS positioning, safe resize,
   and a Talos hybrid GPT+LVM layout.
 - `dd`-able USB / microSD bootstrap media that destructively installs onto an
@@ -55,16 +58,13 @@ ThinkPad T490s (`x86_64`), and on a physical 16 GiB Raspberry Pi 5 (`arm64`):
 
 ## Not done yet
 
-- Physical RPi 5 `6.18.65-talos` crashkernel panic recovery drill (`liferaft-rpi5-talos-crash-drill`).
-- RPi 5 production mTLS UKI rollout (`liferaft-rpi5-prod-uki`) and verified in-place UKI upgrade (`liferaft-uki-upgrade`).
-- Preserve UEFI/SMBIOS tables (`liferaft-arm64-kexec-uefi-smbios`) and inject fresh `/chosen/kaslr-seed` + `rng-seed` (`liferaft-arm64-fdt-kaslr-seed`) across `arm64` `SYS_kexec_load`.
+- Verified in-place UKI upgrade from a running target OS (`liferaft-uki-upgrade`).
 - CAPI + Tinkerbell + Talos BMC surface and cold-start design (`liferaft-arch-capi`).
 - Native CaptainOS / `tink-agent` compatibility investigation (`liferaft-native-tink-agent`).
 - Promoting proposed ADR-0001 and ADR-0002, and writing the Phase 1 plan.
 - Operator CLI (`liferaft-ctl`).
 - Controller check-in boot mode (`liferaft-controller`, not started).
 - Crash-dump upload to `liferaft-crash-analyzer` (`liferaft-crash-upload`, not started).
-- Verified UKI upgrade from a running target OS (`liferaft-uki-upgrade`).
 - USB pre-flight network/hardware discovery that can refuse to flash (`liferaft-usb-preflight`).
 
 ## Lifecycle Model

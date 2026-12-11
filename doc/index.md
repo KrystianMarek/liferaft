@@ -12,7 +12,7 @@ Status: ✅ live · 🚧 stub / planned
 |---|---|---|
 | [overview.md](overview.md) | High-level idea: UKI software-BMC loop, target fleet, CAPI/Tinkerbell/Talos vision | ✅ |
 | [goals.md](goals.md) | Long-horizon (north star) and Phase 0 architecture spike goals | ✅ |
-| [status.md](status.md) | Progress snapshot cross-linked to `bd`: Phase 0 QEMU spikes, RPi 5 UEFI bring-up & native `arm64` `SYS_kexec_load` -> Talos v1.14.7 done; CAPI, UEFI/SMBIOS preservation, native tink-agent, controller, crash-upload, UKI upgrade, and USB pre-flight open | ✅ |
+| [status.md](status.md) | Progress snapshot cross-linked to `bd`: Phase 0 QEMU spikes, RPi 5 UEFI bring-up, native `arm64` `SYS_kexec_load` -> Talos v1.14.7, live crash drill, UEFI/SMBIOS + KASLR, and prod mTLS UKI rollout done; UKI upgrade, CAPI, native tink-agent, controller, crash-upload, and USB pre-flight open | ✅ |
 | [log.md](log.md) | Append-only chronological log of ingests / decisions / progress / lint | ✅ |
 | [index.md](index.md) | This catalog | ✅ |
 
@@ -28,7 +28,7 @@ Status: ✅ live · 🚧 stub / planned
 | [decisions/ADR-0003-arm64-uefi-and-rpi5-boot-strategy.md](decisions/ADR-0003-arm64-uefi-and-rpi5-boot-strategy.md) | Accepted ADR: `arm64` UEFI firmware/kernel strategy, U-Boot UEFI + 4K/`VA_BITS=48` + `nr_cpus=1` + `crashkernel=512M` on RPi 5, and DGX Spark (GB10) posture | ✅ |
 | [architecture/system-overview.md](architecture/system-overview.md) | End-to-end `liferaft` system architecture with Mermaid topology, state machine, sequence, and disk layout diagrams | ✅ |
 | [architecture/control-plane.md](architecture/control-plane.md) | Rust UKI control plane design (`liferaft-arch-control`): crates, dev/prod profiles, REST API + `liferaft-ctl`, mTLS, and RAM budget | ✅ |
-| [architecture/arm64-kexec-and-fdt.md](architecture/arm64-kexec-and-fdt.md) | Current working `arm64` / Raspberry Pi 5 end-to-end boot architecture: U-Boot UEFI, live FDT merge, RP1 `arm,sbsa-uart` console, native `SYS_kexec_load`, `liferaft-preinit`, and UEFI/SMBIOS caveat | ✅ |
+| [architecture/arm64-kexec-and-fdt.md](architecture/arm64-kexec-and-fdt.md) | Current working `arm64` / Raspberry Pi 5 end-to-end boot architecture: U-Boot UEFI, live FDT merge, RP1 `arm,sbsa-uart` console, native `SYS_kexec_load`, UEFI/SMBIOS + KASLR preservation, `liferaft-preinit` dual-RP1 crash recovery, prod mTLS + SNTPv4/floor clock hardening, and PE signing analysis | ✅ |
 | [plans/2026-12-06-qemu-kexec-spike.md](plans/2026-12-06-qemu-kexec-spike.md) | Implementation plan for QEMU UEFI virtual target (first test target) & EFI-only iPXE/`kexec` spike (`liferaft-arch-kexec`) | ✅ |
 | [plans/2026-12-07-crashkernel-spike.md](plans/2026-12-07-crashkernel-spike.md) | Implementation plan for UKI crash-kernel recovery (`crashkernel=` + `KEXEC_FILE_ON_CRASH`) spike (`liferaft-arch-crashkernel`) | ✅ |
 | [plans/2026-12-07-lvm-storage-spike.md](plans/2026-12-07-lvm-storage-spike.md) | Implementation plan for generic LVM partitioning template, OS positioning, resizing & Talos hybrid GPT+LVM spike (`liferaft-arch-lvm`) | ✅ |
@@ -44,7 +44,7 @@ Status: ✅ live · 🚧 stub / planned
 | [plans/2026-12-11-codebase-audit-and-refinement.md](plans/2026-12-11-codebase-audit-and-refinement.md) | Implementation plan (Complete) for CodeGraph-driven codebase decomposition, PID 1 panic/`unsafe` hardening, test coverage & script cleanup (`liferaft-refine`) | ✅ |
 | [plans/2026-12-11-rpi5-crashkernel-rp1-nexus.md](plans/2026-12-11-rpi5-crashkernel-rp1-nexus.md) | Implementation plan (Complete) for RPi 5 `rpi-6.18.y` dual-RP1 (`rp1_nexus` + downstream) crash kernel & `liferaft-crashloader` `clk_ignore_unused` fix (`liferaft-rpi5-talos-crash-drill`) | ✅ |
 | [plans/2026-12-11-arm64-kexec-uefi-smbios-and-kaslr.md](plans/2026-12-11-arm64-kexec-uefi-smbios-and-kaslr.md) | Implementation plan (Complete) for preserving UEFI/SMBIOS and injecting fresh `kaslr-seed`/`rng-seed` across `arm64` `SYS_kexec_load` (`liferaft-arm64-kexec-uefi-smbios`, `liferaft-arm64-fdt-kaslr-seed`) | ✅ |
-| [plans/2026-12-11-rpi5-prod-uki.md](plans/2026-12-11-rpi5-prod-uki.md) | Implementation plan (Planning) for RPi 5 production mTLS UKI (`liferaft-rpi5-prod.efi`), RTC-less SNTPv4 + `MonotonicFloorTimeProvider` hardening, GitOps `cert-manager` PKI, and PE signing analysis (`liferaft-rpi5-prod-uki`) | ✅ |
+| [plans/2026-12-11-rpi5-prod-uki.md](plans/2026-12-11-rpi5-prod-uki.md) | Implementation plan (Complete) for RPi 5 production mTLS UKI (`liferaft-rpi5-prod.efi`), RTC-less SNTPv4 + `MonotonicFloorTimeProvider` hardening, GitOps `cert-manager` PKI, and PE signing analysis (`liferaft-rpi5-prod-uki`) | ✅ |
 | [benchmarks/2026-12-11-coverage-baseline.md](benchmarks/2026-12-11-coverage-baseline.md) | Measured workspace `llvm-cov` coverage baseline (`58.72%` -> `62.50%` lines, `61.7%` Linux R2) and `aarch64` QEMU E2E regression summary (`liferaft-refine-test-gaps`) | ✅ |
 | [runbooks/build-usb-image.md](runbooks/build-usb-image.md) | Operational runbook: build `liferaft-usb-<profile>.img` using `scripts/build-usb.sh` defaults and overrides | ✅ |
 | [runbooks/usb-bootstrap.md](runbooks/usb-bootstrap.md) | Operational runbook: flash, boot, verify the bare-metal USB auto-installer, and upgrade Partition 1 ESP in place | ✅ |

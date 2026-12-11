@@ -21,12 +21,12 @@ change in [log.md](log.md).
 
 ## Current Cycle
 
-Phase 0 QEMU spikes, physical Raspberry Pi 5 UEFI bring-up, and per-target DTB
-native `arm64` `SYS_kexec_load` into Talos v1.14.7 are done. The open work is
-the one remaining Phase 0 design task (`liferaft-arch-capi`), promoting the
-proposed ADRs, preserving UEFI/SMBIOS tables across `arm64` `SYS_kexec_load`
-(`liferaft-arm64-kexec-uefi-smbios`), and the queued follow-on epics filed in
-`bd`.
+Phase 0 QEMU spikes, physical Raspberry Pi 5 UEFI bring-up, per-target DTB
+native `arm64` `SYS_kexec_load` into Talos v1.14.7, live `6.18.65-talos` crash
+recovery, UEFI/SMBIOS + KASLR preservation, and the production mTLS UKI rollout
+(`liferaft-rpi5-prod-uki`) are done. The open work is the one remaining Phase 0
+design task (`liferaft-arch-capi`), promoting the proposed ADRs, and the queued
+follow-on features/epics filed in `bd` (next up: `liferaft-uki-upgrade`).
 
 ### Phase 0 leftovers
 
@@ -66,17 +66,13 @@ Epic: `liferaft-arch`
   `liferaft-ctl` (the production CLI in ADR-0001) is not in the workspace yet;
   production access today is the REST API only.
 
-### Follow-on (filed, not started)
+### Follow-on (filed, open)
 
-- [ ] `liferaft-rpi5-talos-crash-drill` (P1) — verify live `6.18.65-talos` panic -> crash-mode `liferaft` -> `/proc/vmcore` + clean reset on physical RPi 5.
-- [ ] `liferaft-rpi5-prod-uki` (P1) — build and roll out production mTLS `liferaft-rpi5-prod.efi` (no dev SSH/API) and check crash UKI PE signing.
-- [ ] `liferaft-arm64-kexec-uefi-smbios` — preserve `/chosen/linux,uefi-*` across native `arm64` `SYS_kexec_load` so kexec'd Talos exposes `/sys/firmware/dmi/tables` and `hardware.SystemInfoController` succeeds cleanly.
-- [ ] `liferaft-arm64-fdt-kaslr-seed` — inject fresh `/chosen/kaslr-seed` and `/chosen/rng-seed` during `fdt.rs` `kexec` merge.
+- [ ] `liferaft-uki-upgrade` — verified UKI upgrade from a running target OS (RPi 5 3-path ESP + T490s migration off `soft-bmc@3de7cd5`), separate from OS provisioning.
 - [ ] `liferaft-native-tink-agent` — investigate native CaptainOS / `tink-agent` compatibility inside `liferaft` to eliminate the CaptainOS `kexec` hop.
 - [ ] `liferaft-usb-preflight` — network and hardware gate before a destructive USB flash, plus a non-destructive discovery boot.
 - [ ] `liferaft-controller` — controller check-in boot mode (research, then client, then home-lab integration).
 - [ ] `liferaft-crash-upload` — two-tier crash upload inside a 512M `crashkernel` budget.
-- [ ] `liferaft-uki-upgrade` — verified UKI upgrade from a running target OS, separate from OS provisioning.
 
 ## Achieved
 
@@ -103,6 +99,17 @@ Epic: `liferaft-arch`
   `ttyAMA0` console & `amba_console` lockout resolution, verified hands-free
   booting upstream Talos v1.14.7 `6.18.65-talos` on Raspberry Pi 5 — see
   [arm64-kexec-and-fdt.md](architecture/arm64-kexec-and-fdt.md)).
+- **2026-12-11:** Closed `liferaft-eng-baseline` (`factory-gate` v0.2.0 R1/R2
+  policy-as-code verification) and `liferaft-refine` (module decomposition,
+  PID 1 safety & `unsafe` consolidation, workspace coverage `62.50%` lines).
+- **2026-12-11:** Closed `liferaft-rpi5-talos-crash-drill` (`rpi-6.18.y`
+  dual-RP1 crash kernel verified live on `6.18.65-talos` `sysrq c` -> 16.71 GB
+  valid ELF `/proc/vmcore` -> clean reset), `liferaft-arm64-kexec-uefi-smbios`
+  and `liferaft-arm64-fdt-kaslr-seed` (`EFI v2.11`, `SMBIOS 3.7.0`, populated
+  `talosctl get systeminformations`, `KASLR enabled`), and `liferaft-rpi5-prod-uki`
+  (generic `liferaft-rpi5-prod.efi` with SNTPv4 + `MonotonicFloorTimeProvider`
+  RTC-less clock hardening, `:22` removed, GitOps `cert-manager` mTLS OU RBAC,
+  live cutover on `rpi5-cp-01`).
 
 ## Related
 
