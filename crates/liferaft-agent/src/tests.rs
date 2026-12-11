@@ -1,0 +1,1473 @@
+use crate::boot::{resolve_kexec_request, BootRuntimeConfig, BootStatus};
+use crate::console::{render_console_banner, render_usb_installer_screen, UsbInstallerScreenInfo};
+use crate::http::auth::{required_role_for_route, resolve_api_auth_mode, ApiAuthMode, RequestAuth};
+use crate::http::parser::{
+    read_http_request, HttpRequest, MAX_CONCURRENT_API_CONNS, MAX_HTTP_BODY_BYTES,
+    MAX_HTTP_HEADER_BYTES,
+};
+use crate::http::routes::{
+    build_capabilities_response, check_boot_media_allows_target, handle_http_request,
+    handle_put_boot_config_with_writer, handle_storage_apply, API_ERROR_CODES,
+};
+use crate::http::{serve_api_listener, serve_api_listener_with_limit};
+use crate::network::{
+    discover_wired_ifaces_with_carrier, resolve_readonly_config_esp, sanitize_wifi_log_summary,
+};
+use crate::state::{
+    parse_power_reset_action, synthesize_initial_boot_config, AgentContext, AgentStatus,
+    BootController, NetworkStatus,
+};
+use crate::tls::{self, ApiRole, ClientIdentity};
+use liferaft_core::boot_config::{BootConfig, BootTargetEntry, BootTargetMode};
+use liferaft_core::esp::{BootMediaStatus, BootedEsp, DiskTransport, EspBootstrapConfig};
+use liferaft_core::storage::{
+    apply_plan_detailed, ApplyOutcome, ApplyReport, StoragePolicy, StorageState, StorageTemplate,
+};
+use rustls::StreamOwned;
+use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
+
+fn sample_esp(disk: &str, transport: DiskTransport) -> BootedEsp {
+    BootedEsp {
+        disk_name: disk.trim_start_matches("/dev/").to_string(),
+        disk_path: PathBuf::from(disk),
+        disk_guid: "11111111-1111-1111-1111-111111111111".to_string(),
+        part_path: PathBuf::from(format!("{disk}1")),
+        part_name: "EFI System Partition".to_string(),
+        part_uuid: "22222222-2222-2222-2222-222222222222".to_string(),
+        sector_size: 512,
+        removable: transport == DiskTransport::Usb,
+        transport,
+        is_usb_bootstrap: transport == DiskTransport::Usb,
+        matched_by: "LoaderDevicePartUUID".to_string(),
+    }
+}
+
+#[test]
+fn boot_media_fails_closed_on_unknown_ambiguous_crash_and_usb_target() {
+    let unknown = BootMediaStatus::Unknown {
+        reason: "no efivar".to_string(),
+    };
+    assert!(check_boot_media_allows_target(&unknown, Some("/dev/nvme0n1")).is_err());
+
+    let ambig = BootMediaStatus::Ambiguous {
+        reason: "2 esps".to_string(),
+        candidates: vec![],
+    };
+    assert!(check_boot_media_allows_target(&ambig, Some("/dev/nvme0n1")).is_err());
+
+    let crash = BootMediaStatus::CrashRecovery {
+        reason: "crash kernel".to_string(),
+    };
+    assert!(check_boot_media_allows_target(&crash, Some("/dev/nvme0n1")).is_err());
+
+    let usb = BootMediaStatus::Proven {
+        esp: sample_esp("/dev/sda", DiskTransport::Usb),
+    };
+    assert!(check_boot_media_allows_target(&usb, Some("/dev/sda")).is_err());
+    assert!(check_boot_media_allows_target(&usb, Some("/dev/nvme0n1")).is_ok());
+
+    let nvme = BootMediaStatus::Proven {
+        esp: sample_esp("/dev/nvme0n1", DiskTransport::Nvme),
+    };
+    assert!(check_boot_media_allows_target(&nvme, Some("/dev/nvme0n1")).is_ok());
+}
+
+#[test]
+fn storage_apply_defaults_to_preview_enforces_digests_400_409_and_partial_failure() {
+    use liferaft_core::storage::{
+        DiskInfo, EspAttestation, EspObservationStatus, FsProbeStatus, GptPartInfo, StorageProbes,
+        GPT_ESP_TYPE_GUID_STR, MIB,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let sample_state = |disk_gib: u64| StorageState {
+        probe_complete: true,
+        probes: StorageProbes::default(),
+        disks: vec![DiskInfo {
+            path: "/dev/vda".to_string(),
+            name: "vda".to_string(),
+            size_bytes: disk_gib * 1024 * MIB,
+            sector_size: 512,
+            removable: false,
+            transport: DiskTransport::Virtio,
+            has_gpt: true,
+            disk_guid: Some("11111111-1111-1111-1111-111111111111".to_string()),
+            gpt_header_valid: true,
+            backup_gpt_valid: true,
+            backup_at_disk_end: true,
+            gpt_errors: vec![],
+            esp_attestation: Some(EspAttestation {
+                part_number: 1,
+                part_path: "/dev/vda1".to_string(),
+                part_uuid: "22222222-2222-2222-2222-222222222222".to_string(),
+                start_lba: 2048,
+                end_lba: 526335,
+                start_byte: 2048 * 512,
+                end_byte: 526336 * 512 - 1,
+                size_bytes: 256 * MIB,
+                raw_sha256: Some("a".repeat(64)),
+                observation_status: EspObservationStatus::Observed,
+                observation_error: None,
+            }),
+            last_usable_lba: (disk_gib * 1024 * MIB / 512) - 34,
+            partitions: vec![GptPartInfo {
+                number: 1,
+                path: "/dev/vda1".to_string(),
+                name: "EFI System Partition".to_string(),
+                type_guid: GPT_ESP_TYPE_GUID_STR.to_string(),
+                part_uuid: "22222222-2222-2222-2222-222222222222".to_string(),
+                start_lba: 2048,
+                end_lba: 526335,
+                start_byte: 2048 * 512,
+                end_byte: 526336 * 512 - 1,
+                size_bytes: 256 * MIB,
+                is_esp: true,
+                detected_fs: Some("vfat".to_string()),
+                fs_probe_status: FsProbeStatus::Probed,
+            }],
+        }],
+        pvs: vec![],
+        vgs: vec![],
+        lvs: vec![],
+    };
+
+    let tpl_yaml = r#"
+apiVersion: liferaft.io/v1alpha1
+kind: StorageTemplate
+metadata:
+  name: test-apply
+spec:
+  disk:
+    byPath: /dev/vda
+  esp:
+    preserve: true
+    minSizeMiB: 256
+  lvm:
+    volumeGroup: vg_sys
+    logicalVolumes:
+      - name: root
+        size: 512MiB
+        filesystem: ext4
+"#;
+    let boot_media = BootMediaStatus::Proven {
+        esp: sample_esp("/dev/vda", DiskTransport::Virtio),
+    };
+    let policy = StoragePolicy::default();
+    let lock = Arc::new(Mutex::new(()));
+    let writes = AtomicUsize::new(0);
+
+    // 1) Default POST /v1/storage/apply (no confirm) returns preview and executes 0 writes.
+    let req_default = HttpRequest {
+        method: "POST".to_string(),
+        path: "/v1/storage/apply".to_string(),
+        body: tpl_yaml.to_string(),
+        ..Default::default()
+    };
+    let (code, body) = handle_storage_apply(
+        &req_default,
+        &boot_media,
+        &policy,
+        &lock,
+        || Ok(sample_state(2)),
+        |plan, dry| {
+            assert!(dry);
+            apply_plan_detailed(plan, true)
+        },
+    );
+    assert_eq!(code, "HTTP/1.1 200 OK");
+    let parsed: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(parsed["outcome"], "preview");
+    let plan_digest = parsed["planDigest"].as_str().unwrap().to_string();
+    assert_eq!(plan_digest.len(), 64);
+
+    // 2) Malformed query or confirm=true without digest returns 400 Bad Request.
+    for bad_q in [
+        "confirm=maybe",
+        "confirm=true",
+        "confirm=true&dry_run=true",
+        "unknown=1",
+        "confirm=true&plan_digest=not-a-sha",
+    ] {
+        let req = HttpRequest {
+            method: "POST".to_string(),
+            path: "/v1/storage/apply".to_string(),
+            query: bad_q.to_string(),
+            body: tpl_yaml.to_string(),
+            ..Default::default()
+        };
+        let (code, _) = handle_storage_apply(
+            &req,
+            &boot_media,
+            &policy,
+            &lock,
+            || Ok(sample_state(2)),
+            |_, _| panic!("apply must not run on 400"),
+        );
+        assert_eq!(code, "HTTP/1.1 400 Bad Request", "query={bad_q}");
+    }
+
+    // 3) Stale digest (disk grew from 2 GiB to 4 GiB) returns 409 Conflict and 0 writes.
+    let req_stale = HttpRequest {
+        method: "POST".to_string(),
+        path: "/v1/storage/apply".to_string(),
+        query: format!("confirm=true&plan_digest={plan_digest}"),
+        body: tpl_yaml.to_string(),
+        ..Default::default()
+    };
+    let (code, body) = handle_storage_apply(
+        &req_stale,
+        &boot_media,
+        &policy,
+        &lock,
+        || Ok(sample_state(4)),
+        |_, _| panic!("apply must not run on drift"),
+    );
+    assert_eq!(code, "HTTP/1.1 409 Conflict");
+    let conflict: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(conflict["expectedPlanDigest"], plan_digest);
+    assert_ne!(conflict["actualPlanDigest"], plan_digest);
+
+    // 4) Matching digest via header commits and returns 200 with outcome=committed.
+    let mut hdrs = HashMap::new();
+    hdrs.insert("x-liferaft-plan-digest".to_string(), plan_digest.clone());
+    let req_commit = HttpRequest {
+        method: "POST".to_string(),
+        path: "/v1/storage/apply".to_string(),
+        query: "confirm=true".to_string(),
+        headers: hdrs,
+        body: tpl_yaml.to_string(),
+    };
+    let (code, body) = handle_storage_apply(
+        &req_commit,
+        &boot_media,
+        &policy,
+        &lock,
+        || Ok(sample_state(2)),
+        |plan, dry| {
+            assert!(!dry);
+            writes.fetch_add(1, Ordering::SeqCst);
+            ApplyReport {
+                outcome: ApplyOutcome::Committed,
+                template_name: plan.template_name.clone(),
+                target_disk: plan.target_disk.clone(),
+                esp_partition: plan.esp_partition.clone(),
+                esp_before: plan.esp_before.clone(),
+                esp_after: Some(plan.esp_before.clone()),
+                esp_verified_unchanged: true,
+                dry_run: false,
+                actions_planned: plan.actions.len(),
+                actions_executed: plan.actions.len(),
+                failed_action_index: None,
+                failed_action: None,
+                error: None,
+                log: vec!["OK".to_string()],
+            }
+        },
+    );
+    assert_eq!(code, "HTTP/1.1 200 OK");
+    assert_eq!(writes.load(Ordering::SeqCst), 1);
+    let ok_json: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(ok_json["outcome"], "committed");
+
+    // 5) Concurrent mutation lock held -> 409 Conflict.
+    let _held = lock.lock().unwrap();
+    let (code, _) = handle_storage_apply(
+        &req_commit,
+        &boot_media,
+        &policy,
+        &lock,
+        || Ok(sample_state(2)),
+        |_, _| panic!("apply must not run while locked"),
+    );
+    assert_eq!(code, "HTTP/1.1 409 Conflict");
+    drop(_held);
+
+    // 6) Partial failure returns 500 with structured outcome=partial-failure.
+    let (code, body) = handle_storage_apply(
+        &req_commit,
+        &boot_media,
+        &policy,
+        &lock,
+        || Ok(sample_state(2)),
+        |plan, _| ApplyReport {
+            outcome: ApplyOutcome::PartialFailure,
+            template_name: plan.template_name.clone(),
+            target_disk: plan.target_disk.clone(),
+            esp_partition: plan.esp_partition.clone(),
+            esp_before: plan.esp_before.clone(),
+            esp_after: Some(plan.esp_before.clone()),
+            esp_verified_unchanged: true,
+            dry_run: false,
+            actions_planned: plan.actions.len(),
+            actions_executed: 1,
+            failed_action_index: Some(1),
+            failed_action: plan.actions.get(1).cloned(),
+            error: Some("simulated pvcreate failure".to_string()),
+            log: vec!["CREATED_GPT_PART".to_string()],
+        },
+    );
+    assert_eq!(code, "HTTP/1.1 500 Internal Server Error");
+    let pf: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(pf["outcome"], "partial-failure");
+    assert_eq!(pf["report"]["actionsExecuted"], 1);
+    assert_eq!(pf["report"]["failedActionIndex"], 1);
+}
+
+#[test]
+fn prod_fails_closed_without_pki_and_mtls_enforces_rbac_and_strict_routes() {
+    use liferaft_core::esp::EspTlsMaterials;
+    use rustls::{ClientConfig, ClientConnection, RootCertStore};
+    use rustls_pki_types::pem::PemObject;
+    use rustls_pki_types::{CertificateDer, PrivateKeyDer, ServerName};
+    use std::net::SocketAddr;
+
+    // 1) prod profile with missing PKI must fail closed (never plaintext HTTP).
+    let empty_cfg = EspBootstrapConfig::default();
+    let params = HashMap::new();
+    let nonexistent_dir = PathBuf::from("/nonexistent-liferaft-pki-dir");
+    let prod_missing = resolve_api_auth_mode("prod", &empty_cfg, &params, &nonexistent_dir);
+    assert!(matches!(
+        prod_missing,
+        ApiAuthMode::DisabledMissingPki { .. }
+    ));
+
+    // Even with allow_insecure_dev_api=1, prod NEVER allows plaintext HTTP.
+    let mut prod_insecure_params = HashMap::new();
+    prod_insecure_params.insert(
+        "liferaft.allow_insecure_dev_api".to_string(),
+        "1".to_string(),
+    );
+    let prod_still_closed =
+        resolve_api_auth_mode("prod", &empty_cfg, &prod_insecure_params, &nonexistent_dir);
+    assert!(matches!(
+        prod_still_closed,
+        ApiAuthMode::DisabledMissingPki { .. }
+    ));
+
+    // 2) dev profile without PKI defaults to read-only plaintext HTTP.
+    let dev_default = resolve_api_auth_mode("dev", &empty_cfg, &params, &nonexistent_dir);
+    assert!(matches!(
+        dev_default,
+        ApiAuthMode::DevHttp {
+            allow_insecure_writes: false
+        }
+    ));
+
+    // Verify dev plaintext blocks mutating routes with 403 and rejects unknown routes with 404.
+    let dummy_status = Arc::new(Mutex::new(AgentStatus {
+        name: "liferaft-agent",
+        version: "0.1.0",
+        arch: "test",
+        profile: "dev".to_string(),
+        boot_mode: "normal".to_string(),
+        booted_disk: None,
+        booted_esp: None,
+        boot_media: BootMediaStatus::Unknown {
+            reason: "test".to_string(),
+        },
+        api_mode: "dev-http-readonly".to_string(),
+        ssh_mode: "disabled".to_string(),
+        network: NetworkStatus::default(),
+        ipxe_url: None,
+        state: "ready".to_string(),
+        boot: BootStatus::default(),
+        crash_report: None,
+    }));
+    let boot_media = BootMediaStatus::Unknown {
+        reason: "test".to_string(),
+    };
+    let policy = StoragePolicy::default();
+    let lock = Arc::new(Mutex::new(()));
+    let boot_cfg = BootRuntimeConfig::from_env("dev", &empty_cfg, &params, &nonexistent_dir);
+    let boot_ctrl = Arc::new(BootController::new(BootConfig::default(), false));
+    let boot_in_flight = Arc::new(AtomicBool::new(false));
+    let ctx = AgentContext {
+        status: Arc::clone(&dummy_status),
+        boot_media: boot_media.clone(),
+        storage_policy: policy.clone(),
+        storage_lock: Arc::clone(&lock),
+        boot_cfg: boot_cfg.clone(),
+        boot_ctrl: Arc::clone(&boot_ctrl),
+        boot_in_flight: Arc::clone(&boot_in_flight),
+    };
+    let dev_ro_auth = RequestAuth::DevHttp {
+        allow_insecure_writes: false,
+    };
+    assert_eq!(
+        handle_http_request(
+            &HttpRequest {
+                method: "GET".to_string(),
+                path: "/v1/status".to_string(),
+                ..Default::default()
+            },
+            &ctx,
+            &dev_ro_auth,
+        )
+        .0,
+        "HTTP/1.1 200 OK"
+    );
+    assert_eq!(
+        handle_http_request(
+            &HttpRequest {
+                method: "POST".to_string(),
+                path: "/v1/boot/kexec".to_string(),
+                ..Default::default()
+            },
+            &ctx,
+            &dev_ro_auth,
+        )
+        .0,
+        "HTTP/1.1 403 Forbidden"
+    );
+    assert_eq!(
+        handle_http_request(
+            &HttpRequest {
+                method: "GET".to_string(),
+                path: "/nonexistent".to_string(),
+                ..Default::default()
+            },
+            &ctx,
+            &dev_ro_auth,
+        )
+        .0,
+        "HTTP/1.1 404 Not Found"
+    );
+    assert_eq!(
+        handle_http_request(
+            &HttpRequest {
+                method: "GET".to_string(),
+                path: "/v1/boot/kexec".to_string(),
+                ..Default::default()
+            },
+            &ctx,
+            &dev_ro_auth,
+        )
+        .0,
+        "HTTP/1.1 405 Method Not Allowed"
+    );
+
+    // 3) Full loopback HTTPS + mTLS server with ephemeral OpenSSL PKI.
+    let pki = tls::test_pki::generate_ephemeral_pki("loopback-mtls");
+    let esp_with_pki = EspBootstrapConfig {
+        tls: EspTlsMaterials {
+            ca_pem: Some(pki.ca_pem.clone()),
+            node_cert_pem: Some(pki.server_cert_pem.clone()),
+            node_key_pem: Some(pki.server_key_pem.clone()),
+        },
+        ..Default::default()
+    };
+    let mtls_auth = resolve_api_auth_mode("prod", &esp_with_pki, &params, &nonexistent_dir);
+    assert!(
+        matches!(mtls_auth, ApiAuthMode::Mtls { .. }),
+        "expected Mtls, got: {}",
+        match &mtls_auth {
+            ApiAuthMode::Mtls { source, .. } => format!("Mtls({source})"),
+            ApiAuthMode::DevHttp {
+                allow_insecure_writes,
+            } => format!("DevHttp({allow_insecure_writes})"),
+            ApiAuthMode::DisabledMissingPki { reason } => format!("DisabledMissingPki({reason})"),
+        }
+    );
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr: SocketAddr = listener.local_addr().unwrap();
+    let srv_ctx = ctx.clone();
+    thread::spawn(move || {
+        serve_api_listener(listener, srv_ctx, mtls_auth);
+    });
+
+    let provider = tls::ring_crypto_provider();
+    let make_roots = |ca_pem: &str| {
+        let mut roots = RootCertStore::empty();
+        let ca = CertificateDer::pem_slice_iter(ca_pem.as_bytes())
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        roots.add_parsable_certificates(ca);
+        Arc::new(roots)
+    };
+
+    let send_mtls = |cert_pem: Option<(&str, &str)>, raw_req: &str| -> Result<String, String> {
+        let roots = make_roots(&pki.ca_pem);
+        let builder = ClientConfig::builder_with_provider(provider.clone())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(roots);
+        let cfg = match cert_pem {
+            Some((c, k)) => {
+                let certs = CertificateDer::pem_slice_iter(c.as_bytes())
+                    .collect::<Result<Vec<_>, _>>()
+                    .unwrap();
+                let key = PrivateKeyDer::from_pem_slice(k.as_bytes()).unwrap();
+                builder.with_client_auth_cert(certs, key).unwrap()
+            }
+            None => builder.with_no_client_auth(),
+        };
+        let tcp = TcpStream::connect(addr).map_err(|e| e.to_string())?;
+        let _ = tcp.set_read_timeout(Some(Duration::from_secs(5)));
+        let _ = tcp.set_write_timeout(Some(Duration::from_secs(5)));
+        let server_name = ServerName::try_from("localhost").unwrap();
+        let conn = ClientConnection::new(Arc::new(cfg), server_name).unwrap();
+        let mut tls_stream = StreamOwned::new(conn, tcp);
+        tls_stream
+            .write_all(raw_req.as_bytes())
+            .map_err(|e| e.to_string())?;
+        tls_stream.flush().map_err(|e| e.to_string())?;
+        let mut resp = String::new();
+        tls_stream
+            .read_to_string(&mut resp)
+            .map_err(|e| e.to_string())?;
+        if resp.is_empty() {
+            return Err("empty response (peer closed)".to_string());
+        }
+        Ok(resp)
+    };
+
+    // 3a) Plaintext HTTP client to mTLS listener must fail / receive no HTTP 200.
+    {
+        let mut tcp = TcpStream::connect(addr).unwrap();
+        let _ = tcp.set_read_timeout(Some(Duration::from_secs(2)));
+        let _ = tcp.write_all(b"GET /v1/status HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        let mut buf = Vec::new();
+        let _ = tcp.read_to_end(&mut buf);
+        assert!(
+            !String::from_utf8_lossy(&buf).starts_with("HTTP/1.1 200"),
+            "plaintext HTTP must never succeed on mTLS listener"
+        );
+    }
+
+    let get_status = "GET /v1/status HTTP/1.1\r\nHost: localhost\r\n\r\n";
+    let get_404 = "GET /does-not-exist HTTP/1.1\r\nHost: localhost\r\n\r\n";
+    let post_kexec = "POST /v1/boot/kexec HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\n\r\n";
+    let post_apply_commit = "POST /v1/storage/apply?confirm=true HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\n\r\n";
+
+    // 3b) TLS without client cert must fail handshake.
+    assert!(send_mtls(None, get_status).is_err());
+
+    // 3c) TLS with untrusted CA client cert must fail handshake.
+    assert!(send_mtls(
+        Some((&pki.untrusted_cert_pem, &pki.untrusted_key_pem)),
+        get_status,
+    )
+    .is_err());
+
+    // 3d) Valid CA cert with unknown OU gets 403 Forbidden.
+    let guest_resp = send_mtls(
+        Some((&pki.unknown_ou_cert_pem, &pki.unknown_ou_key_pem)),
+        get_status,
+    )
+    .unwrap();
+    assert!(
+        guest_resp.starts_with("HTTP/1.1 403 Forbidden"),
+        "{guest_resp}"
+    );
+
+    // 3e) OU=readonly: allowed GET /v1/status, 404 unknown, 403 on kexec & storage apply commit.
+    let ro_status = send_mtls(
+        Some((&pki.readonly_cert_pem, &pki.readonly_key_pem)),
+        get_status,
+    )
+    .unwrap();
+    assert!(ro_status.starts_with("HTTP/1.1 200 OK"), "{ro_status}");
+
+    let ro_404 = send_mtls(
+        Some((&pki.readonly_cert_pem, &pki.readonly_key_pem)),
+        get_404,
+    )
+    .unwrap();
+    assert!(ro_404.starts_with("HTTP/1.1 404 Not Found"), "{ro_404}");
+
+    let ro_kexec = send_mtls(
+        Some((&pki.readonly_cert_pem, &pki.readonly_key_pem)),
+        post_kexec,
+    )
+    .unwrap();
+    assert!(ro_kexec.starts_with("HTTP/1.1 403 Forbidden"), "{ro_kexec}");
+
+    let ro_apply = send_mtls(
+        Some((&pki.readonly_cert_pem, &pki.readonly_key_pem)),
+        post_apply_commit,
+    )
+    .unwrap();
+    assert!(ro_apply.starts_with("HTTP/1.1 403 Forbidden"), "{ro_apply}");
+
+    // 3f) OU=bmc-automation: denied 403 on storage apply commit, passes auth on kexec (gets 400 missing ipxeUrl).
+    let auto_apply = send_mtls(
+        Some((&pki.automation_cert_pem, &pki.automation_key_pem)),
+        post_apply_commit,
+    )
+    .unwrap();
+    assert!(
+        auto_apply.starts_with("HTTP/1.1 403 Forbidden"),
+        "{auto_apply}"
+    );
+
+    let auto_kexec = send_mtls(
+        Some((&pki.automation_cert_pem, &pki.automation_key_pem)),
+        post_kexec,
+    )
+    .unwrap();
+    assert!(
+        auto_kexec.starts_with("HTTP/1.1 400 Bad Request"),
+        "{auto_kexec}"
+    );
+
+    // 3g) OU=admin: passes auth on storage apply commit (gets 400 missing digest, not 403).
+    let admin_apply = send_mtls(
+        Some((&pki.admin_cert_pem, &pki.admin_key_pem)),
+        post_apply_commit,
+    )
+    .unwrap();
+    assert!(
+        admin_apply.starts_with("HTTP/1.1 400 Bad Request"),
+        "{admin_apply}"
+    );
+}
+
+#[test]
+fn usb_installer_and_internal_esp_console_screens_are_distinct() {
+    let guarded = render_usb_installer_screen(&UsbInstallerScreenInfo {
+        version: "0.1.0",
+        arch: "x86_64",
+        profile: "dev",
+        source_esp: "/dev/sda1",
+        source_label: "LIFERAFT-USB",
+        target_disk: "/dev/nvme0n1",
+        target_transport: "nvme",
+        target_size_bytes: 256 * 1024 * 1024 * 1024,
+        esp_size_mib: 512,
+        existing_summary: "ESP(vfat), VG:old",
+        assets_summary: "6 files (pki=no, wifi=yes, ssh-keys=yes)",
+        guard_enabled: true,
+        countdown_secs: 5,
+    });
+    assert!(guarded.contains("LIFERAFT USB INSTALLER  [DESTRUCTIVE]"));
+    assert!(guarded.contains("Press ENTER to ERASE /dev/nvme0n1"));
+    assert!(guarded.contains("VG:old"));
+
+    let auto = render_usb_installer_screen(&UsbInstallerScreenInfo {
+        version: "0.1.0",
+        arch: "x86_64",
+        profile: "prod",
+        source_esp: "/dev/sda1",
+        source_label: "LIFERAFT-USB",
+        target_disk: "/dev/nvme0n1",
+        target_transport: "nvme",
+        target_size_bytes: 256 * 1024 * 1024 * 1024,
+        esp_size_mib: 512,
+        existing_summary: "blank disk",
+        assets_summary: "9 files (pki=yes, wifi=no, ssh-keys=no)",
+        guard_enabled: false,
+        countdown_secs: 5,
+    });
+    assert!(auto.contains("LIFERAFT USB INSTALLER  [DESTRUCTIVE]"));
+    assert!(auto.contains("AUTO-FLASH — Erasing /dev/nvme0n1 in 5s"));
+
+    let internal_status = AgentStatus {
+        name: "liferaft-agent",
+        version: "0.1.0",
+        arch: "x86_64",
+        profile: "prod".to_string(),
+        boot_mode: "normal".to_string(),
+        booted_disk: Some("/dev/nvme0n1".to_string()),
+        booted_esp: Some("/dev/nvme0n1p1".to_string()),
+        boot_media: BootMediaStatus::Unknown {
+            reason: "test".to_string(),
+        },
+        api_mode: "https-mtls".to_string(),
+        ssh_mode: "disabled".to_string(),
+        network: NetworkStatus {
+            iface: Some("eth0".to_string()),
+            mac: Some("52:54:00:12:34:56".to_string()),
+            ipv4: Some("192.0.2.50".to_string()),
+            mode: "dhcp".to_string(),
+            wifi_ssid: None,
+            wifi_detail: None,
+        },
+        ipxe_url: None,
+        state: "ready".to_string(),
+        boot: BootStatus::default(),
+        crash_report: None,
+    };
+    let internal_banner = render_console_banner(&internal_status, "/dev/nvme0n1(nvme,238.5 GiB)");
+    assert!(internal_banner.contains("LIFERAFT READY  [INTERNAL ESP — PROTECTED]"));
+    assert!(internal_banner.contains("PROTECTED — ESP immutable"));
+    assert!(!internal_banner.contains("USB INSTALLER"));
+
+    let mut crash_status = internal_status;
+    crash_status.boot_mode = "crash".to_string();
+    let crash_banner = render_console_banner(&crash_status, "/dev/nvme0n1(nvme,238.5 GiB)");
+    assert!(crash_banner.contains("LIFERAFT CRASH RECOVERY"));
+
+    // Confirm /v1/bootstrap/install is no longer exposed on the HTTP router.
+    let removed_req = HttpRequest {
+        method: "POST".to_string(),
+        path: "/v1/bootstrap/install".to_string(),
+        ..Default::default()
+    };
+    let (status_line, err_body) = required_role_for_route(&removed_req).unwrap_err();
+    assert_eq!(status_line, "HTTP/1.1 404 Not Found");
+    assert!(err_body.contains("\"not_found\""));
+}
+
+#[test]
+fn healthz_capabilities_and_typed_error_envelopes() {
+    let dummy_status = Arc::new(Mutex::new(AgentStatus {
+        name: "liferaft-agent",
+        version: "0.1.0",
+        arch: "test",
+        profile: "prod".to_string(),
+        boot_mode: "normal".to_string(),
+        booted_disk: None,
+        booted_esp: None,
+        boot_media: BootMediaStatus::Unknown {
+            reason: "test".to_string(),
+        },
+        api_mode: "https-mtls".to_string(),
+        ssh_mode: "disabled".to_string(),
+        network: NetworkStatus::default(),
+        ipxe_url: None,
+        state: "ready".to_string(),
+        boot: BootStatus::default(),
+        crash_report: None,
+    }));
+    let boot_media = BootMediaStatus::Proven {
+        esp: liferaft_core::esp::BootedEsp {
+            disk_name: "sda".to_string(),
+            disk_path: PathBuf::from("/dev/sda"),
+            disk_guid: "11111111-1111-1111-1111-111111111111".to_string(),
+            part_path: PathBuf::from("/dev/sda1"),
+            part_name: "LIFERAFT-USB".to_string(),
+            part_uuid: "22222222-2222-2222-2222-222222222222".to_string(),
+            sector_size: 512,
+            removable: true,
+            transport: liferaft_core::esp::DiskTransport::Usb,
+            is_usb_bootstrap: true,
+            matched_by: "LoaderDevicePartUUID".to_string(),
+        },
+    };
+    let policy = StoragePolicy::default();
+    let lock = Arc::new(Mutex::new(()));
+    let empty_cfg = EspBootstrapConfig::default();
+    let params = HashMap::new();
+    let boot_cfg = BootRuntimeConfig::from_env("prod", &empty_cfg, &params, Path::new("/none"));
+    let boot_ctrl = Arc::new(BootController::new(BootConfig::default(), false));
+    let boot_in_flight = Arc::new(AtomicBool::new(false));
+    let admin_auth = RequestAuth::DevHttp {
+        allow_insecure_writes: true,
+    };
+    let ro_auth = RequestAuth::DevHttp {
+        allow_insecure_writes: false,
+    };
+
+    let ctx = AgentContext {
+        status: Arc::clone(&dummy_status),
+        boot_media,
+        storage_policy: policy,
+        storage_lock: lock,
+        boot_cfg,
+        boot_ctrl,
+        boot_in_flight,
+    };
+
+    // GET /v1/healthz
+    let (code, body) = handle_http_request(
+        &HttpRequest {
+            method: "GET".to_string(),
+            path: "/v1/healthz".to_string(),
+            ..Default::default()
+        },
+        &ctx,
+        &ro_auth,
+    );
+    assert_eq!(code, "HTTP/1.1 200 OK");
+    let hz: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(hz["status"], "ok");
+    assert_eq!(hz["apiVersion"], "v1");
+
+    // GET /v1/capabilities
+    let (code, body) = handle_http_request(
+        &HttpRequest {
+            method: "GET".to_string(),
+            path: "/v1/capabilities".to_string(),
+            ..Default::default()
+        },
+        &ctx,
+        &ro_auth,
+    );
+    assert_eq!(code, "HTTP/1.1 200 OK");
+    let cap: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(cap["apiVersion"], "v1");
+    assert_eq!(cap["limits"]["maxHeaderBytes"], MAX_HTTP_HEADER_BYTES);
+    assert_eq!(cap["limits"]["maxBodyBytes"], MAX_HTTP_BODY_BYTES);
+    assert_eq!(
+        cap["limits"]["maxConcurrentConnections"],
+        MAX_CONCURRENT_API_CONNS
+    );
+    assert_eq!(cap["features"]["typedErrors"], true);
+
+    // Typed error envelopes across routes
+    let cases = [
+        (
+            HttpRequest {
+                method: "GET".to_string(),
+                path: "/v1/does-not-exist".to_string(),
+                ..Default::default()
+            },
+            &ro_auth,
+            "HTTP/1.1 404 Not Found",
+            "not_found",
+        ),
+        (
+            HttpRequest {
+                method: "DELETE".to_string(),
+                path: "/v1/healthz".to_string(),
+                ..Default::default()
+            },
+            &ro_auth,
+            "HTTP/1.1 405 Method Not Allowed",
+            "method_not_allowed",
+        ),
+        (
+            HttpRequest {
+                method: "POST".to_string(),
+                path: "/v1/boot/kexec".to_string(),
+                ..Default::default()
+            },
+            &ro_auth,
+            "HTTP/1.1 403 Forbidden",
+            "forbidden",
+        ),
+        (
+            HttpRequest {
+                method: "POST".to_string(),
+                path: "/v1/storage/plan".to_string(),
+                body: "{not valid json or yaml".to_string(),
+                ..Default::default()
+            },
+            &admin_auth,
+            "HTTP/1.1 400 Bad Request",
+            "schema_error",
+        ),
+        (
+            HttpRequest {
+                method: "POST".to_string(),
+                path: "/v1/storage/plan".to_string(),
+                body: r#"{"apiVersion":"liferaft.io/v1alpha1","kind":"StorageTemplate","metadata":{"name":"t"},"spec":{"disk":{"byPath":"/dev/sda"},"esp":{"preserve":true}}}"#.to_string(),
+                ..Default::default()
+            },
+            &admin_auth,
+            "HTTP/1.1 422 Unprocessable Entity",
+            "booted_usb_protected",
+        ),
+    ];
+
+    for (req, auth, expected_status, expected_code) in cases {
+        let (status_line, body) = handle_http_request(&req, &ctx, auth);
+        assert_eq!(status_line, expected_status, "path={}", req.path);
+        let err: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(err["code"], expected_code, "body={body}");
+        assert!(err["error"].is_string(), "body={body}");
+        assert!(err["details"].is_object(), "body={body}");
+    }
+}
+
+#[test]
+fn strict_http_request_limits_and_malformed_framing() {
+    use std::io::Cursor;
+
+    // 1) Content-Length > MAX_HTTP_BODY_BYTES -> 413 payload_too_large
+    let raw_413 = format!(
+        "POST /v1/storage/plan HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\n\r\n",
+        MAX_HTTP_BODY_BYTES + 1
+    );
+    let err = read_http_request(&mut Cursor::new(raw_413.as_bytes())).unwrap_err();
+    let (status, body) = err.to_http_response().unwrap();
+    assert_eq!(status, "HTTP/1.1 413 Payload Too Large");
+    let j: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(j["code"], "payload_too_large");
+
+    // 2) Oversized headers (> MAX_HTTP_HEADER_BYTES) -> 431 headers_too_large
+    let big_val = "x".repeat(MAX_HTTP_HEADER_BYTES + 64);
+    let raw_431 = format!("GET /v1/healthz HTTP/1.1\r\nX-Big: {big_val}\r\n\r\n");
+    let err = read_http_request(&mut Cursor::new(raw_431.as_bytes())).unwrap_err();
+    let (status, body) = err.to_http_response().unwrap();
+    assert_eq!(status, "HTTP/1.1 431 Request Header Fields Too Large");
+    let j: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(j["code"], "headers_too_large");
+
+    // 3) Transfer-Encoding: chunked -> 400 invalid_request
+    let raw_chunked =
+        "POST /v1/boot/kexec HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n";
+    let err = read_http_request(&mut Cursor::new(raw_chunked.as_bytes())).unwrap_err();
+    let (status, body) = err.to_http_response().unwrap();
+    assert_eq!(status, "HTTP/1.1 400 Bad Request");
+    let j: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(j["code"], "invalid_request");
+
+    // 4) Duplicate conflicting Content-Length -> 400 invalid_request
+    let raw_dup =
+        "POST /v1/boot/kexec HTTP/1.1\r\nContent-Length: 2\r\nContent-Length: 4\r\n\r\n{}";
+    let err = read_http_request(&mut Cursor::new(raw_dup.as_bytes())).unwrap_err();
+    let (status, body) = err.to_http_response().unwrap();
+    assert_eq!(status, "HTTP/1.1 400 Bad Request");
+    let j: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(j["code"], "invalid_request");
+
+    // 5) Non-numeric Content-Length -> 400 invalid_request
+    let raw_bad_cl = "POST /v1/boot/kexec HTTP/1.1\r\nContent-Length: abc\r\n\r\n";
+    let err = read_http_request(&mut Cursor::new(raw_bad_cl.as_bytes())).unwrap_err();
+    let (status, body) = err.to_http_response().unwrap();
+    assert_eq!(status, "HTTP/1.1 400 Bad Request");
+    let j: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(j["code"], "invalid_request");
+
+    // 6) Truncated body -> 400 invalid_request
+    let raw_trunc = "POST /v1/boot/kexec HTTP/1.1\r\nContent-Length: 20\r\n\r\n{}";
+    let err = read_http_request(&mut Cursor::new(raw_trunc.as_bytes())).unwrap_err();
+    let (status, body) = err.to_http_response().unwrap();
+    assert_eq!(status, "HTTP/1.1 400 Bad Request");
+    let j: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(j["code"], "invalid_request");
+}
+
+#[test]
+fn concurrent_listener_non_blocking_healthz_and_503_overloaded() {
+    let dummy_status = Arc::new(Mutex::new(AgentStatus {
+        name: "liferaft-agent",
+        version: "0.1.0",
+        arch: "test",
+        profile: "dev".to_string(),
+        boot_mode: "normal".to_string(),
+        booted_disk: None,
+        booted_esp: None,
+        boot_media: BootMediaStatus::Unknown {
+            reason: "test".to_string(),
+        },
+        api_mode: "dev-http-readonly".to_string(),
+        ssh_mode: "disabled".to_string(),
+        network: NetworkStatus::default(),
+        ipxe_url: None,
+        state: "ready".to_string(),
+        boot: BootStatus::default(),
+        crash_report: None,
+    }));
+    let boot_media = BootMediaStatus::Unknown {
+        reason: "test".to_string(),
+    };
+    let policy = StoragePolicy::default();
+    let lock = Arc::new(Mutex::new(()));
+    let empty_cfg = EspBootstrapConfig::default();
+    let params = HashMap::new();
+    let boot_cfg = BootRuntimeConfig::from_env("dev", &empty_cfg, &params, Path::new("/none"));
+    let boot_ctrl = Arc::new(BootController::new(BootConfig::default(), false));
+    let boot_in_flight = Arc::new(AtomicBool::new(false));
+    let api_auth = ApiAuthMode::DevHttp {
+        allow_insecure_writes: false,
+    };
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let ctx = AgentContext {
+        status: dummy_status,
+        boot_media,
+        storage_policy: policy,
+        storage_lock: lock,
+        boot_cfg,
+        boot_ctrl,
+        boot_in_flight,
+    };
+    thread::spawn(move || {
+        serve_api_listener_with_limit(listener, ctx, api_auth, 2);
+    });
+
+    // Hold 1 slow/stalled connection open without sending anything.
+    let stall1 = TcpStream::connect(addr).unwrap();
+    thread::sleep(Duration::from_millis(40));
+
+    // Connection 2: GET /v1/healthz MUST succeed immediately despite stall1.
+    {
+        let mut fast = TcpStream::connect(addr).unwrap();
+        fast.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        fast.write_all(b"GET /v1/healthz HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .unwrap();
+        let mut resp = String::new();
+        fast.read_to_string(&mut resp).unwrap();
+        assert!(resp.starts_with("HTTP/1.1 200 OK"), "{resp}");
+        assert!(resp.contains(r#""status":"ok""#), "{resp}");
+    }
+
+    // Hold a 2nd slow connection so both slots (max_conns = 2) are saturated.
+    let stall2 = TcpStream::connect(addr).unwrap();
+    thread::sleep(Duration::from_millis(60));
+
+    // Connection 3: MUST receive HTTP 503 Service Unavailable with code="overloaded".
+    {
+        let mut over = TcpStream::connect(addr).unwrap();
+        over.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let _ = over.write_all(b"GET /v1/healthz HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        let mut resp = String::new();
+        over.read_to_string(&mut resp).unwrap();
+        assert!(
+            resp.starts_with("HTTP/1.1 503 Service Unavailable"),
+            "{resp}"
+        );
+        let (_, body) = resp.split_once("\r\n\r\n").unwrap();
+        let j: serde_json::Value = serde_json::from_str(body).unwrap();
+        assert_eq!(j["code"], "overloaded");
+        assert_eq!(j["details"]["maxConcurrentConnections"], 2);
+    }
+
+    drop(stall1);
+    drop(stall2);
+}
+
+#[test]
+fn boot_config_hold_and_power_reset_endpoints_enforce_rbac_and_state() {
+    let empty_cfg = EspBootstrapConfig::default();
+    let params = HashMap::new();
+    let boot_cfg = BootRuntimeConfig::from_env("dev", &empty_cfg, &params, Path::new("/none"));
+    let boot_ctrl = Arc::new(BootController::new(BootConfig::default(), false));
+    let boot_in_flight = Arc::new(AtomicBool::new(false));
+    let lock = Arc::new(Mutex::new(()));
+    let policy = StoragePolicy::default();
+    let boot_media = BootMediaStatus::Unknown {
+        reason: "test".to_string(),
+    };
+    let status = Arc::new(Mutex::new(AgentStatus {
+        name: "liferaft-agent",
+        version: "0.1.0",
+        arch: "test",
+        profile: "dev".to_string(),
+        boot_mode: "normal".to_string(),
+        booted_disk: None,
+        booted_esp: None,
+        boot_media: boot_media.clone(),
+        api_mode: "dev-http-insecure".to_string(),
+        ssh_mode: "enabled".to_string(),
+        network: NetworkStatus::default(),
+        ipxe_url: None,
+        state: "ready".to_string(),
+        boot: BootStatus::default(),
+        crash_report: None,
+    }));
+
+    let ro_auth = RequestAuth::DevHttp {
+        allow_insecure_writes: false,
+    };
+    let admin_auth = RequestAuth::DevHttp {
+        allow_insecure_writes: true,
+    };
+    let bmc_mtls_auth = RequestAuth::Mtls(Ok(ClientIdentity {
+        cn: Some("automation".to_string()),
+        ous: vec!["bmc-automation".to_string()],
+        role: ApiRole::BmcAutomation,
+    }));
+
+    let ctx = AgentContext {
+        status: Arc::clone(&status),
+        boot_media: boot_media.clone(),
+        storage_policy: policy,
+        storage_lock: Arc::clone(&lock),
+        boot_cfg,
+        boot_ctrl: Arc::clone(&boot_ctrl),
+        boot_in_flight: Arc::clone(&boot_in_flight),
+    };
+
+    // GET /v1/boot/config succeeds for readonly
+    let (st, body) = handle_http_request(
+        &HttpRequest {
+            method: "GET".to_string(),
+            path: "/v1/boot/config".to_string(),
+            ..Default::default()
+        },
+        &ctx,
+        &ro_auth,
+    );
+    assert_eq!(st, "HTTP/1.1 200 OK");
+    let parsed: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(parsed["persisted"], false);
+    assert_eq!(parsed["bootConfig"]["autoBootTimeoutSecs"], 30);
+
+    // PUT /v1/boot/config requires admin (bmc-automation gets 403)
+    let (st, _) = handle_http_request(
+        &HttpRequest {
+            method: "PUT".to_string(),
+            path: "/v1/boot/config".to_string(),
+            body: r#"{"defaultTarget":{"mode":"local"}}"#.to_string(),
+            ..Default::default()
+        },
+        &ctx,
+        &bmc_mtls_auth,
+    );
+    assert_eq!(st, "HTTP/1.1 403 Forbidden");
+
+    // Start a simulated countdown and verify PUT /v1/boot/config persists and cancels countdown
+    let g1 = boot_ctrl.countdown.begin();
+    status
+        .lock()
+        .unwrap()
+        .boot
+        .mark_countdown("local", "local:partLabel:LIFERAFT-BOOT", 30);
+    let (st, body) = handle_put_boot_config_with_writer(
+        r#"{
+          "defaultTarget": {
+            "mode": "ipxe",
+            "ipxeUrl": "http://192.0.2.10:7080/ipxe/script/${mac}/auto.ipxe",
+            "fallbackToLocal": true
+          },
+          "autoBootTimeoutSecs": 15
+        }"#,
+        &boot_media,
+        &lock,
+        &boot_ctrl,
+        &status,
+        |_, _| Ok(()),
+    );
+    assert_eq!(st, "HTTP/1.1 200 OK", "body={body}");
+    assert!(boot_ctrl.countdown.is_cancelled(g1));
+    assert!(boot_ctrl.persisted.load(Ordering::Acquire));
+    assert_eq!(
+        status.lock().unwrap().ipxe_url.as_deref(),
+        Some("http://192.0.2.10:7080/ipxe/script/${mac}/auto.ipxe")
+    );
+
+    // POST /v1/boot/hold cancels active countdown for bmc-automation
+    let g2 = boot_ctrl.countdown.begin();
+    status
+        .lock()
+        .unwrap()
+        .boot
+        .mark_countdown("local", "local:partLabel:LIFERAFT-BOOT", 25);
+    let (st, body) = handle_http_request(
+        &HttpRequest {
+            method: "POST".to_string(),
+            path: "/v1/boot/hold".to_string(),
+            ..Default::default()
+        },
+        &ctx,
+        &bmc_mtls_auth,
+    );
+    assert_eq!(st, "HTTP/1.1 200 OK");
+    assert!(boot_ctrl.countdown.is_cancelled(g2));
+    let hold_json: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(hold_json["status"], "held");
+    assert_eq!(hold_json["cancelledCountdown"], true);
+    assert_eq!(hold_json["boot"]["phase"], "held");
+
+    // POST /v1/power/reset rejects invalid action and returns 409 when boot in flight
+    assert_eq!(parse_power_reset_action("").unwrap(), "reboot");
+    assert_eq!(parse_power_reset_action("{}").unwrap(), "reboot");
+    assert_eq!(
+        parse_power_reset_action(r#"{"action":"poweroff"}"#).unwrap(),
+        "poweroff"
+    );
+    assert!(parse_power_reset_action(r#"{"action":"halt"}"#).is_err());
+
+    boot_in_flight.store(true, Ordering::Release);
+    let (st, body) = handle_http_request(
+        &HttpRequest {
+            method: "POST".to_string(),
+            path: "/v1/power/reset".to_string(),
+            ..Default::default()
+        },
+        &ctx,
+        &admin_auth,
+    );
+    assert_eq!(st, "HTTP/1.1 409 Conflict");
+    assert!(body.contains("boot_in_progress"));
+    boot_in_flight.store(false, Ordering::Release);
+}
+
+#[test]
+fn persisted_boot_config_overrides_legacy_wait_only() {
+    let mut esp_cfg = EspBootstrapConfig {
+        wait: Some(true),
+        ..Default::default()
+    };
+    let params = HashMap::new();
+    let boot_cfg = BootRuntimeConfig::from_env("dev", &esp_cfg, &params, Path::new("/none"));
+
+    // Without boot-config.json, wait_only -> mode=none
+    let (legacy, persisted) =
+        synthesize_initial_boot_config(&esp_cfg, Some("http://x/a.ipxe"), true, &boot_cfg);
+    assert!(!persisted);
+    assert_eq!(legacy.default_target.mode, BootTargetMode::None);
+
+    // With boot-config.json on ESP, persisted config wins even if config.env has LIFERAFT_WAIT=1
+    esp_cfg.boot_config = Some(BootConfig {
+        default_target: BootTargetEntry {
+            mode: BootTargetMode::Ipxe,
+            ipxe_url: Some("http://smee:7080/ipxe/script/${mac}/auto.ipxe".to_string()),
+            fallback_to_local: Some(true),
+            source: None,
+            expected_manifest_sha256: None,
+        },
+        next_boot: None,
+        auto_boot_timeout_secs: Some(30),
+    });
+    let (effective, persisted) =
+        synthesize_initial_boot_config(&esp_cfg, Some("http://x/a.ipxe"), true, &boot_cfg);
+    assert!(persisted);
+    assert_eq!(effective.default_target.mode, BootTargetMode::Ipxe);
+    assert_eq!(effective.auto_boot_timeout_secs, Some(30));
+}
+
+#[test]
+fn discover_wired_ifaces_rescans_for_late_usb_nic_and_brings_it_up() {
+    let scan_calls = AtomicUsize::new(0);
+    let mut brought_up = Vec::new();
+    let mut sleeps = Vec::new();
+
+    let wired = discover_wired_ifaces_with_carrier(
+        10,
+        24,
+        || {
+            let n = scan_calls.fetch_add(1, Ordering::SeqCst) + 1;
+            // First 3 scans only see unplugged onboard PCI NIC; USB-C r8152
+            // arrives on scan 4 (during carrier-wait loop).
+            if n < 4 {
+                vec!["enp0s31f6".to_string()]
+            } else {
+                vec!["enp0s31f6".to_string(), "enxe4c32a8f8d2b".to_string()]
+            }
+        },
+        |iface| brought_up.push(iface.to_string()),
+        |iface| iface == "enxe4c32a8f8d2b" && scan_calls.load(Ordering::SeqCst) >= 5,
+        |ms| sleeps.push(ms),
+    );
+
+    assert_eq!(wired, vec!["enp0s31f6", "enxe4c32a8f8d2b"]);
+    assert_eq!(brought_up, vec!["enp0s31f6", "enxe4c32a8f8d2b"]);
+    // Stopped early as soon as late USB NIC reported carrier (did not burn all 24 ticks).
+    assert!(sleeps.len() < 10, "unexpected sleep count: {:?}", sleeps);
+}
+
+#[test]
+fn crash_mode_loads_readonly_esp_config_while_keeping_write_guards_blocked() {
+    let crash_media = BootMediaStatus::CrashRecovery {
+        reason: "node booted into crash-recovery kernel".to_string(),
+    };
+    let nvme_esp = sample_esp("/dev/nvme0n1", DiskTransport::Nvme);
+
+    // Crash mode still discovers the ESP read-only for Wi-Fi/SSH/PKI/config.env...
+    let resolved = resolve_readonly_config_esp(true, &crash_media, || Some(nvme_esp.clone()));
+    assert_eq!(
+        resolved.as_ref().map(|e| e.part_path.as_path()),
+        Some(Path::new("/dev/nvme0n11"))
+    );
+
+    // ...while boot_media stays CrashRecovery so every storage mutation remains blocked.
+    assert!(check_boot_media_allows_target(&crash_media, Some("/dev/nvme0n1")).is_err());
+
+    // Normal mode uses boot_media directly without calling the crash probe.
+    let proven_media = BootMediaStatus::Proven {
+        esp: nvme_esp.clone(),
+    };
+    let mut crash_probe_called = false;
+    let normal_resolved = resolve_readonly_config_esp(false, &proven_media, || {
+        crash_probe_called = true;
+        None
+    });
+    assert!(!crash_probe_called);
+    assert!(normal_resolved.is_some());
+}
+
+#[test]
+fn api_v1_contract_openapi_schemas_and_fixtures_match_rust_parsers() {
+    use liferaft_core::boot_target::BootTargetManifest;
+    use std::collections::BTreeSet;
+
+    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap();
+    let api_dir = repo_root.join("api/v1");
+
+    // 1) Parse openapi.yaml and verify every endpoint & every API_ERROR_CODES entry is documented.
+    let openapi_raw = std::fs::read_to_string(api_dir.join("openapi.yaml"))
+        .expect("api/v1/openapi.yaml must exist");
+    let openapi: serde_yaml_ng::Value =
+        serde_yaml_ng::from_str(&openapi_raw).expect("openapi.yaml must be valid YAML");
+    assert_eq!(openapi["openapi"].as_str(), Some("3.1.0"));
+
+    let dummy_status = AgentStatus {
+        name: "liferaft-agent",
+        version: "0.1.0",
+        arch: "test",
+        profile: "prod".to_string(),
+        boot_mode: "normal".to_string(),
+        booted_disk: None,
+        booted_esp: None,
+        boot_media: BootMediaStatus::Unknown {
+            reason: "test".to_string(),
+        },
+        api_mode: "https-mtls".to_string(),
+        ssh_mode: "disabled".to_string(),
+        network: NetworkStatus::default(),
+        ipxe_url: None,
+        state: "ready".to_string(),
+        boot: BootStatus::default(),
+        crash_report: None,
+    };
+    let caps = build_capabilities_response(&dummy_status);
+    let openapi_paths = openapi["paths"].as_mapping().expect("paths mapping");
+    for ep in caps["endpoints"].as_array().unwrap() {
+        let path = ep["path"].as_str().unwrap();
+        let method = ep["method"].as_str().unwrap().to_ascii_lowercase();
+        let path_obj = openapi_paths
+            .get(serde_yaml_ng::Value::String(path.to_string()))
+            .unwrap_or_else(|| panic!("openapi.yaml missing path {path}"));
+        assert!(
+            path_obj
+                .as_mapping()
+                .and_then(|m| m.get(serde_yaml_ng::Value::String(method.clone())))
+                .is_some(),
+            "openapi.yaml missing method {method} on {path}"
+        );
+    }
+
+    let openapi_codes: BTreeSet<String> = openapi["components"]["schemas"]["ApiErrorCode"]["enum"]
+        .as_sequence()
+        .expect("ApiErrorCode enum")
+        .iter()
+        .map(|v| v.as_str().unwrap().to_string())
+        .collect();
+    let rust_codes: BTreeSet<String> = API_ERROR_CODES.iter().map(|s| (*s).to_string()).collect();
+    assert_eq!(
+        openapi_codes, rust_codes,
+        "openapi.yaml ApiErrorCode enum must match Rust API_ERROR_CODES"
+    );
+
+    // 2) Both JSON Schema files parse cleanly as JSON.
+    for schema_name in [
+        "storage-template.v1alpha1.schema.json",
+        "boot-target.v1alpha1.schema.json",
+    ] {
+        let raw = std::fs::read_to_string(api_dir.join("schemas").join(schema_name))
+            .unwrap_or_else(|e| panic!("missing schema {schema_name}: {e}"));
+        let parsed: serde_json::Value = serde_json::from_str(&raw)
+            .unwrap_or_else(|e| panic!("invalid JSON in {schema_name}: {e}"));
+        assert_eq!(
+            parsed["properties"]["apiVersion"]["const"].as_str(),
+            Some("liferaft.io/v1alpha1")
+        );
+    }
+
+    // 3) Validate every positive & negative fixture against the actual Rust parsers.
+    let fixtures = api_dir.join("fixtures");
+    for valid_st in ["storage-template.valid.json", "storage-template.valid.yaml"] {
+        let raw = std::fs::read_to_string(fixtures.join(valid_st)).unwrap();
+        StorageTemplate::parse_str(&raw)
+            .unwrap_or_else(|e| panic!("valid fixture {valid_st} failed: {e}"));
+    }
+    let invalid_st =
+        std::fs::read_to_string(fixtures.join("storage-template.invalid-unknown-field.json"))
+            .unwrap();
+    assert!(
+        StorageTemplate::parse_str(&invalid_st).is_err(),
+        "unknown-field storage-template fixture must fail parsing"
+    );
+
+    let valid_bt = std::fs::read_to_string(fixtures.join("boot-target.valid.json")).unwrap();
+    let parsed_bt: BootTargetManifest =
+        serde_json::from_str(&valid_bt).expect("valid boot-target fixture must parse");
+    parsed_bt
+        .validate("x86_64")
+        .expect("valid boot-target fixture must pass schema validation");
+
+    let valid_dtb_bt =
+        std::fs::read_to_string(fixtures.join("boot-target.valid-dtb.json")).unwrap();
+    let parsed_dtb_bt: BootTargetManifest =
+        serde_json::from_str(&valid_dtb_bt).expect("valid DTB boot-target fixture must parse");
+    parsed_dtb_bt
+        .validate("aarch64")
+        .expect("valid DTB boot-target fixture must pass schema validation");
+    assert!(parsed_dtb_bt.dtb.is_some(), "DTB fixture must populate dtb");
+
+    // Lockstep check: DTB fields exist in JSON Schema and OpenAPI schemas.
+    let bt_schema: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(api_dir.join("schemas/boot-target.v1alpha1.schema.json")).unwrap(),
+    )
+    .unwrap();
+    assert!(
+        bt_schema["properties"]["dtb"].is_object(),
+        "boot-target.v1alpha1.schema.json must document dtb"
+    );
+    let kexec_props = openapi["components"]["schemas"]["KexecRequest"]["properties"]
+        .as_mapping()
+        .expect("KexecRequest properties");
+    assert!(
+        kexec_props.contains_key(serde_yaml_ng::Value::String("dtbUrl".to_string())),
+        "openapi.yaml KexecRequest must document dtbUrl"
+    );
+    let stage_props = openapi["components"]["schemas"]["StageBootTargetRequest"]["properties"]
+        .as_mapping()
+        .expect("StageBootTargetRequest properties");
+    for field in ["dtbUrl", "expectedDtbSha256"] {
+        assert!(
+            stage_props.contains_key(serde_yaml_ng::Value::String(field.to_string())),
+            "openapi.yaml StageBootTargetRequest must document {field}"
+        );
+    }
+    let invalid_bt =
+        std::fs::read_to_string(fixtures.join("boot-target.invalid-unknown-field.json")).unwrap();
+    assert!(
+        serde_json::from_str::<BootTargetManifest>(&invalid_bt).is_err(),
+        "unknown-field boot-target fixture must fail parsing"
+    );
+
+    let empty_cfg = EspBootstrapConfig::default();
+    let params = HashMap::new();
+    let boot_cfg = BootRuntimeConfig::from_env("prod", &empty_cfg, &params, Path::new("/none"));
+    for valid_kexec in [
+        "kexec-request.valid-ipxe.json",
+        "kexec-request.valid-local.json",
+        "kexec-request.valid-default.json",
+    ] {
+        let raw = std::fs::read_to_string(fixtures.join(valid_kexec)).unwrap();
+        resolve_kexec_request(&raw, Some("http://192.0.2.10:8080/default.ipxe"), &boot_cfg)
+            .unwrap_or_else(|e| panic!("valid fixture {valid_kexec} failed: {e}"));
+    }
+    for invalid_kexec in [
+        "kexec-request.invalid-empty.json",
+        "kexec-request.invalid-unknown-field.json",
+    ] {
+        let raw = std::fs::read_to_string(fixtures.join(invalid_kexec)).unwrap();
+        assert!(
+            resolve_kexec_request(&raw, Some("http://192.0.2.10:8080/default.ipxe"), &boot_cfg)
+                .is_err(),
+            "invalid fixture {invalid_kexec} must fail"
+        );
+    }
+
+    let sample_err_raw = std::fs::read_to_string(fixtures.join("api-error.sample.json")).unwrap();
+    let sample_err: serde_json::Value = serde_json::from_str(&sample_err_raw).unwrap();
+    assert!(openapi_codes.contains(sample_err["code"].as_str().unwrap()));
+    assert!(sample_err["error"].is_string());
+    assert!(sample_err["details"].is_object());
+}
+
+#[test]
+fn wifi_log_summary_extracts_events_and_redacts_secrets() {
+    let log = "\
+Successfully initialized wpa_supplicant\n\
+wlan0: Trying to associate with aa:bb:cc:dd:ee:ff (SSID='LabNet' freq=5180 MHz)\n\
+psk=\"super-secret-value\"\n\
+wlan0: CTRL-EVENT-ASSOC-REJECT bssid=aa:bb:cc:dd:ee:ff status_code=16\n\
+passphrase=should-never-appear\n";
+    let summary = sanitize_wifi_log_summary(log).expect("should extract event");
+    assert!(summary.contains("CTRL-EVENT-ASSOC-REJECT"));
+    assert!(!summary.contains("super-secret-value"));
+    assert!(!summary.contains("should-never-appear"));
+
+    let secret_only = "psk=\"top-secret\"\npassword=hidden\nsae_password=nope\n";
+    assert_eq!(sanitize_wifi_log_summary(secret_only), None);
+}

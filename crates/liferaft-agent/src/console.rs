@@ -1,0 +1,195 @@
+use crate::state::AgentStatus;
+use std::io::Write;
+use std::sync::{Arc, Mutex};
+
+pub(crate) struct UsbInstallerScreenInfo<'a> {
+    pub(crate) version: &'a str,
+    pub(crate) arch: &'a str,
+    pub(crate) profile: &'a str,
+    pub(crate) source_esp: &'a str,
+    pub(crate) source_label: &'a str,
+    pub(crate) target_disk: &'a str,
+    pub(crate) target_transport: &'a str,
+    pub(crate) target_size_bytes: u64,
+    pub(crate) esp_size_mib: u64,
+    pub(crate) existing_summary: &'a str,
+    pub(crate) assets_summary: &'a str,
+    pub(crate) guard_enabled: bool,
+    pub(crate) countdown_secs: u64,
+}
+
+pub(crate) fn write_console(msg: &str) {
+    print!("{msg}");
+    let _ = std::io::stdout().flush();
+    if let Ok(mut tty0) = std::fs::OpenOptions::new().write(true).open("/dev/tty0") {
+        let _ = tty0.write_all(msg.as_bytes());
+        let _ = tty0.flush();
+    }
+}
+
+pub(crate) fn format_gib_mib(bytes: u64) -> String {
+    let mib = bytes / (1024 * 1024);
+    if mib >= 1024 {
+        format!("{:.1} GiB", bytes as f64 / (1024.0 * 1024.0 * 1024.0))
+    } else {
+        format!("{mib} MiB")
+    }
+}
+
+pub(crate) fn render_usb_installer_screen(info: &UsbInstallerScreenInfo<'_>) -> String {
+    let mode_line = if info.guard_enabled {
+        format!(
+            "GUARDED — Press ENTER to ERASE {} and install liferaft",
+            info.target_disk
+        )
+    } else {
+        format!(
+            "AUTO-FLASH — Erasing {} in {}s (unattended)",
+            info.target_disk, info.countdown_secs
+        )
+    };
+    format!(
+        concat!(
+            "\n",
+            "############################################################\n",
+            "#         LIFERAFT USB INSTALLER  [DESTRUCTIVE]            #\n",
+            "#    Flushes internal drive & installs liferaft to ESP     #\n",
+            "############################################################\n",
+            "  Version : {version} ({arch}, profile={profile})\n",
+            "  Source  : {source_esp} ({source_label})\n",
+            "  Target  : {target_disk} ({target_transport}, {target_size}) -> {esp_size_mib} MiB FAT32 ESP\n",
+            "  Erase   : {existing_summary}\n",
+            "  Assets  : {assets_summary}\n",
+            "  Mode    : {mode_line}\n",
+            "############################################################\n",
+        ),
+        version = info.version,
+        arch = info.arch,
+        profile = info.profile,
+        source_esp = info.source_esp,
+        source_label = info.source_label,
+        target_disk = info.target_disk,
+        target_transport = info.target_transport,
+        target_size = format_gib_mib(info.target_size_bytes),
+        esp_size_mib = info.esp_size_mib,
+        existing_summary = info.existing_summary,
+        assets_summary = info.assets_summary,
+        mode_line = mode_line,
+    )
+}
+
+pub(crate) fn render_console_banner(s: &AgentStatus, disks_summary: &str) -> String {
+    let header = match s.boot_mode.as_str() {
+        "crash" => "  LIFERAFT CRASH RECOVERY  [DIAGNOSTICS ACTIVE]",
+        "usb-installer-fallback" => "  LIFERAFT USB INSTALLER   [BLOCKED / DIAGNOSTICS]",
+        _ => "  LIFERAFT READY  [INTERNAL ESP — PROTECTED]",
+    };
+    let booted_note = if s.boot_mode == "normal" {
+        " (PROTECTED — ESP immutable)"
+    } else {
+        ""
+    };
+    let net_mode_display = match &s.network.wifi_ssid {
+        Some(ssid) => format!("{}, ssid={ssid}", s.network.mode),
+        None => s.network.mode.clone(),
+    };
+    let api_display = match s.api_mode.as_str() {
+        "https-mtls" => format!(
+            "https://{}:8443 (mTLS)",
+            s.network.ipv4.as_deref().unwrap_or("0.0.0.0")
+        ),
+        "disabled-missing-pki" => "DISABLED (missing/invalid mTLS PKI)".to_string(),
+        other => format!(
+            "http://{}:8443 ({other})",
+            s.network.ipv4.as_deref().unwrap_or("0.0.0.0")
+        ),
+    };
+    let wifi_diag_line = s
+        .network
+        .wifi_detail
+        .as_deref()
+        .map(|d| format!("  WiFiDiag: {d}\n"))
+        .unwrap_or_default();
+    let ipxe_display = s
+        .ipxe_url
+        .as_deref()
+        .unwrap_or("none (awaiting remote orchestration / iPXE / CAPI)");
+    format!(
+        concat!(
+            "\n",
+            "============================================================\n",
+            "{header}\n",
+            "============================================================\n",
+            "  Version : {version} ({arch}, profile={profile}, mode={mode})\n",
+            "  Booted  : disk={disk} esp={esp}{booted_note}\n",
+            "  Network : iface={iface} mac={mac} ip={ip} ({net_mode})\n",
+            "{wifi_diag_line}",
+            "  API/SSH : {api}  |  ssh={ssh} (port 22)\n",
+            "  Storage : {disks}\n",
+            "  iPXE    : {ipxe}\n",
+            "============================================================\n",
+        ),
+        header = header,
+        version = s.version,
+        arch = s.arch,
+        profile = s.profile,
+        mode = s.boot_mode,
+        disk = s.booted_disk.as_deref().unwrap_or("unknown"),
+        esp = s.booted_esp.as_deref().unwrap_or("unknown"),
+        booted_note = booted_note,
+        iface = s.network.iface.as_deref().unwrap_or("none"),
+        mac = s.network.mac.as_deref().unwrap_or("unknown"),
+        ip = s.network.ipv4.as_deref().unwrap_or("pending"),
+        net_mode = net_mode_display,
+        wifi_diag_line = wifi_diag_line,
+        api = api_display,
+        ssh = s.ssh_mode,
+        disks = disks_summary,
+        ipxe = ipxe_display,
+    )
+}
+
+pub(crate) fn summarize_disks_fast() -> String {
+    let Ok(entries) = std::fs::read_dir("/sys/block") else {
+        return "unknown".to_string();
+    };
+    let mut names: Vec<String> = entries
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| {
+            !n.starts_with("loop")
+                && !n.starts_with("ram")
+                && !n.starts_with("dm-")
+                && !n.starts_with("zram")
+                && !n.starts_with("sr")
+        })
+        .collect();
+    names.sort();
+    let mut items = Vec::new();
+    for name in names {
+        let sectors: u64 = std::fs::read_to_string(format!("/sys/block/{name}/size"))
+            .ok()
+            .and_then(|s| s.trim().parse().ok())
+            .unwrap_or(0);
+        if sectors == 0 {
+            continue;
+        }
+        let kind = liferaft_core::esp::detect_disk_transport(&name).as_str();
+        items.push(format!(
+            "/dev/{name}({kind},{})",
+            format_gib_mib(sectors * 512)
+        ));
+    }
+    if items.is_empty() {
+        "none".to_string()
+    } else {
+        items.join(", ")
+    }
+}
+
+pub(crate) fn print_console_banner(status: &Arc<Mutex<AgentStatus>>) {
+    let s = status.lock().unwrap().clone();
+    let disks_summary = summarize_disks_fast();
+    let banner = render_console_banner(&s, &disks_summary);
+    write_console(&banner);
+}

@@ -1199,7 +1199,6 @@ pub struct StageResult {
     pub source: ResolvedLocalBootSource,
 }
 
-#[allow(clippy::too_many_arguments)]
 fn map_boot_target_err(e: BootTargetError) -> (&'static str, &'static str, String) {
     let (status, code) = match e {
         BootTargetError::Schema(_) => ("HTTP/1.1 400 Bad Request", "schema_error"),
@@ -1221,16 +1220,19 @@ fn map_boot_target_err(e: BootTargetError) -> (&'static str, &'static str, Strin
     (status, code, e.to_string())
 }
 
-#[allow(clippy::too_many_arguments)]
+pub struct StageBootContext<'a> {
+    pub mac: &'a str,
+    pub boot_media: &'a BootMediaStatus,
+    pub storage_policy: &'a StoragePolicy,
+    pub storage_lock: &'a Arc<Mutex<()>>,
+    pub expected_state_digest: Option<&'a str>,
+    pub commit: bool,
+    pub cfg: &'a BootRuntimeConfig,
+}
+
 pub fn stage_boot_target_live(
     req: &StageBootTargetRequest,
-    mac: &str,
-    boot_media: &BootMediaStatus,
-    storage_policy: &StoragePolicy,
-    storage_lock: &Arc<Mutex<()>>,
-    expected_state_digest: Option<&str>,
-    commit: bool,
-    cfg: &BootRuntimeConfig,
+    ctx: &StageBootContext<'_>,
 ) -> Result<(serde_json::Value, &'static str), (&'static str, &'static str, String)> {
     req.validate()
         .map_err(|e| ("HTTP/1.1 400 Bad Request", "invalid_request", e))?;
@@ -1238,10 +1240,11 @@ pub fn stage_boot_target_live(
     let pre_state = inspect_storage()
         .map_err(|e| ("HTTP/1.1 500 Internal Server Error", "internal_error", e))?;
     let pre_digest = pre_state.state_digest();
-    let resolved = resolve_local_boot_source(&req.source, &pre_state, boot_media, storage_policy)
-        .map_err(map_boot_target_err)?;
+    let resolved =
+        resolve_local_boot_source(&req.source, &pre_state, ctx.boot_media, ctx.storage_policy)
+            .map_err(map_boot_target_err)?;
 
-    if !commit {
+    if !ctx.commit {
         return Ok((
             serde_json::json!({
                 "outcome": "preview",
@@ -1254,7 +1257,7 @@ pub fn stage_boot_target_live(
         ));
     }
 
-    let _guard = storage_lock.try_lock().map_err(|_| {
+    let _guard = ctx.storage_lock.try_lock().map_err(|_| {
         (
             "HTTP/1.1 409 Conflict",
             "mutation_in_progress",
@@ -1265,7 +1268,7 @@ pub fn stage_boot_target_live(
     let live_state = inspect_storage()
         .map_err(|e| ("HTTP/1.1 500 Internal Server Error", "internal_error", e))?;
     let live_digest = live_state.state_digest();
-    if let Some(exp) = expected_state_digest {
+    if let Some(exp) = ctx.expected_state_digest {
         if exp != live_digest {
             return Err((
                 "HTTP/1.1 409 Conflict",
@@ -1276,12 +1279,13 @@ pub fn stage_boot_target_live(
             ));
         }
     }
-    let resolved = resolve_local_boot_source(&req.source, &live_state, boot_media, storage_policy)
-        .map_err(map_boot_target_err)?;
+    let resolved =
+        resolve_local_boot_source(&req.source, &live_state, ctx.boot_media, ctx.storage_policy)
+            .map_err(map_boot_target_err)?;
 
     // Download artifacts before touching the target filesystem.
-    let stage = download_and_stage_artifacts(req, mac, &resolved, &live_state, cfg).map_err(
-        |(st, msg)| {
+    let stage = download_and_stage_artifacts(req, ctx.mac, &resolved, &live_state, ctx.cfg)
+        .map_err(|(st, msg)| {
             let code = if st.starts_with("HTTP/1.1 400") {
                 "invalid_request"
             } else if st.starts_with("HTTP/1.1 422") {
@@ -1290,8 +1294,7 @@ pub fn stage_boot_target_live(
                 "internal_error"
             };
             (st, code, msg)
-        },
-    )?;
+        })?;
     Ok((
         serde_json::json!({
             "outcome": "committed",
