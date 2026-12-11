@@ -24,16 +24,12 @@ SSH_PORT="${QEMU_SSH_PORT:-12226}"
 SMEE_PORT="${MOCK_SMEE_PORT:-18084}"
 TIMEOUT_SECS="${QEMU_TEST_TIMEOUT:-150}"
 
-case "${ARCH}" in
-  aarch64) DOCKER_PLATFORM="linux/arm64" ;;
-  x86_64) DOCKER_PLATFORM="linux/amd64" ;;
-  *)
-    echo "Unsupported ARCH: ${ARCH} (expected aarch64 or x86_64)" >&2
-    exit 1
-    ;;
-esac
-
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=scripts/lib/qemu-common.sh
+# shellcheck disable=SC1091
+source "${REPO_ROOT}/scripts/lib/qemu-common.sh"
+
+DOCKER_PLATFORM="$(qemu_resolve_docker_platform "${ARCH}")"
 BUILD_DIR="${REPO_ROOT}/build/${ARCH}"
 LOG_DIR="${BUILD_DIR}/test-logs"
 mkdir -p "${LOG_DIR}"
@@ -47,19 +43,13 @@ QEMU_PID=""
 SMEE_PID=""
 
 stop_qemu() {
-  if [ -n "${QEMU_PID}" ]; then
-    kill "${QEMU_PID}" 2>/dev/null || true
-    wait "${QEMU_PID}" 2>/dev/null || true
-    QEMU_PID=""
-  fi
+  qemu_stop_pid "${QEMU_PID}"
+  QEMU_PID=""
 }
 
 stop_smee() {
-  if [ -n "${SMEE_PID}" ]; then
-    kill "${SMEE_PID}" 2>/dev/null || true
-    wait "${SMEE_PID}" 2>/dev/null || true
-    SMEE_PID=""
-  fi
+  qemu_stop_pid "${SMEE_PID}"
+  SMEE_PID=""
 }
 
 cleanup() {
@@ -69,28 +59,7 @@ cleanup() {
 trap cleanup EXIT
 
 wait_for_marker() {
-  local log_file="$1"
-  local pattern="$2"
-  local label="$3"
-  local start_ts
-  start_ts="$(date +%s)"
-  while true; do
-    if [ -f "${log_file}" ] && grep -Eiq "${pattern}" "${log_file}"; then
-      echo "  [OK] Observed ${label} in $(( $(date +%s) - start_ts ))s"
-      return 0
-    fi
-    if [ $(( $(date +%s) - start_ts )) -ge "${TIMEOUT_SECS}" ]; then
-      echo "ERROR: timed out waiting for ${label} (${pattern})" >&2
-      tail -n 60 "${log_file}" >&2 || true
-      return 1
-    fi
-    if [ -n "${QEMU_PID}" ] && ! kill -0 "${QEMU_PID}" 2>/dev/null; then
-      echo "ERROR: QEMU exited before ${label}" >&2
-      tail -n 60 "${log_file}" >&2 || true
-      return 1
-    fi
-    sleep 1
-  done
+  qemu_wait_for_marker "$1" "$2" "$3" "${TIMEOUT_SECS}" "${QEMU_PID}" 0 60
 }
 
 echo "==> Building dev UKI & GPT ESP disk for boot-target E2E (${ARCH})..."

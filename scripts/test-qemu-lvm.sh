@@ -24,31 +24,22 @@ if [ ! -f "${BUILD_DIR}/disk.raw" ]; then
   exit 1
 fi
 
+# shellcheck source=scripts/lib/qemu-common.sh
+# shellcheck disable=SC1091
+source "${REPO_ROOT}/scripts/lib/qemu-common.sh"
+
 SMEE_PID=""
 QEMU_PID=""
 
 stop_bg() {
-  if [ -n "${QEMU_PID}" ]; then
-    kill "${QEMU_PID}" 2>/dev/null || true
-    wait "${QEMU_PID}" 2>/dev/null || true
-    QEMU_PID=""
-  fi
-  if [ -n "${SMEE_PID}" ]; then
-    kill "${SMEE_PID}" 2>/dev/null || true
-    wait "${SMEE_PID}" 2>/dev/null || true
-    SMEE_PID=""
-  fi
+  qemu_stop_pid "${QEMU_PID}"
+  QEMU_PID=""
+  qemu_stop_pid "${SMEE_PID}"
+  SMEE_PID=""
 }
 trap stop_bg EXIT
 
-case "${ARCH}" in
-  aarch64) DOCKER_PLATFORM="linux/arm64" ;;
-  x86_64) DOCKER_PLATFORM="linux/amd64" ;;
-  *)
-    echo "Unsupported ARCH: ${ARCH} (expected aarch64 or x86_64)" >&2
-    exit 1
-    ;;
-esac
+DOCKER_PLATFORM="$(qemu_resolve_docker_platform "${ARCH}")"
 
 enable_dev_api_writes() {
   local disk="$1"

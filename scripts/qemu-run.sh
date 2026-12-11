@@ -39,18 +39,15 @@ if [ ! -f "${DISK}" ]; then
   exit 1
 fi
 
+# shellcheck source=scripts/lib/qemu-common.sh
+# shellcheck disable=SC1091
+source "${REPO_ROOT}/scripts/lib/qemu-common.sh"
+
 HOST_OS="$(uname -s)"
 HOST_ARCH="$(uname -m)"
 
 find_fw() {
-  local name="$1"
-  for dir in /opt/homebrew/share/qemu /usr/local/share/qemu /usr/share/qemu /usr/share/OVMF /usr/share/AAVMF; do
-    if [ -f "${dir}/${name}" ]; then
-      echo "${dir}/${name}"
-      return 0
-    fi
-  done
-  return 1
+  qemu_find_fw "$1"
 }
 
 VARS_TMP="$(mktemp -t liferaft-efivars.XXXXXX.fd)"

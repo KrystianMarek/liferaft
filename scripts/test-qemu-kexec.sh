@@ -55,12 +55,14 @@ python3 "${REPO_ROOT}/tools/qemu/mock-smee.py" \
   --port "${PORT}" >"${SMEE_LOG}" 2>&1 &
 SMEE_PID=$!
 
+# shellcheck source=scripts/lib/qemu-common.sh
+# shellcheck disable=SC1091
+source "${REPO_ROOT}/scripts/lib/qemu-common.sh"
+
 QEMU_PID=""
 cleanup() {
-  if [ -n "${QEMU_PID}" ]; then
-    kill "${QEMU_PID}" 2>/dev/null || true
-  fi
-  kill "${SMEE_PID}" 2>/dev/null || true
+  qemu_stop_pid "${QEMU_PID}"
+  qemu_stop_pid "${SMEE_PID}"
 }
 trap cleanup EXIT
 

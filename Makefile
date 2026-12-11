@@ -29,7 +29,9 @@ help:
 	@echo "  make test-qemu-crash-talos ...     E2E QEMU test: Talos Linux panic -> liferaft crash UKI"
 	@echo "  make test-qemu-lvm ARCH=...        E2E QEMU test: LVM partitioning, OS positioning, resize & Talos hybrid"
 	@echo "  make test-qemu-usb ARCH=x86_64     E2E QEMU test: USB bootstrap image + NVMe + e1000e + key-only SSH"
+	@echo "  make test-qemu-usb-install ARCH=... E2E QEMU test: unattended USB auto-installer (guard=0) -> NVMe cold boot"
 	@echo "  make test-qemu-prod-mtls ARCH=...  E2E QEMU test: prod fail-closed (no PKI) + HTTPS mTLS + OU RBAC"
+	@echo "  make test-qemu-boot-target ARCH=... E2E QEMU test: verified local BootTarget staging & offline kexec"
 	@echo "  make test-qemu-bootloader ARCH=... E2E QEMU test: Smee allowPXE pull, persistent boot-config, countdown & hold"
 
 lint:

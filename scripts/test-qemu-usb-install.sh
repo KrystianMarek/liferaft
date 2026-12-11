@@ -52,12 +52,13 @@ SERIAL_NVME="${LOG_DIR}/usb-install-phase2-${ARCH}.log"
 RESP_FILE="${LOG_DIR}/usb-install-resp-${ARCH}.json"
 QEMU_PID=""
 
+# shellcheck source=scripts/lib/qemu-common.sh
+# shellcheck disable=SC1091
+source "${REPO_ROOT}/scripts/lib/qemu-common.sh"
+
 stop_qemu() {
-  if [ -n "${QEMU_PID}" ]; then
-    kill "${QEMU_PID}" 2>/dev/null || true
-    wait "${QEMU_PID}" 2>/dev/null || true
-    QEMU_PID=""
-  fi
+  qemu_stop_pid "${QEMU_PID}"
+  QEMU_PID=""
 }
 
 cleanup() {
@@ -68,40 +69,11 @@ cleanup() {
 trap cleanup EXIT
 
 find_fw() {
-  local name="$1"
-  for dir in /opt/homebrew/share/qemu /usr/local/share/qemu /usr/share/qemu /usr/share/OVMF /usr/share/AAVMF; do
-    if [ -f "${dir}/${name}" ]; then
-      echo "${dir}/${name}"
-      return 0
-    fi
-  done
-  return 1
+  qemu_find_fw "$1"
 }
 
 wait_for_marker() {
-  local log_file="$1"
-  local pattern="$2"
-  local label="$3"
-  local allow_exit="${4:-0}"
-  local start_ts
-  start_ts="$(date +%s)"
-  while true; do
-    if [ -f "${log_file}" ] && grep -Eiq "${pattern}" "${log_file}"; then
-      echo "  [OK] Observed ${label} in $(( $(date +%s) - start_ts ))s"
-      return 0
-    fi
-    if [ $(( $(date +%s) - start_ts )) -ge "${TIMEOUT_SECS}" ]; then
-      echo "ERROR: timed out waiting for ${label} (${pattern})" >&2
-      tail -n 60 "${log_file}" >&2 || true
-      return 1
-    fi
-    if [ "${allow_exit}" != "1" ] && [ -n "${QEMU_PID}" ] && ! kill -0 "${QEMU_PID}" 2>/dev/null; then
-      echo "ERROR: QEMU exited before ${label}" >&2
-      tail -n 60 "${log_file}" >&2 || true
-      return 1
-    fi
-    sleep 1
-  done
+  qemu_wait_for_marker "$1" "$2" "$3" "${TIMEOUT_SECS}" "${QEMU_PID}" "${4:-0}" 60
 }
 
 generate_ephemeral_pki() {

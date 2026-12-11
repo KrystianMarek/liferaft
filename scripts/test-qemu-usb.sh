@@ -72,37 +72,25 @@ rm -f "${WORK_USB}" "${WORK_NVME}" "${SERIAL_PHASE1}" "${SERIAL_LOG}" "${SMEE_LO
 SMEE_PID=""
 QEMU_PID=""
 FEEDER_PID=""
+# shellcheck source=scripts/lib/qemu-common.sh
+# shellcheck disable=SC1091
+source "${REPO_ROOT}/scripts/lib/qemu-common.sh"
+
 stop_qemu() {
-  if [ -n "${FEEDER_PID}" ]; then
-    kill "${FEEDER_PID}" 2>/dev/null || true
-    wait "${FEEDER_PID}" 2>/dev/null || true
-    FEEDER_PID=""
-  fi
-  if [ -n "${QEMU_PID}" ]; then
-    kill "${QEMU_PID}" 2>/dev/null || true
-    wait "${QEMU_PID}" 2>/dev/null || true
-    QEMU_PID=""
-  fi
+  qemu_stop_pid "${FEEDER_PID}"
+  FEEDER_PID=""
+  qemu_stop_pid "${QEMU_PID}"
+  QEMU_PID=""
 }
 cleanup() {
   stop_qemu
-  if [ -n "${SMEE_PID}" ]; then
-    kill "${SMEE_PID}" 2>/dev/null || true
-    wait "${SMEE_PID}" 2>/dev/null || true
-  fi
+  qemu_stop_pid "${SMEE_PID}"
   rm -f "${VARS_TMP1}" "${VARS_TMP2}" "${SSH_KEY}" "${SSH_KEY}.pub" "${CFG_TMP}" "${WIFI_TMP}" "${SERIAL_IN_FIFO}"
 }
 trap cleanup EXIT
 
 find_fw() {
-  local name="$1"
-  for dir in /opt/homebrew/share/qemu /usr/local/share/qemu /usr/share/qemu /usr/share/OVMF /usr/share/AAVMF; do
-    if [ -f "${dir}/${name}" ]; then
-      echo "${dir}/${name}"
-      return 0
-    fi
-  done
-  return 1
+  qemu_find_fw "$1"
 }
 
 echo "==> Preparing guarded dev USB copy (guard=1, config.env, wifi.env, SSH key)..."

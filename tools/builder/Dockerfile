@@ -35,6 +35,8 @@ RUN set -eux; \
       "$kpkg"; \
     rm -rf /var/lib/apt/lists/*
 
+ARG RUST_TOOLCHAIN=1.90.0
+
 ENV RUSTUP_HOME=/usr/local/rustup \
     CARGO_HOME=/usr/local/cargo \
     PATH=/usr/local/cargo/bin:$PATH
@@ -42,7 +44,7 @@ ENV RUSTUP_HOME=/usr/local/rustup \
 RUN set -eux; \
     arch="$(uname -m)"; \
     musl_target="${arch}-unknown-linux-musl"; \
-    curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable; \
+    curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain "${RUST_TOOLCHAIN}"; \
     rustup target add "$musl_target"
 
 RUN set -eux; \
