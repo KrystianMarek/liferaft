@@ -13,6 +13,14 @@ Timeline: `grep "^## \[" doc/log.md | head`.
 
 ---
 
+## [2026-12-11] progress | Planned `ai-assisted-engineering` (`factory-gate`) integration & CodeGraph-driven codebase refinement
+
+- Audited `liferaft` against `/Users/krystian/Development/ai-assisted-engineering` (`factory-gate` v0.2.0 Rust profile) and ran a `codegraph` + static audit across all 20 Rust files (27,973 LOC), `api/v1/`, and 20 shell scripts.
+- Published two implementation plans (status: `Planning`, awaiting approval before implementation):
+  - [doc/plans/2026-12-11-ai-assisted-engineering-integration.md](plans/2026-12-11-ai-assisted-engineering-integration.md) — `liferaft-eng-baseline` (P1 epic + 4 child tasks: `-policy`, `-gate`, `-taxonomy`, `-ci`), including clean handling of `external/` (13 GiB), `build/` (7.6 GiB), `.cache/`, and `.secret/` during `factory-gate` secret scanning and falsification probing.
+  - [doc/plans/2026-12-11-codebase-audit-and-refinement.md](plans/2026-12-11-codebase-audit-and-refinement.md) — `liferaft-refine` (P2 epic + 6 child tasks: `-api-deps`, `-agent-split`, `-core-decomplex`, `-panic-unsafe`, `-test-gaps`, `-build-scripts`) targeting the 5,524-line `liferaft-agent/src/main.rs`, 662-line `plan_storage_with_policy`, 83 non-test `.unwrap()`/`.expect()` calls (~45 PID 1 mutex locks), 27 `unsafe` blocks, 0 tests in `liferaft-crashloader`, `api/v1` `dtb` schema drift, deprecated `serde_yaml`, and duplicated QEMU script boilerplate.
+- Created both `bd` epics and 10 child tasks with dependency graph and pushed via `bd dolt push` (`bd status`: 59 total, 30 open, 0 in progress, 11 blocked, 29 closed, 19 ready); registered plans in [doc/plans/README.md](plans/README.md), [doc/index.md](index.md), and [doc/status.md](status.md).
+
 ## [2026-12-11] progress | Synced `bd` backlog & docs with `home-lab` Phase 2 CAPI/Talos RPi 5 control-plane milestone
 
 - Synced `liferaft` `bd` backlog against `home-lab` Phase 2 (`rpi5-cp-01` live as mixed-arch CAPI/Talos v1.14.7 control plane with `thinkpad-t490s` worker):
