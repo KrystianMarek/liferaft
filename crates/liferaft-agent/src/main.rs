@@ -1,5 +1,6 @@
-mod boot;
+#[macro_use]
 mod console;
+mod boot;
 mod http;
 mod installer;
 mod network;
@@ -354,6 +355,19 @@ fn init_early_linux() {
         }
         for d in ["/run/lvm", "/run/lock/lvm"] {
             let _ = std::fs::create_dir_all(d);
+        }
+
+        // Harden PID 1 stdout/stderr immediately after mounting devtmpfs so a
+        // missing/phantom serial UART (e.g. uart:unknown ttyS0 returning EIO)
+        // never triggers a fatal Rust println! panic (exitcode=0x00006500).
+        let stdio_recovery = liferaft_core::sys::ensure_safe_pid1_stdio();
+        console::init_console_mirror();
+        if stdio_recovery.stdout_rebound.is_some() || stdio_recovery.stderr_rebound.is_some() {
+            println!(
+                "[LIFERAFT] PID1_STDIO_REBOUND stdout={} stderr={}",
+                stdio_recovery.stdout_rebound.unwrap_or("unchanged"),
+                stdio_recovery.stderr_rebound.unwrap_or("unchanged"),
+            );
         }
 
         if Path::new("/sbin/init-modules.sh").exists() {

@@ -65,8 +65,9 @@ RUN set -eux; \
     apt-get install -y --no-install-recommends "$bm_kpkg"; \
     rm -rf /var/lib/apt/lists/*
 
-# Bare-metal Wi-Fi stack (wpa_supplicant, rfkill, regulatory DB, and Wi-Fi
-# firmware for Intel x86_64 and Broadcom/RPi arm64 targets).
+# Bare-metal Wi-Fi & wired NIC firmware stack (wpa_supplicant, rfkill,
+# regulatory DB, Intel Wi-Fi, Broadcom/RPi arm64, and Realtek rtl_nic
+# RTL8125/RTL8126/RTL8168 firmware).
 RUN set -eux; \
     if [ -f /etc/apt/sources.list.d/debian.sources ]; then \
       sed -i 's/^Components: main$/Components: main non-free-firmware/' /etc/apt/sources.list.d/debian.sources; \
@@ -77,7 +78,8 @@ RUN set -eux; \
       rfkill \
       wireless-regdb \
       firmware-iwlwifi \
-      firmware-brcm80211; \
+      firmware-brcm80211 \
+      firmware-realtek; \
     rm -rf /var/lib/apt/lists/*
 
 WORKDIR /workspace

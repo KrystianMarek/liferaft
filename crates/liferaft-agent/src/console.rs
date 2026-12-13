@@ -1,6 +1,95 @@
 use crate::state::AgentStatus;
+use std::fs::File;
 use std::io::Write;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
+
+/// Non-panicking replacement for `std::println!` inside PID 1 (`liferaft-agent`).
+/// Swallows stdout `EIO`/`EPIPE` errors and mirrors to a healthy secondary serial
+/// console when `/dev/console` is bound to `tty0`.
+macro_rules! println {
+    () => {
+        $crate::console::log_stdout_args(format_args!(""))
+    };
+    ($($arg:tt)*) => {
+        $crate::console::log_stdout_args(format_args!($($arg)*))
+    };
+}
+
+/// Non-panicking replacement for `std::eprintln!` inside PID 1 (`liferaft-agent`).
+macro_rules! eprintln {
+    () => {
+        $crate::console::log_stderr_args(format_args!(""))
+    };
+    ($($arg:tt)*) => {
+        $crate::console::log_stderr_args(format_args!($($arg)*))
+    };
+}
+
+static SERIAL_MIRROR_PATH: OnceLock<Option<&'static str>> = OnceLock::new();
+static SERIAL_MIRROR_FILE: OnceLock<Mutex<Option<File>>> = OnceLock::new();
+
+/// Probe once at early Linux PID 1 startup whether a secondary serial UART
+/// (`/dev/ttyS0` on `x86_64`, `/dev/ttyAMA0` on `aarch64`) is distinct from
+/// stdout and writable without `EIO`.
+#[cfg(target_os = "linux")]
+pub(crate) fn init_console_mirror() {
+    let probed = liferaft_core::sys::probe_writable_serial_console();
+    let _ = SERIAL_MIRROR_PATH.set(probed);
+    let file = probed.and_then(open_serial_mirror_file);
+    let _ = SERIAL_MIRROR_FILE.set(Mutex::new(file));
+}
+
+#[cfg(target_os = "linux")]
+fn open_serial_mirror_file(path: &str) -> Option<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    std::fs::OpenOptions::new()
+        .write(true)
+        .custom_flags(libc::O_NOCTTY | libc::O_NONBLOCK)
+        .open(path)
+        .ok()
+}
+
+/// Return the probed healthy secondary serial console path, if one exists and
+/// is distinct from stdout.
+pub(crate) fn healthy_serial_path() -> Option<&'static str> {
+    SERIAL_MIRROR_PATH.get().copied().flatten()
+}
+
+fn mirror_to_serial(bytes: &[u8]) {
+    let Some(lock) = SERIAL_MIRROR_FILE.get() else {
+        return;
+    };
+    let mut guard = crate::state::lock_or_recover(lock);
+    let Some(file) = guard.as_mut() else {
+        return;
+    };
+    if let Err(err) = file.write_all(bytes) {
+        if !matches!(
+            err.kind(),
+            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
+        ) {
+            // Stop mirroring if the serial device becomes unwritable (e.g. EIO).
+            *guard = None;
+        }
+    }
+}
+
+pub(crate) fn log_stdout_args(args: std::fmt::Arguments<'_>) {
+    let mut line = String::new();
+    let _ = std::fmt::Write::write_fmt(&mut line, args);
+    line.push('\n');
+    liferaft_core::sys::write_lossy(&mut std::io::stdout().lock(), &line);
+    mirror_to_serial(line.as_bytes());
+}
+
+pub(crate) fn log_stderr_args(args: std::fmt::Arguments<'_>) {
+    let mut line = String::new();
+    let _ = std::fmt::Write::write_fmt(&mut line, args);
+    line.push('\n');
+    liferaft_core::sys::write_lossy(&mut std::io::stderr().lock(), &line);
+    mirror_to_serial(line.as_bytes());
+}
 
 pub(crate) struct UsbInstallerScreenInfo<'a> {
     pub(crate) version: &'a str,
@@ -19,11 +108,13 @@ pub(crate) struct UsbInstallerScreenInfo<'a> {
 }
 
 pub(crate) fn write_console(msg: &str) {
-    print!("{msg}");
-    let _ = std::io::stdout().flush();
-    if let Ok(mut tty0) = std::fs::OpenOptions::new().write(true).open("/dev/tty0") {
-        let _ = tty0.write_all(msg.as_bytes());
-        let _ = tty0.flush();
+    liferaft_core::sys::write_lossy(&mut std::io::stdout().lock(), msg);
+    mirror_to_serial(msg.as_bytes());
+    if !liferaft_core::sys::stdout_targets_device("/dev/tty0") {
+        if let Ok(mut tty0) = std::fs::OpenOptions::new().write(true).open("/dev/tty0") {
+            let _ = tty0.write_all(msg.as_bytes());
+            let _ = tty0.flush();
+        }
     }
 }
 

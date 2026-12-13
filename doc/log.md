@@ -13,6 +13,15 @@ Timeline: `grep "^## \[" doc/log.md | head`.
 
 ---
 
+## [2026-12-13] progress | Fixed `liferaft-pid1-stdio-eio` (PID 1 EIO/EPIPE immunity, `x86_64` console order, MS-A2 `i40e` + `rtl_nic` firmware)
+
+- Fixed fatal PID 1 panic (`Attempted to kill init! exitcode=0x00006500`) reported by `home-lab` (`t14`) when booting `liferaft-baremetal-prod.efi` on AMD Ryzen 9 9955HX Minisforum MS-A2 (`ms-a2-02`, `uart:unknown` on `0x03F8`):
+  - Added `liferaft_core::sys::{ensure_safe_pid1_stdio, write_lossy, writeln_lossy, parse_primary_active_console, probe_writable_serial_console}` to probe fd 1/2 right after `devtmpfs` mount, rebind unwritable stdio via `dup2` to `/dev/tty0` -> `/dev/kmsg` -> `/dev/null`, and make PID 1 writes immune to `EIO`/`EPIPE`.
+  - Replaced panicking `println!`/`eprintln!` macros across `liferaft-agent` and `liferaft-crashloader` with non-panicking lossy wrappers plus probed healthy-serial mirroring (`console::init_console_mirror()`, and serial reader support in guarded USB installer Enter prompts).
+  - Swapped `x86_64` bare-metal cmdline in `scripts/build-uki.sh` to `console=ttyS0,115200 console=tty0`, added `i40e` to `BM_MODS` and `/sbin/init-modules.sh`, added `firmware-realtek` to `tools/builder/Dockerfile`, and bundled `/lib/firmware/rtl_nic/*.fw*` (including `rtl8125*`) into bare-metal initramfs.
+  - Updated stale `LIFERAFT BOOTSTRAP INSTALL COMPLETE [VERIFIED]` assertion in `scripts/test-qemu-usb-install.sh`.
+- Rebuilt `build/x86_64/liferaft-baremetal-prod.efi` (`37,293,568` B, `sha256: a15b32ac6c5f39980f1eaaddfa4e6f25d56181861b44863eb0f2b02b9627b620`, 0 SSH binaries, 0 embedded PKI) and verified with `make verify INTENT=liferaft-pid1-stdio-eio` (R1 accepted), `LIFERAFT_REBUILD_UKI=0 ./scripts/test-qemu-usb-install.sh x86_64` (Phase 1 USB auto-flash + Phase 2 NVMe cold boot to `https-mtls`), and `pre-commit run --all-files`. Closed `liferaft-pid1-stdio-eio` in `bd` (`bd status`: 60 total, 13 open, 0 in progress, 4 blocked, 47 closed, 9 ready) and delivered the artifact to `t14`.
+
 ## [2026-12-11] lint | Wiki, README & `bd` sync pass + `v0.1.0` milestone tag (0 orphans, 0 broken links across 56 docs)
 
 - Audited all 56 markdown pages under `doc/` against [doc/index.md](index.md), every subdirectory `README.md`, and live `bd status` (`59` total, `13` open, `0` in progress, `4` blocked, `46` closed, `9` ready): 0 orphans, 0 unindexed pages, 0 broken relative links.

@@ -4,7 +4,7 @@ Current progress snapshot — the narrative complement to `bd status`. Refresh o
 any status change and during each [wiki-lint](runbooks/wiki-lint.md) pass. For
 the live work queue, run `bd ready` and `bd status`.
 
-_Last updated: 2026-12-11_
+_Last updated: 2026-12-13_
 
 Phase 0 QEMU spikes, physical Raspberry Pi 5 `arm64` UEFI bring-up (`liferaft-arch-arm64`), per-target DTB native `arm64` `SYS_kexec_load` into Talos Linux v1.14.7 (`liferaft-per-target-dtb`, `liferaft-rpi5-talos-kexec`), live `6.18.65-talos` crash recovery (`liferaft-rpi5-talos-crash-drill`), UEFI/SMBIOS + KASLR preservation (`liferaft-arm64-kexec-uefi-smbios`, `liferaft-arm64-fdt-kaslr-seed`), production mTLS UKI rollout (`liferaft-rpi5-prod-uki`), and dedicated verified UKI upgrade & fleet cutover (`liferaft-uki-upgrade`) are complete and verified on physical `arm64` and `amd64` hardware. One Phase 0 design item (`liferaft-arch-capi`) remains open alongside the queued Phase 1+ feature epics.
 
@@ -25,9 +25,11 @@ Ready, not part of Phase 0:
 - `liferaft-controller` (P2 epic) — controller check-in boot mode. Ready child: `liferaft-controller-research`. `liferaft-controller-client` is blocked on that research; `liferaft-controller-integrate` is blocked on the client.
 - `liferaft-crash-upload` (P2 epic) — two-tier crash upload to `liferaft-crash-analyzer` inside a 512M `crashkernel` budget. Ready children: `liferaft-crash-upload-uki`, `liferaft-crash-upload-context`. `liferaft-crash-upload-agent` is blocked on those two; `liferaft-crash-upload-qemu-test` is blocked on the agent.
 
-`bd status` on 2026-12-11: 59 issues, 13 open, 0 in progress, 4 blocked, 46 closed, 9 ready.
+`bd status` on 2026-12-13: 60 issues, 13 open, 0 in progress, 4 blocked, 47 closed, 9 ready.
 
 ## Done Recently
+
+- Fixed `liferaft-pid1-stdio-eio` (P1 bug reported by `home-lab` `t14` on Minisforum MS-A2 `ms-a2-02`): added `ensure_safe_pid1_stdio()` + non-panicking `write_lossy()` `println!`/`eprintln!` wrappers in `liferaft-core`, `liferaft-agent`, and `liferaft-crashloader` with probed healthy-serial mirroring, swapped `x86_64` bare-metal cmdline to `console=ttyS0,115200 console=tty0`, and bundled `i40e` + `firmware-realtek` `rtl_nic/*.fw*` (`rtl8125*`) in `build/x86_64/liferaft-baremetal-prod.efi` (`37,293,568` B, `sha256: a15b32ac...`). Verified via `make verify INTENT=liferaft-pid1-stdio-eio` (R1 accepted) and live `x86_64` QEMU OVMF USB+NVMe mTLS E2E (`scripts/test-qemu-usb-install.sh x86_64`).
 
 - Completed `liferaft-uki-upgrade` (plan: [2026-12-11-uki-upgrade.md](plans/2026-12-11-uki-upgrade.md), runbook: [uki-upgrade.md](runbooks/uki-upgrade.md)): implemented PE machine-arch & profile validation (`crates/liferaft-core/src/uki.rs`), shared Ed25519/SHA-256-verified ESP upgrade/rollback engine (`crates/liferaft-core/src/uki_upgrade.rs`, strictly confined to Partition 1 ESP with backups under `/liferaft/backups/uki/` outside `EFI/Linux/`, RPi 5 3-path vs `systemd-boot` auto-detection, atomic `.new`+`fsync`+readback+`rename`, auto-rollback, and idempotent `already-current`), static musl CLI (`crates/liferaft-uki-upgrade` + `tools/upgrader/Containerfile` + `scripts/build-upgrader.sh`), and `OU=admin` mTLS endpoints (`POST /v1/uki/upgrade`, `POST /v1/uki/rollback`, `api/v1/schemas/uki-release.v1alpha1.schema.json`, OpenAPI 3.1.0, and contract tests). Verified via `make verify INTENT=liferaft-uki-upgrade` (R1 accepted, `64.25%` workspace coverage), `pre-commit run --all-files`, `make test-qemu-uki-upgrade ARCH=aarch64`, and live physical fleet rollout across both `talos-lab` bare-metal nodes with `home-lab` (`t14`, `f4ab9d6`):
   - `rpi5-cp-01` (`192.168.10.127`, `arm64`): zero-downtime `FROM scratch` Talos Kubernetes Job (`git.gocy.org/internal/liferaft-uki-upgrade:0.1.0-20261211`) verified Ed25519 signature against `/liferaft/pki/boot-signing.pub`, backed up all 3 previous UKIs, atomically swapped all 3 paths to `liferaft-rpi5-prod.efi` (`24,143,872` B, `sha256: 6f530e88...`), returned `already-current` on second pass (21.7 s total), and cold-rebooted hands-free into `6.18.65-talos` (`kexec_crash_loaded=1`, `512M`).

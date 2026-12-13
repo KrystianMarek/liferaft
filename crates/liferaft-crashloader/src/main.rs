@@ -1,4 +1,26 @@
 use liferaft_core::cpio::{build_newc_archive, CpioFile};
+
+/// Non-panicking replacement for `std::println!` so `rdinit=/liferaft-preinit`
+/// (PID 1) never panics on `EIO`/`EPIPE` if the target kernel cmdline ends in a
+/// phantom serial UART (e.g. `uart:unknown` `ttyS0` on AMD Ryzen bare metal).
+macro_rules! println {
+    () => {
+        liferaft_core::sys::writeln_lossy(&mut std::io::stdout().lock(), format_args!(""))
+    };
+    ($($arg:tt)*) => {
+        liferaft_core::sys::writeln_lossy(&mut std::io::stdout().lock(), format_args!($($arg)*))
+    };
+}
+
+/// Non-panicking replacement for `std::eprintln!` inside `liferaft-crashloader`.
+macro_rules! eprintln {
+    () => {
+        liferaft_core::sys::writeln_lossy(&mut std::io::stderr().lock(), format_args!(""))
+    };
+    ($($arg:tt)*) => {
+        liferaft_core::sys::writeln_lossy(&mut std::io::stderr().lock(), format_args!($($arg)*))
+    };
+}
 use liferaft_core::esp::{
     discover_esp_device_with_retry, find_uki_in_esp, find_uki_in_existing_mounts, mount_vfat_ro,
     unmount_path,
@@ -135,6 +157,7 @@ fn run_preinit() {
     let created_sys = !Path::new("/sys").exists();
     let _ = mount_pseudo("proc", "/proc", "proc");
     let _ = mount_pseudo("sysfs", "/sys", "sysfs");
+    let _ = liferaft_core::sys::ensure_safe_pid1_stdio();
 
     println!("[LIFERAFT-CRASHLOADER] PREINIT pid=1 arming crash kernel before /init");
 

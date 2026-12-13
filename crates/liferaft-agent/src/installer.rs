@@ -42,6 +42,11 @@ fn wait_for_enter_keypress() {
     if let Ok(tty0) = std::fs::OpenOptions::new().read(true).open("/dev/tty0") {
         spawn_reader(Box::new(tty0), Arc::clone(&triggered));
     }
+    if let Some(serial_path) = crate::console::healthy_serial_path() {
+        if let Ok(serial) = std::fs::OpenOptions::new().read(true).open(serial_path) {
+            spawn_reader(Box::new(serial), Arc::clone(&triggered));
+        }
+    }
     spawn_reader(Box::new(std::io::stdin()), Arc::clone(&triggered));
 
     while !triggered.load(Ordering::SeqCst) {

@@ -88,7 +88,10 @@ case "${ARCH}" in
     RUST_TARGET="x86_64-unknown-linux-musl"
     EFI_STUB="/usr/lib/systemd/boot/efi/linuxx64.efi.stub"
     if [ "${TARGET}" = "baremetal" ]; then
-      CONSOLE_ARG="console=tty0 console=ttyS0,115200"
+      # Put tty0 last so /dev/console binds to the guaranteed framebuffer/iKVM
+      # even on hosts whose BIOS exposes a phantom uart:unknown ttyS0 (EIO),
+      # while still mirroring kernel logs to ttyS0 when a real UART exists.
+      CONSOLE_ARG="console=ttyS0,115200 console=tty0"
       # Keep 4-level paging (ADR-0002) and avoid binding discrete GPUs for VFIO safety
       EXTRA_KARGS="no5lvl modprobe.blacklist=nouveau,nvidia,amdgpu"
     else
@@ -354,7 +357,7 @@ LVMCONF
         # Wi-Fi crypto transforms (ccm/cmac/gcm/ghash/seqiv/michael_mic) are requested dynamically
         # by mac80211 at key installation time, so modprobe --show-depends mac80211 does not pull them.
         WIFI_CRYPTO_MODS="ccm cmac gcm ghash_generic ghash_clmulni_intel seqiv echainiv michael_mic aesni_intel sha256_ssse3 aes_ce_blk aes_ce_cipher ghash_ce sha2_ce af_alg algif_hash algif_skcipher algif_aead"
-        BM_MODS="nvme nvme_core ahci libahci sd_mod sr_mod usb_storage uas xhci_pci xhci_hcd ehci_pci ehci_hcd ohci_pci uhci_hcd usbhid hid_generic hid_multitouch e1000e e1000 igb igc ixgbe r8169 r8152 cdc_ether cdc_ncm ax88179_178a asix aqc111 smsc95xx alx tg3 bnx2 simpledrm efifb fbcon atkbd i8042 psmouse crc32c_intel ${WIFI_CRYPTO_MODS} rfkill cfg80211 mac80211 iwlwifi iwlmvm iwldvm ath9k ath10k_pci ath11k_pci rtw88_pci rtw88_8822ce mt7921e"
+        BM_MODS="nvme nvme_core ahci libahci sd_mod sr_mod usb_storage uas xhci_pci xhci_hcd ehci_pci ehci_hcd ohci_pci uhci_hcd usbhid hid_generic hid_multitouch e1000e e1000 igb igc ixgbe i40e r8169 r8152 cdc_ether cdc_ncm ax88179_178a asix aqc111 smsc95xx alx tg3 bnx2 simpledrm efifb fbcon atkbd i8042 psmouse crc32c_intel ${WIFI_CRYPTO_MODS} rfkill cfg80211 mac80211 iwlwifi iwlmvm iwldvm ath9k ath10k_pci ath11k_pci rtw88_pci rtw88_8822ce mt7921e"
         ALL_MODS="${BASE_MODS} ${BM_MODS}"
       else
         ALL_MODS="${BASE_MODS}"
@@ -388,6 +391,14 @@ LVMCONF
         done
       done
 
+      # Bundle Realtek wired NIC firmware (RTL8125/RTL8126/RTL8168 for r8169)
+      if [ -d /lib/firmware/rtl_nic ]; then
+        mkdir -p "${ROOTFS}/lib/firmware/rtl_nic"
+        for rfw in /lib/firmware/rtl_nic/*.fw*; do
+          [ -e "${rfw}" ] && cp -fL "${rfw}" "${ROOTFS}/lib/firmware/rtl_nic/"
+        done
+      fi
+
       if [ "${ARCH}" = "aarch64" ] && [ -d /lib/firmware/brcm ]; then
         mkdir -p "${ROOTFS}/lib/firmware/brcm"
         for bfw in /lib/firmware/brcm/brcmfmac43455-* /lib/firmware/brcm/brcmfmac43456-*; do
@@ -411,7 +422,7 @@ MODSH
     elif [ "${TARGET}" = "baremetal" ]; then
       cat > "${ROOTFS}/sbin/init-modules.sh" <<'"'"'MODSH'"'"'
 #!/bin/busybox sh
-for m in xhci_pci ehci_pci usb_storage uas sd_mod nvme ahci virtio_pci virtio_mmio virtio_blk virtio_scsi virtio_rng efivarfs vfat nls_cp437 nls_ascii nls_utf8 dm_mod crc32c_generic ext4 xfs simpledrm efifb fbcon i8042 atkbd usbhid hid_generic e1000e e1000 igb igc ixgbe r8169 r8152 cdc_ether cdc_ncm ax88179_178a asix tg3 virtio_net ccm cmac gcm ghash_generic seqiv michael_mic aesni_intel aes_ce_blk ghash_ce sha2_ce rfkill cfg80211 mac80211 iwlwifi iwlmvm; do
+for m in xhci_pci ehci_pci usb_storage uas sd_mod nvme ahci virtio_pci virtio_mmio virtio_blk virtio_scsi virtio_rng efivarfs vfat nls_cp437 nls_ascii nls_utf8 dm_mod crc32c_generic ext4 xfs simpledrm efifb fbcon i8042 atkbd usbhid hid_generic e1000e e1000 igb igc ixgbe i40e r8169 r8152 cdc_ether cdc_ncm ax88179_178a asix tg3 virtio_net ccm cmac gcm ghash_generic seqiv michael_mic aesni_intel aes_ce_blk ghash_ce sha2_ce rfkill cfg80211 mac80211 iwlwifi iwlmvm; do
   /sbin/modprobe -b "$m" 2>/dev/null || true
 done
 for bus in pci; do
