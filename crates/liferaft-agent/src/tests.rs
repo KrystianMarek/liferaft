@@ -1,5 +1,8 @@
 use crate::boot::{resolve_kexec_request, BootRuntimeConfig, BootStatus};
-use crate::console::{render_console_banner, render_usb_installer_screen, UsbInstallerScreenInfo};
+use crate::console::{
+    render_console_banner, render_hardware_discovery_summary, render_usb_installer_screen,
+    UsbInstallerScreenInfo,
+};
 use crate::http::auth::{required_role_for_route, resolve_api_auth_mode, ApiAuthMode, RequestAuth};
 use crate::http::parser::{
     read_http_request, HttpRequest, MAX_CONCURRENT_API_CONNS, MAX_HTTP_BODY_BYTES,
@@ -21,6 +24,7 @@ use crate::state::{
 use crate::tls::{self, ApiRole, ClientIdentity};
 use liferaft_core::boot_config::{BootConfig, BootTargetEntry, BootTargetMode};
 use liferaft_core::esp::{BootMediaStatus, BootedEsp, DiskTransport, EspBootstrapConfig};
+use liferaft_core::preflight::{PreflightConfig, UsbBootMode};
 use liferaft_core::storage::{
     apply_plan_detailed, ApplyOutcome, ApplyReport, StoragePolicy, StorageState, StorageTemplate,
 };
@@ -380,6 +384,7 @@ fn prod_fails_closed_without_pki_and_mtls_enforces_rbac_and_strict_routes() {
         state: "ready".to_string(),
         boot: BootStatus::default(),
         crash_report: None,
+        preflight: None,
     }));
     let boot_media = BootMediaStatus::Unknown {
         reason: "test".to_string(),
@@ -397,6 +402,8 @@ fn prod_fails_closed_without_pki_and_mtls_enforces_rbac_and_strict_routes() {
         boot_cfg: boot_cfg.clone(),
         boot_ctrl: Arc::clone(&boot_ctrl),
         boot_in_flight: Arc::clone(&boot_in_flight),
+        preflight_cfg: PreflightConfig::default(),
+        preflight_report: Arc::new(Mutex::new(None)),
     };
     let dev_ro_auth = RequestAuth::DevHttp {
         allow_insecure_writes: false,
@@ -645,6 +652,8 @@ fn usb_installer_and_internal_esp_console_screens_are_distinct() {
         esp_size_mib: 512,
         existing_summary: "ESP(vfat), VG:old",
         assets_summary: "6 files (pki=no, wifi=yes, ssh-keys=yes)",
+        network_summary: "192.0.2.50 on eth0 (dhcp)",
+        preflight_summary: "PASS (6/6 required, 0 warning(s))",
         guard_enabled: true,
         countdown_secs: 5,
     });
@@ -664,6 +673,8 @@ fn usb_installer_and_internal_esp_console_screens_are_distinct() {
         esp_size_mib: 512,
         existing_summary: "blank disk",
         assets_summary: "9 files (pki=yes, wifi=no, ssh-keys=no)",
+        network_summary: "192.0.2.51 on eth0 (dhcp)",
+        preflight_summary: "PASS (6/6 required, 1 warning(s))",
         guard_enabled: false,
         countdown_secs: 5,
     });
@@ -695,6 +706,7 @@ fn usb_installer_and_internal_esp_console_screens_are_distinct() {
         state: "ready".to_string(),
         boot: BootStatus::default(),
         crash_report: None,
+        preflight: None,
     };
     let internal_banner = render_console_banner(&internal_status, "/dev/nvme0n1(nvme,238.5 GiB)");
     assert!(internal_banner.contains("LIFERAFT READY  [INTERNAL ESP — PROTECTED]"));
@@ -737,6 +749,7 @@ fn healthz_capabilities_and_typed_error_envelopes() {
         state: "ready".to_string(),
         boot: BootStatus::default(),
         crash_report: None,
+        preflight: None,
     }));
     let boot_media = BootMediaStatus::Proven {
         esp: liferaft_core::esp::BootedEsp {
@@ -775,6 +788,8 @@ fn healthz_capabilities_and_typed_error_envelopes() {
         boot_cfg,
         boot_ctrl,
         boot_in_flight,
+        preflight_cfg: PreflightConfig::default(),
+        preflight_report: Arc::new(Mutex::new(None)),
     };
 
     // GET /v1/healthz
@@ -958,6 +973,7 @@ fn concurrent_listener_non_blocking_healthz_and_503_overloaded() {
         state: "ready".to_string(),
         boot: BootStatus::default(),
         crash_report: None,
+        preflight: None,
     }));
     let boot_media = BootMediaStatus::Unknown {
         reason: "test".to_string(),
@@ -983,6 +999,8 @@ fn concurrent_listener_non_blocking_healthz_and_503_overloaded() {
         boot_cfg,
         boot_ctrl,
         boot_in_flight,
+        preflight_cfg: PreflightConfig::default(),
+        preflight_report: Arc::new(Mutex::new(None)),
     };
     thread::spawn(move || {
         serve_api_listener_with_limit(listener, ctx, api_auth, 2);
@@ -1057,6 +1075,7 @@ fn boot_config_hold_and_power_reset_endpoints_enforce_rbac_and_state() {
         state: "ready".to_string(),
         boot: BootStatus::default(),
         crash_report: None,
+        preflight: None,
     }));
 
     let ro_auth = RequestAuth::DevHttp {
@@ -1079,6 +1098,8 @@ fn boot_config_hold_and_power_reset_endpoints_enforce_rbac_and_state() {
         boot_cfg,
         boot_ctrl: Arc::clone(&boot_ctrl),
         boot_in_flight: Arc::clone(&boot_in_flight),
+        preflight_cfg: PreflightConfig::default(),
+        preflight_report: Arc::new(Mutex::new(None)),
     };
 
     // GET /v1/boot/config succeeds for readonly
@@ -1363,6 +1384,7 @@ fn api_v1_contract_openapi_schemas_and_fixtures_match_rust_parsers() {
         state: "ready".to_string(),
         boot: BootStatus::default(),
         crash_report: None,
+        preflight: None,
     };
     let caps = build_capabilities_response(&dummy_status);
     let openapi_paths = openapi["paths"].as_mapping().expect("paths mapping");
@@ -2049,4 +2071,88 @@ fn uki_upgrade_and_rollback_signed_end_to_end_on_esp_dir() {
     );
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn hardware_diagnostics_endpoint_and_usb_discovery_console_banner() {
+    let usb_media = BootMediaStatus::Proven {
+        esp: sample_esp("/dev/sda", DiskTransport::Usb),
+    };
+    let status = Arc::new(Mutex::new(AgentStatus {
+        name: "liferaft-agent",
+        version: "0.1.0",
+        arch: "aarch64",
+        profile: "dev".to_string(),
+        boot_mode: "usb-discovery".to_string(),
+        booted_disk: Some("/dev/sda".to_string()),
+        booted_esp: Some("/dev/sda1".to_string()),
+        boot_media: usb_media.clone(),
+        api_mode: "dev-http-readonly".to_string(),
+        ssh_mode: "enabled".to_string(),
+        network: NetworkStatus {
+            iface: Some("eth0".to_string()),
+            mac: Some("52:54:00:aa:bb:cc".to_string()),
+            ipv4: Some("192.0.2.99".to_string()),
+            mode: "dhcp".to_string(),
+            wifi_ssid: None,
+            wifi_detail: None,
+        },
+        ipxe_url: None,
+        state: "ready".to_string(),
+        boot: BootStatus::default(),
+        crash_report: None,
+        preflight: None,
+    }));
+
+    // Verify distinct usb-discovery console banner
+    let banner = render_console_banner(&status.lock().unwrap(), "/dev/nvme0n1(nvme,1000.0 GiB)");
+    assert!(banner.contains("LIFERAFT HARDWARE DISCOVERY  [NON-DESTRUCTIVE — READ-ONLY]"));
+    assert!(!banner.contains("USB INSTALLER  [DESTRUCTIVE]"));
+
+    // Verify GET /v1/diagnostics/hardware requires readonly role and returns inventory + preflight
+    let req = HttpRequest {
+        method: "GET".to_string(),
+        path: "/v1/diagnostics/hardware".to_string(),
+        ..Default::default()
+    };
+    assert_eq!(required_role_for_route(&req), Ok(ApiRole::ReadOnly));
+
+    let empty_cfg = EspBootstrapConfig::default();
+    let params = HashMap::new();
+    let boot_cfg = BootRuntimeConfig::from_env("dev", &empty_cfg, &params, Path::new("/none"));
+    let ctx = AgentContext {
+        status: Arc::clone(&status),
+        boot_media: usb_media,
+        storage_policy: StoragePolicy::default(),
+        storage_lock: Arc::new(Mutex::new(())),
+        boot_cfg,
+        boot_ctrl: Arc::new(BootController::new(BootConfig::default(), false)),
+        boot_in_flight: Arc::new(AtomicBool::new(false)),
+        preflight_cfg: PreflightConfig {
+            mode: UsbBootMode::Discover,
+            require_network: true,
+            ..Default::default()
+        },
+        preflight_report: Arc::new(Mutex::new(None)),
+    };
+    let ro_auth = RequestAuth::DevHttp {
+        allow_insecure_writes: false,
+    };
+    let (code, body) = handle_http_request(&req, &ctx, &ro_auth);
+    assert_eq!(code, "HTTP/1.1 200 OK");
+    let parsed: serde_json::Value = serde_json::from_str(&body).expect("valid JSON");
+    assert_eq!(parsed["bootMode"], "usb-discovery");
+    assert!(parsed["inventory"]["arch"].is_string());
+    assert!(parsed["inventory"]["cpu"]["logicalCores"].is_number());
+    assert_eq!(parsed["preflight"]["mode"], "discover");
+    assert!(parsed["preflight"]["checks"].is_array());
+
+    // Render console hardware summary from collected inventory
+    let inv: liferaft_core::preflight::HardwareInventory =
+        serde_json::from_value(parsed["inventory"].clone()).unwrap();
+    let pf: liferaft_core::preflight::PreflightReport =
+        serde_json::from_value(parsed["preflight"].clone()).unwrap();
+    let summary_text = render_hardware_discovery_summary(&inv, Some(&pf));
+    assert!(summary_text.contains("HARDWARE & PLATFORM INVENTORY"));
+    assert!(summary_text.contains("mode=discover"));
 }

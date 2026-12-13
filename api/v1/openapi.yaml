@@ -443,6 +443,17 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ApiErrorResponse'
+  /v1/diagnostics/hardware:
+    get:
+      summary: Passive hardware, platform capability, and USB pre-flight inventory
+      x-liferaft-role: readonly
+      responses:
+        '200':
+          description: HardwareDiscoveryResponse JSON (bootMode, inventory, preflight)
+          content:
+            application/json:
+              schema:
+                type: object
   /v1/storage/inspect:
     get:
       summary: Strictly passive storage inventory with ESP raw SHA-256 attestation and stateDigest

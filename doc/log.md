@@ -13,6 +13,14 @@ Timeline: `grep "^## \[" doc/log.md | head`.
 
 ---
 
+## [2026-12-13] progress | Completed `liferaft-usb-preflight` (network-first pre-flight gate, hardware discovery mode & `GET /v1/diagnostics/hardware`)
+
+- Implemented [doc/plans/2026-12-13-usb-preflight-and-discovery.md](plans/2026-12-13-usb-preflight-and-discovery.md) (`liferaft-usb-preflight`):
+  - Added pure-Rust hardware/platform inventory collector, HTTP(S) reachability probe, and required/advisory pre-flight evaluator in `crates/liferaft-core/src/preflight.rs` (CPU, RAM, DMI/SMBIOS, UEFI/efivars/Secure Boot, ACPI/DT, `kexec`/`crashkernel`, IOMMU groups, multi-domain PCI devices including unbound NICs & GPUs, network interfaces, and block storage).
+  - Reordered `crates/liferaft-agent/src/main.rs` so wired/Wi-Fi networking and SNTP run *before* USB pre-flight and destructive flashing; added fail-closed `USB_PREFLIGHT_BLOCKED` fallback (`LIFERAFT_USB_PREFLIGHT_NET=1` default, `--skip-preflight-net` override), non-destructive `usb-discovery` mode (`--discover` / `LIFERAFT_USB_MODE=discover`), `GET /v1/diagnostics/hardware` (`readonly`), and updated `api/v1/openapi.yaml`, `scripts/build-usb.sh`, `scripts/build-usb-image.sh`, `Makefile`, and [doc/runbooks/build-usb-image.md](runbooks/build-usb-image.md), [doc/runbooks/usb-bootstrap.md](runbooks/usb-bootstrap.md), and [doc/architecture/control-plane.md](architecture/control-plane.md).
+  - Verified with `scripts/test-qemu-usb-preflight.sh x86_64` (Case A fail-closed `-nic none` preserves `OLD_OS`, Case B `usb-discovery` serves `/v1/diagnostics/hardware` and preserves `OLD_OS`, Case C `LIFERAFT_USB_PREFLIGHT_NET=0` flashes NVMe), `scripts/test-qemu-usb-install.sh x86_64` (prod mTLS Phase 1+2 regression PASS), `make verify INTENT=liferaft-usb-preflight` (R1 accepted), and `pre-commit run --all-files`.
+  - Filed follow-on `liferaft-spark-arm64-uki` (`discovered-from:liferaft-usb-preflight`) for DGX Spark GB10 `aarch64` bare-metal UKI kernel (`>= 6.16/6.18` `r8169` RTL8127 `10ec:8127`) and `mlx5_core` ConnectX-7 bundling.
+
 ## [2026-12-13] lint | Wiki, README & `bd` sync pass (0 orphans, 0 broken links across 56 docs)
 
 - Audited all 56 markdown pages under `doc/`, root [README.md](../README.md), every subdirectory `README.md`, and live `bd status` (`61` total, `13` open, `0` in progress, `4` blocked, `48` closed, `9` ready): 0 orphans, 0 unindexed pages, 0 broken relative links.

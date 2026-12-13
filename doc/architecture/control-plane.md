@@ -167,6 +167,7 @@ Rust-validated cross-language fixtures live under `api/v1/`
 | `GET /v1/status` | `readonly`+ | Node identity, arch, profile, boot media identity, network status, and observed boot state |
 | `GET /v1/boot/status` | `readonly`+ | Live boot/kexec phase, streaming byte progress, target, and error details |
 | `GET /v1/diagnostics/crash` | `readonly`+ | Post-panic crash report when booted in crash-recovery mode (`404` otherwise) |
+| `GET /v1/diagnostics/hardware` | `readonly`+ | Passive hardware/platform inventory (CPU, RAM, UEFI/Secure Boot, ACPI/DT, `kexec`, IOMMU, multi-domain PCI/NICs, disks) and USB pre-flight report |
 | `GET /v1/storage/inspect` | `readonly`+ | Strictly passive GPT/LVM/FS inventory with Partition 1 ESP raw SHA-256 attestation and `stateDigest` |
 | `POST /v1/storage/plan` | `readonly`+ | Side-effect-free `StorageTemplate` dry-run reconciliation plan |
 | `POST /v1/storage/apply` | `readonly` (preview) / `admin` (`confirm=true`) | Preview by default; digest-bound (`state_digest`/`plan_digest`) commit with `409` drift/lock protection |

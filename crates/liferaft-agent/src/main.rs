@@ -14,15 +14,21 @@ mod uki_upgrade;
 mod tests;
 
 use boot::{BootRuntimeConfig, BootStatus};
-use console::print_console_banner;
+use console::{print_console_banner, render_hardware_discovery_summary, write_console};
 use http::auth::{resolve_api_auth_mode, ApiAuthMode};
 use http::start_status_server;
-use installer::run_usb_installer;
+use installer::{log_preflight_blocked, run_usb_installer, UsbInstallerGuard};
 use liferaft_core::boot_config::BootTargetMode;
+use liferaft_core::bootstrap::DEFAULT_ESP_SIZE_MIB;
 use liferaft_core::esp::{
     detect_boot_media_status_with_retry, detect_booted_esp_with_retry, read_esp_bootstrap_config,
     BootMediaStatus, EspBootstrapConfig,
 };
+use liferaft_core::preflight::{
+    collect_hardware_inventory, evaluate_preflight, probe_url_reachability, PreflightConfig,
+    PreflightReport, UsbBootMode,
+};
+use liferaft_core::storage::inspect_storage;
 use network::{
     configure_network, detect_primary_mac, parse_proc_cmdline, prepare_wifi_config,
     resolve_readonly_config_esp, spawn_background_network_retry, start_dropbear_if_present,
@@ -157,29 +163,127 @@ fn main() {
         .or_else(|| params.get("liferaft.dns").cloned());
 
     let storage_policy = build_storage_policy(&boot_media, &esp_cfg, &params);
-    if is_usb_bootstrap && !crash_mode {
-        let guard_enabled = esp_cfg.usb_install_guard.unwrap_or_else(|| {
+
+    // Establish networking BEFORE USB pre-flight & installer so link/IPv4/probe
+    // checks run against real network state before any disk mutation.
+    let prepared_wifi = prepare_wifi_config(&esp_cfg);
+    let net_status = configure_network(
+        ip_cfg.as_deref(),
+        gw_cfg.as_deref(),
+        dns_cfg.as_deref(),
+        is_usb_bootstrap,
+        crash_mode,
+        prepared_wifi.as_ref(),
+    );
+
+    if net_status.ipv4.is_some() {
+        time::sync_clock_with_background_retry(esp_cfg.ntp_servers.clone());
+    }
+
+    let usb_mode = esp_cfg
+        .usb_mode
+        .or_else(|| {
             params
-                .get("liferaft.usb_install_guard")
-                .map(|v| v != "0" && !v.eq_ignore_ascii_case("false"))
-                .unwrap_or(true)
-        });
-        let countdown_secs = esp_cfg.usb_install_countdown_secs.unwrap_or(5);
-        // Destructive USB installer: flushes the internal drive, installs liferaft to
-        // Partition 1 ESP, verifies SHA-256, and auto-reboots into the internal drive.
-        // Only returns if installation could not proceed (e.g. 0 or >1 ambiguous disks).
-        run_usb_installer(
-            &profile,
+                .get("liferaft.usb_mode")
+                .and_then(|v| UsbBootMode::parse(v))
+        })
+        .unwrap_or(UsbBootMode::Install);
+    let preflight_require_net = esp_cfg.usb_preflight_net.unwrap_or_else(|| {
+        params
+            .get("liferaft.usb_preflight_net")
+            .map(|v| v != "0" && !v.eq_ignore_ascii_case("false"))
+            .unwrap_or(true)
+    });
+    let preflight_probe_url = esp_cfg
+        .preflight_probe_url
+        .clone()
+        .or_else(|| params.get("liferaft.preflight_probe_url").cloned());
+    let preflight_cfg = PreflightConfig {
+        mode: usb_mode,
+        require_network: preflight_require_net,
+        probe_url: preflight_probe_url,
+        esp_size_mib: esp_cfg.usb_install_esp_mib.unwrap_or(DEFAULT_ESP_SIZE_MIB),
+        target_disk_override: esp_cfg.usb_install_disk.clone(),
+    };
+
+    let mut live_ips = std::collections::HashMap::new();
+    if let (Some(ref iface), Some(ref ip)) = (&net_status.iface, &net_status.ipv4) {
+        live_ips.insert(iface.clone(), ip.clone());
+    }
+    let initial_storage = inspect_storage().ok();
+    let initial_hw_inventory =
+        collect_hardware_inventory(initial_storage.as_ref(), &boot_media, &live_ips);
+
+    let mut initial_preflight: Option<PreflightReport> = None;
+    if is_usb_bootstrap && !crash_mode {
+        let live_net_summary = net_status.to_live_summary();
+        let probe_res = if preflight_cfg.require_network && net_status.ipv4.is_some() {
+            preflight_cfg
+                .probe_url
+                .as_deref()
+                .map(|url| probe_url_reachability(url, Duration::from_secs(5)))
+        } else {
+            None
+        };
+        let report = evaluate_preflight(
+            &preflight_cfg,
+            &initial_hw_inventory,
+            initial_storage.as_ref(),
             &boot_media,
-            &esp_cfg,
-            &storage_policy,
-            guard_enabled,
-            countdown_secs,
+            &live_net_summary,
+            probe_res,
         );
+        let summary = report.summary();
+        println!(
+            "[LIFERAFT] USB_PREFLIGHT mode={} passed={} network_ready={} required={}/{} warnings={} failures={}",
+            report.mode.as_str(),
+            report.passed,
+            report.network_ready,
+            summary.required_passed,
+            summary.required_total,
+            summary.warnings,
+            report.failure_reasons.len(),
+        );
+
+        match usb_mode {
+            UsbBootMode::Discover => {
+                println!(
+                    "[LIFERAFT] USB_DISCOVERY_MODE active (non-destructive; internal disks untouched)"
+                );
+            }
+            UsbBootMode::Install => {
+                if report.passed {
+                    let guard_enabled = esp_cfg.usb_install_guard.unwrap_or_else(|| {
+                        params
+                            .get("liferaft.usb_install_guard")
+                            .map(|v| v != "0" && !v.eq_ignore_ascii_case("false"))
+                            .unwrap_or(true)
+                    });
+                    let countdown_secs = esp_cfg.usb_install_countdown_secs.unwrap_or(5);
+                    run_usb_installer(
+                        &profile,
+                        &boot_media,
+                        &esp_cfg,
+                        &storage_policy,
+                        &live_net_summary,
+                        &report,
+                        UsbInstallerGuard {
+                            enabled: guard_enabled,
+                            countdown_secs,
+                        },
+                    );
+                } else {
+                    log_preflight_blocked(&report);
+                }
+            }
+        }
+        initial_preflight = Some(report);
     }
 
     let boot_mode = if crash_mode {
         "crash"
+    } else if is_usb_bootstrap && usb_mode == UsbBootMode::Discover {
+        "usb-discovery"
     } else if is_usb_bootstrap {
         "usb-installer-fallback"
     } else {
@@ -204,20 +308,6 @@ fn main() {
         booted_disk.as_deref().unwrap_or("unknown"),
         ipxe_url.as_deref().unwrap_or("none")
     );
-
-    let prepared_wifi = prepare_wifi_config(&esp_cfg);
-    let net_status = configure_network(
-        ip_cfg.as_deref(),
-        gw_cfg.as_deref(),
-        dns_cfg.as_deref(),
-        is_usb_bootstrap,
-        crash_mode,
-        prepared_wifi.as_ref(),
-    );
-
-    if net_status.ipv4.is_some() {
-        time::sync_clock_with_background_retry(esp_cfg.ntp_servers.clone());
-    }
 
     let ssh_mode = if profile == "dev" {
         start_dropbear_if_present(esp_cfg.authorized_keys.as_deref())
@@ -268,6 +358,7 @@ fn main() {
         state: initial_state,
         boot: BootStatus::default(),
         crash_report,
+        preflight: initial_preflight.as_ref().map(PreflightReport::summary),
     }));
 
     let boot_cfg =
@@ -290,9 +381,16 @@ fn main() {
             boot_config_persisted,
         )),
         boot_in_flight: Arc::new(AtomicBool::new(false)),
+        preflight_cfg,
+        preflight_report: Arc::new(Mutex::new(initial_preflight.clone())),
     };
 
     print_console_banner(&ctx.status);
+    if boot_mode == "usb-discovery" || boot_mode == "usb-installer-fallback" {
+        let discovery_text =
+            render_hardware_discovery_summary(&initial_hw_inventory, initial_preflight.as_ref());
+        write_console(&discovery_text);
+    }
 
     start_status_server(ctx.clone(), api_auth);
 

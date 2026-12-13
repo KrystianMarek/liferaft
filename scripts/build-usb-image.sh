@@ -31,6 +31,10 @@ set -euo pipefail
 #   LIFERAFT_EMBED_PKI            1 to also embed LIFERAFT_PKI_DIR into the UKI initramfs
 #   LIFERAFT_ALLOW_NO_PKI_IMAGE   1 to explicitly allow building a prod USB without PKI
 #   LIFERAFT_ALLOW_INSECURE_DEV_API 1 (dev only) write LIFERAFT_ALLOW_INSECURE_DEV_API=1 to config.env
+#   LIFERAFT_USB_MODE             install (default) or discover (read-only hardware discovery; never wipes)
+#   LIFERAFT_USB_PREFLIGHT_NET    1 (default) require active link + IPv4 before destructive install;
+#                                 0 skip network pre-flight gate (explicit air-gapped override)
+#   LIFERAFT_PREFLIGHT_PROBE_URL  Optional HTTP(S) URL probed during pre-flight (e.g. Smee endpoint)
 #   LIFERAFT_USB_INSTALL_GUARD    1 (default) require Enter on console before wiping internal drive;
 #                                 0 unattended auto-flash after countdown
 #   LIFERAFT_USB_INSTALL_COUNTDOWN_SECS  Countdown seconds for unattended auto-flash (default: 5)
@@ -54,6 +58,9 @@ PKI_DIR="${LIFERAFT_PKI_DIR:-}"
 EMBED_PKI="${LIFERAFT_EMBED_PKI:-0}"
 ALLOW_NO_PKI="${LIFERAFT_ALLOW_NO_PKI_IMAGE:-0}"
 ALLOW_INSECURE_DEV_API="${LIFERAFT_ALLOW_INSECURE_DEV_API:-0}"
+USB_MODE="${LIFERAFT_USB_MODE:-install}"
+USB_PREFLIGHT_NET="${LIFERAFT_USB_PREFLIGHT_NET:-1}"
+PREFLIGHT_PROBE_URL="${LIFERAFT_PREFLIGHT_PROBE_URL:-}"
 USB_INSTALL_GUARD="${LIFERAFT_USB_INSTALL_GUARD:-1}"
 USB_INSTALL_COUNTDOWN_SECS="${LIFERAFT_USB_INSTALL_COUNTDOWN_SECS:-5}"
 USB_INSTALL_DISK="${LIFERAFT_USB_INSTALL_DISK:-}"
@@ -151,6 +158,33 @@ if [ "${ALLOW_INSECURE_DEV_API}" = "1" ]; then
   printf 'LIFERAFT_ALLOW_INSECURE_DEV_API=1\n' >> "${STAGE_DIR}/config.env"
 fi
 
+case "${USB_MODE}" in
+  install|discover|discovery)
+    printf 'LIFERAFT_USB_MODE=%s\n' "${USB_MODE}" >> "${STAGE_DIR}/config.env"
+    ;;
+  *)
+    echo "ERROR: LIFERAFT_USB_MODE must be 'install' or 'discover' (got '${USB_MODE}')" >&2
+    exit 1
+    ;;
+esac
+
+case "${USB_PREFLIGHT_NET}" in
+  0|false|FALSE)
+    printf 'LIFERAFT_USB_PREFLIGHT_NET=0\n' >> "${STAGE_DIR}/config.env"
+    ;;
+  1|true|TRUE)
+    printf 'LIFERAFT_USB_PREFLIGHT_NET=1\n' >> "${STAGE_DIR}/config.env"
+    ;;
+  *)
+    echo "ERROR: LIFERAFT_USB_PREFLIGHT_NET must be 1 or 0 (got '${USB_PREFLIGHT_NET}')" >&2
+    exit 1
+    ;;
+esac
+
+if [ -n "${PREFLIGHT_PROBE_URL}" ]; then
+  printf 'LIFERAFT_PREFLIGHT_PROBE_URL="%s"\n' "${PREFLIGHT_PROBE_URL}" >> "${STAGE_DIR}/config.env"
+fi
+
 case "${USB_INSTALL_GUARD}" in
   0|false|FALSE)
     printf 'LIFERAFT_USB_INSTALL_GUARD=0\n' >> "${STAGE_DIR}/config.env"
@@ -228,7 +262,7 @@ fi
 STAGE_REL="${STAGE_DIR#"${REPO_ROOT}/"}"
 USB_IMG_REL="${OUT_DIR}/liferaft-usb-${PROFILE}.img"
 
-echo "==> Building dd-able bare-metal USB installer image (${USB_IMG_REL}, guard=${USB_INSTALL_GUARD}, pki=${HAS_PKI}, keys=${HAS_KEYS}, wifi=${HAS_WIFI}, wpa_conf=${HAS_WPA_CONF})..."
+echo "==> Building dd-able bare-metal USB image (${USB_IMG_REL}, mode=${USB_MODE}, preflight_net=${USB_PREFLIGHT_NET}, guard=${USB_INSTALL_GUARD}, pki=${HAS_PKI}, keys=${HAS_KEYS}, wifi=${HAS_WIFI}, wpa_conf=${HAS_WPA_CONF})..."
 docker run --rm \
   --platform "${DOCKER_PLATFORM}" \
   -v "${REPO_ROOT}:/workspace" \

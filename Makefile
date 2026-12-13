@@ -1,7 +1,7 @@
 ARCH ?= aarch64
 PROFILE ?= dev
 
-.PHONY: help lint lint-all test-unit coverage verify verify-r2 probe audit build-uki build-upgrader build-disk build-usb build-usb-img build-rpi5-artifacts build-rpi5-sd flash-usb qemu-boot test-qemu-generic test-qemu-talos test-qemu-crash-generic test-qemu-crash-talos test-qemu-lvm test-qemu-usb test-qemu-usb-install test-qemu-prod-mtls test-qemu-boot-target test-qemu-bootloader test-qemu-uki-upgrade clean
+.PHONY: help lint lint-all test-unit coverage verify verify-r2 probe audit build-uki build-upgrader build-disk build-usb build-usb-img build-rpi5-artifacts build-rpi5-sd flash-usb qemu-boot test-qemu-generic test-qemu-talos test-qemu-crash-generic test-qemu-crash-talos test-qemu-lvm test-qemu-usb test-qemu-usb-install test-qemu-usb-preflight test-qemu-prod-mtls test-qemu-boot-target test-qemu-bootloader test-qemu-uki-upgrade clean
 
 INTENT ?= local-dev
 
@@ -31,6 +31,7 @@ help:
 	@echo "  make test-qemu-lvm ARCH=...        E2E QEMU test: LVM partitioning, OS positioning, resize & Talos hybrid"
 	@echo "  make test-qemu-usb ARCH=x86_64     E2E QEMU test: USB bootstrap image + NVMe + e1000e + key-only SSH"
 	@echo "  make test-qemu-usb-install ARCH=... E2E QEMU test: unattended USB auto-installer (guard=0) -> NVMe cold boot"
+	@echo "  make test-qemu-usb-preflight ARCH=. E2E QEMU test: USB pre-flight network gate, discovery mode & air-gap override"
 	@echo "  make test-qemu-prod-mtls ARCH=...  E2E QEMU test: prod fail-closed (no PKI) + HTTPS mTLS + OU RBAC"
 	@echo "  make test-qemu-boot-target ARCH=... E2E QEMU test: verified local BootTarget staging & offline kexec"
 	@echo "  make test-qemu-bootloader ARCH=... E2E QEMU test: Smee allowPXE pull, persistent boot-config, countdown & hold"
@@ -113,6 +114,9 @@ test-qemu-usb: build-usb
 
 test-qemu-usb-install:
 	./scripts/test-qemu-usb-install.sh $(ARCH)
+
+test-qemu-usb-preflight:
+	./scripts/test-qemu-usb-preflight.sh $(ARCH)
 
 test-qemu-prod-mtls:
 	./scripts/test-qemu-prod-mtls.sh $(ARCH)

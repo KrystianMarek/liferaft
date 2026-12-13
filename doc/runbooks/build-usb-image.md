@@ -42,6 +42,9 @@ all required environment variables.
 | Architecture | `ARCH` | `--arch` | `x86_64` |
 | Profile | `LIFERAFT_PROFILE` | `--profile` | `dev` |
 | Rebuild UKI | `LIFERAFT_REBUILD_UKI` | `--rebuild-uki` | `0` (reuses existing UKI if present; builds automatically if missing) |
+| USB boot mode | `LIFERAFT_USB_MODE` | `--mode` / `--discover` | `install` (`discover` runs read-only hardware discovery and never wipes disks) |
+| Network pre-flight gate | `LIFERAFT_USB_PREFLIGHT_NET` | `--preflight-net` / `--skip-preflight-net` | `1` (fail-closed if link/IPv4 missing before destructive install) |
+| Pre-flight HTTP(S) probe | `LIFERAFT_PREFLIGHT_PROBE_URL` | `--preflight-probe-url` | unset (optional HTTP(S) reachability probe, e.g. Smee URL) |
 | Destructive install guard | `LIFERAFT_USB_INSTALL_GUARD` | `--guard` / `--unattended` | `1` (Enter confirmation prompt on `tty0`/serial) |
 | Wait mode after install | `LIFERAFT_WAIT` | `--wait` | `1` (stay in BMC mode unless `/liferaft/boot-config.json` overrides) |
 | Insecure dev HTTP API | `LIFERAFT_ALLOW_INSECURE_DEV_API` | `--allow-insecure-dev-api` | `1` in `dev`, `0` in `prod` |
@@ -103,8 +106,14 @@ Use `--rebuild-uki` after Rust, initramfs, or kernel changes:
 #### Common variants
 
 ```bash
-# Unattended dev auto-flash (no Enter prompt, 5s countdown before wiping internal disk)
-./scripts/build-usb.sh --unattended
+# Non-destructive hardware discovery image (read-only inventory on console + GET /v1/diagnostics/hardware)
+./scripts/build-usb.sh --discover
+
+# Unattended dev auto-flash with pre-flight Smee reachability probe
+./scripts/build-usb.sh --unattended --preflight-probe-url http://192.0.2.10:8080/auto.ipxe
+
+# Air-gapped install override (explicitly disable network pre-flight gate)
+./scripts/build-usb.sh --skip-preflight-net
 
 # Pin a specific internal target disk on multi-disk hosts
 ./scripts/build-usb.sh --install-disk /dev/nvme0n1
@@ -147,6 +156,7 @@ installation, and post-reboot verification steps.
 
    ```bash
    make test-qemu-usb ARCH=x86_64
+   make test-qemu-usb-preflight ARCH=x86_64
    ```
 
 ## Rollback

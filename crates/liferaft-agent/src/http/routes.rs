@@ -106,6 +106,8 @@ pub(crate) fn build_capabilities_response(status: &AgentStatus) -> serde_json::V
             "smeeDirectPull": true,
             "autoBootCountdown": true,
             "ukiUpgrade": true,
+            "hardwareDiscovery": true,
+            "usbPreflight": true,
             "typedErrors": true,
         },
         "endpoints": [
@@ -118,6 +120,7 @@ pub(crate) fn build_capabilities_response(status: &AgentStatus) -> serde_json::V
             { "method": "GET", "path": "/v1/boot/targets", "role": "readonly" },
             { "method": "POST", "path": "/v1/boot/hold", "role": "bmc-automation" },
             { "method": "GET", "path": "/v1/diagnostics/crash", "role": "readonly" },
+            { "method": "GET", "path": "/v1/diagnostics/hardware", "role": "readonly" },
             { "method": "GET", "path": "/v1/storage/inspect", "role": "readonly" },
             { "method": "POST", "path": "/v1/storage/plan", "role": "readonly" },
             { "method": "POST", "path": "/v1/storage/apply", "role": "readonly (preview) / admin (confirm=true)" },
@@ -261,6 +264,51 @@ fn handle_get_crash_diagnostics(ctx: &AgentContext) -> (&'static str, String) {
             api_error("not_found", "node is not in crash recovery mode"),
         ),
     }
+}
+
+fn handle_get_hardware_diagnostics(ctx: &AgentContext) -> (&'static str, String) {
+    let (boot_mode, live_net) = {
+        let s = crate::state::lock_or_recover(&ctx.status);
+        (s.boot_mode.clone(), s.network.to_live_summary())
+    };
+    let mut live_ips = std::collections::HashMap::new();
+    if let (Some(ref iface), Some(ref ip)) = (&live_net.iface, &live_net.ipv4) {
+        live_ips.insert(iface.clone(), ip.clone());
+    }
+    let storage = inspect_storage().ok();
+    let inventory = liferaft_core::preflight::collect_hardware_inventory(
+        storage.as_ref(),
+        &ctx.boot_media,
+        &live_ips,
+    );
+    let stored_preflight = crate::state::lock_or_recover(&ctx.preflight_report).clone();
+    let preflight = stored_preflight.or_else(|| {
+        if ctx
+            .boot_media
+            .proven_esp()
+            .is_some_and(|e| e.is_usb_bootstrap)
+        {
+            Some(liferaft_core::preflight::evaluate_preflight(
+                &ctx.preflight_cfg,
+                &inventory,
+                storage.as_ref(),
+                &ctx.boot_media,
+                &live_net,
+                None,
+            ))
+        } else {
+            None
+        }
+    });
+    let payload = serde_json::json!({
+        "bootMode": boot_mode,
+        "inventory": inventory,
+        "preflight": preflight,
+    });
+    (
+        "HTTP/1.1 200 OK",
+        serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_string()),
+    )
 }
 
 fn handle_storage_inspect() -> (&'static str, String) {
@@ -615,6 +663,7 @@ pub(crate) fn handle_http_request(
         ("GET", "/v1/capabilities") => handle_get_capabilities(ctx),
         ("GET", "/") | ("GET", "/v1/status") => handle_get_status(ctx),
         ("GET", "/v1/diagnostics/crash") => handle_get_crash_diagnostics(ctx),
+        ("GET", "/v1/diagnostics/hardware") => handle_get_hardware_diagnostics(ctx),
         ("GET", "/v1/storage/inspect") => handle_storage_inspect(),
         ("POST", "/v1/storage/plan") => handle_storage_plan(req, ctx),
         ("POST", "/v1/storage/apply") => handle_storage_apply(

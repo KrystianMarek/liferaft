@@ -7,6 +7,7 @@ pub mod fdt;
 pub mod gpt;
 pub mod ipxe;
 pub mod kexec;
+pub mod preflight;
 pub mod storage;
 pub mod sys;
 pub mod uki;

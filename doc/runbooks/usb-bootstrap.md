@@ -71,6 +71,9 @@ make test-qemu-usb ARCH=x86_64
 
 # Unattended prod mTLS installer (guard=0): verifies destructive flush of pre-populated NVMe, auto-reboot & NVMe mTLS cold boot
 make test-qemu-usb-install ARCH=x86_64
+
+# USB pre-flight network gate, non-destructive discovery mode (--discover) & air-gapped override (--skip-preflight-net)
+make test-qemu-usb-preflight ARCH=x86_64
 ```
 
 ### Step 3 — Flash the USB Stick (`scripts/flash-usb.sh`)
@@ -102,6 +105,14 @@ least as large as the image before writing.
 Re-mount the `LIFERAFTUSB` FAT32 partition on macOS or Linux and edit:
 
 - `/liferaft/config.env`:
+  - `LIFERAFT_USB_MODE=install` (default destructive installer) or `discover`
+    (strictly non-destructive read-only hardware/platform discovery mode;
+    never wipes internal storage)
+  - `LIFERAFT_USB_PREFLIGHT_NET=1` (default fail-closed network pre-flight gate
+    requiring active link + IPv4 before flashing) or `0` (explicit air-gapped
+    override)
+  - Optional `LIFERAFT_PREFLIGHT_PROBE_URL="http://<smee-host>:8080/auto.ipxe"`
+    (verifies HTTP(S) reachability before allowing destructive flashing)
   - `LIFERAFT_USB_INSTALL_GUARD=1` (require Enter before wiping) or `0`
     (unattended auto-flash after `LIFERAFT_USB_INSTALL_COUNTDOWN_SECS`)
   - Optional `LIFERAFT_INSTALL_DISK=/dev/nvme0n1` (required only when a host has
@@ -135,15 +146,33 @@ umount` on Linux).
    stick.
 3. Open the UEFI boot menu (for example `F12`, `F11`, or `Esc` depending on
    vendor) and select the USB drive.
-4. `liferaft` immediately enters the **`LIFERAFT USB INSTALLER [DESTRUCTIVE]`**
-   screen on `tty0` and serial, listing the source USB stick, selected internal
-   target drive, and any existing partitions/VGs that will be erased:
-   - With `LIFERAFT_USB_INSTALL_GUARD=1` (default): review the target drive
-     and press **Enter** on the local keyboard or serial console to erase and
-     install (or power off to abort without writing anything).
-   - With `LIFERAFT_USB_INSTALL_GUARD=0`: unattended mode counts down
-     `LIFERAFT_USB_INSTALL_COUNTDOWN_SECS` (default 5s) and proceeds
-     automatically.
+4. `liferaft` first brings up wired Ethernet (or Wi-Fi fallback), syncs SNTP
+   when online, collects a passive hardware & platform inventory (CPU, RAM,
+   UEFI/Secure Boot, ACPI/DT, `kexec`/`crashkernel`, IOMMU, multi-domain PCI
+   devices/NIC drivers, and disks), and evaluates USB pre-flight checks:
+   - **Discovery mode (`LIFERAFT_USB_MODE=discover` / `--discover`):** skips
+     the installer completely without modifying any disk, displays
+     **`LIFERAFT HARDWARE DISCOVERY [NON-DESTRUCTIVE — READ-ONLY]`** and the
+     console inventory table, and serves the structured JSON report on
+     `GET /v1/diagnostics/hardware` (plus SSH in `dev`).
+   - **Pre-flight failure in `install` mode:** if any required check fails
+     (for example missing link/IPv4 when `LIFERAFT_USB_PREFLIGHT_NET=1`,
+     unreachable `LIFERAFT_PREFLIGHT_PROBE_URL`, or zero/ambiguous internal
+     disks without `LIFERAFT_INSTALL_DISK`), the installer fails closed without
+     modifying internal storage, logs `USB_PREFLIGHT_BLOCKED`, displays
+     **`LIFERAFT USB INSTALLER [BLOCKED BY PRE-FLIGHT]`** + the hardware
+     inventory summary, and stays online for API/SSH diagnostics.
+   - **Pre-flight pass in `install` mode:** enters the
+     **`LIFERAFT USB INSTALLER [DESTRUCTIVE]`** screen on `tty0` and serial,
+     showing the active network, pre-flight pass summary, source USB stick,
+     selected internal target drive, and any existing partitions/VGs that will
+     be erased:
+     - With `LIFERAFT_USB_INSTALL_GUARD=1` (default): review the target drive
+       and press **Enter** on the local keyboard or serial console to erase and
+       install (or power off to abort without writing anything).
+     - With `LIFERAFT_USB_INSTALL_GUARD=0`: unattended mode counts down
+       `LIFERAFT_USB_INSTALL_COUNTDOWN_SECS` (default 5s) and proceeds
+       automatically.
 5. The installer zaps existing partition headers/GPT, creates Partition 1 FAT32
    ESP (`512 MiB`), copies `systemd-boot`, the `liferaft` UKI, runtime
    `config.env`, and staged `authorized_keys` / `wifi.env` / `pki/*`, verifies
@@ -151,10 +180,6 @@ umount` on Linux).
    **`LIFERAFT BOOTSTRAP INSTALL COMPLETE [VERIFIED]`**, and **auto-reboots** in 5s.
    Unplug the USB stick during reboot if firmware prefers USB over internal
    NVMe.
-6. If zero internal disks or multiple ambiguous internal disks exist (without
-   `LIFERAFT_INSTALL_DISK`), the installer fails closed without writing to any
-   disk, displays **`LIFERAFT USB INSTALLER [BLOCKED / DIAGNOSTICS]`**, and
-   brings up network + dev SSH for inspection.
 
 ## Verification (After Rebooting into Internal ESP)
 

@@ -3,6 +3,9 @@ use liferaft_core::boot_config::{
     BootConfig, BootTargetEntry, BootTargetMode, DEFAULT_AUTO_BOOT_TIMEOUT_SECS,
 };
 use liferaft_core::esp::{write_esp_boot_config, BootMediaStatus, EspBootstrapConfig};
+use liferaft_core::preflight::{
+    LiveNetworkSummary, PreflightConfig, PreflightReport, PreflightSummary,
+};
 use liferaft_core::storage::StoragePolicy;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -45,6 +48,18 @@ pub(crate) struct NetworkStatus {
     pub(crate) wifi_detail: Option<String>,
 }
 
+impl NetworkStatus {
+    pub(crate) fn to_live_summary(&self) -> LiveNetworkSummary {
+        LiveNetworkSummary {
+            iface: self.iface.clone(),
+            mac: self.mac.clone(),
+            ipv4: self.ipv4.clone(),
+            mode: self.mode.clone(),
+            wifi_ssid: self.wifi_ssid.clone(),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct PreparedWifi {
     pub(crate) conf_path: String,
@@ -71,6 +86,8 @@ pub(crate) struct AgentStatus {
     pub(crate) boot: BootStatus,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) crash_report: Option<CrashReport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) preflight: Option<PreflightSummary>,
 }
 
 pub(crate) struct BootController {
@@ -100,6 +117,8 @@ pub(crate) struct AgentContext {
     pub(crate) boot_cfg: BootRuntimeConfig,
     pub(crate) boot_ctrl: Arc<BootController>,
     pub(crate) boot_in_flight: Arc<AtomicBool>,
+    pub(crate) preflight_cfg: PreflightConfig,
+    pub(crate) preflight_report: Arc<Mutex<Option<PreflightReport>>>,
 }
 
 pub(crate) fn synthesize_initial_boot_config(

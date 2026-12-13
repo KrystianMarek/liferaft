@@ -194,6 +194,9 @@ pub struct EspBootstrapConfig {
     pub usb_install_countdown_secs: Option<u64>,
     pub usb_install_disk: Option<String>,
     pub usb_install_esp_mib: Option<u64>,
+    pub usb_mode: Option<crate::preflight::UsbBootMode>,
+    pub usb_preflight_net: Option<bool>,
+    pub preflight_probe_url: Option<String>,
     pub mmc_bootstrap: Option<bool>,
     pub boot_config: Option<crate::boot_config::BootConfig>,
     pub tls: EspTlsMaterials,
@@ -647,6 +650,17 @@ pub fn parse_config_env(raw: &str) -> EspBootstrapConfig {
                 if let Ok(mib) = val.parse::<u64>() {
                     cfg.usb_install_esp_mib = Some(mib);
                 }
+            }
+            "LIFERAFT_USB_MODE" => {
+                if let Some(mode) = crate::preflight::UsbBootMode::parse(&val) {
+                    cfg.usb_mode = Some(mode);
+                }
+            }
+            "LIFERAFT_USB_PREFLIGHT_NET" => {
+                cfg.usb_preflight_net = Some(val == "1" || val.eq_ignore_ascii_case("true"));
+            }
+            "LIFERAFT_PREFLIGHT_PROBE_URL" => {
+                cfg.preflight_probe_url = Some(val);
             }
             "LIFERAFT_MMC_BOOTSTRAP" => {
                 cfg.mmc_bootstrap = Some(val == "1" || val.eq_ignore_ascii_case("true"));
@@ -1106,6 +1120,9 @@ LIFERAFT_USB_INSTALL_GUARD=0
 LIFERAFT_USB_INSTALL_COUNTDOWN_SECS=3
 LIFERAFT_INSTALL_DISK="/dev/nvme0n1"
 LIFERAFT_INSTALL_ESP_MIB=1024
+LIFERAFT_USB_MODE=discover
+LIFERAFT_USB_PREFLIGHT_NET=0
+LIFERAFT_PREFLIGHT_PROBE_URL="http://192.0.2.10:7080/auto.ipxe"
 LIFERAFT_MMC_BOOTSTRAP=1
 IGNORED_KEY=foo
 "#;
@@ -1124,6 +1141,12 @@ IGNORED_KEY=foo
         assert_eq!(cfg.usb_install_countdown_secs, Some(3));
         assert_eq!(cfg.usb_install_disk.as_deref(), Some("/dev/nvme0n1"));
         assert_eq!(cfg.usb_install_esp_mib, Some(1024));
+        assert_eq!(cfg.usb_mode, Some(crate::preflight::UsbBootMode::Discover));
+        assert_eq!(cfg.usb_preflight_net, Some(false));
+        assert_eq!(
+            cfg.preflight_probe_url.as_deref(),
+            Some("http://192.0.2.10:7080/auto.ipxe")
+        );
         assert_eq!(cfg.mmc_bootstrap, Some(true));
     }
 

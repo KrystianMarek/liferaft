@@ -5,6 +5,7 @@ use liferaft_core::bootstrap::{
     BootstrapInstallError, BootstrapInstallRequest, CollectedBootstrapAssets, DEFAULT_ESP_SIZE_MIB,
 };
 use liferaft_core::esp::{BootMediaStatus, EspBootstrapConfig};
+use liferaft_core::preflight::{CheckStatus, LiveNetworkSummary, PreflightReport};
 use liferaft_core::storage::{inspect_storage, DiskInfo, StoragePolicy, StorageState};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -142,6 +143,40 @@ fn log_installer_failure(reason: &str) {
     ));
 }
 
+pub(crate) fn log_preflight_blocked(report: &PreflightReport) {
+    let joined = if report.failure_reasons.is_empty() {
+        "unknown pre-flight failure".to_string()
+    } else {
+        report.failure_reasons.join("; ")
+    };
+    eprintln!("[LIFERAFT] USB_PREFLIGHT_BLOCKED reasons={joined}");
+
+    let mut lines = String::new();
+    for c in &report.checks {
+        if matches!(c.status, CheckStatus::Fail | CheckStatus::Warn) {
+            lines.push_str(&format!(
+                "  [{}] {}: {}\n",
+                c.status.as_str(),
+                c.id,
+                c.summary
+            ));
+        }
+    }
+    write_console(&format!(
+        concat!(
+            "\n",
+            "############################################################\n",
+            "#     LIFERAFT USB INSTALLER  [BLOCKED BY PRE-FLIGHT]      #\n",
+            "#      Internal storage was NOT modified (fail-closed)     #\n",
+            "############################################################\n",
+            "{lines}",
+            "  Action: Staying online for diagnostics (API/SSH + DHCP retry)\n",
+            "############################################################\n",
+        ),
+        lines = lines
+    ));
+}
+
 fn build_install_request(
     profile: &str,
     esp_cfg: &EspBootstrapConfig,
@@ -195,17 +230,29 @@ fn await_installer_confirmation(target_disk: &str, guard_enabled: bool, countdow
     }
 }
 
+pub(crate) struct UsbInstallerGuard {
+    pub(crate) enabled: bool,
+    pub(crate) countdown_secs: u64,
+}
+
 pub(crate) fn run_usb_installer(
     profile: &str,
     boot_media: &BootMediaStatus,
     esp_cfg: &EspBootstrapConfig,
     storage_policy: &StoragePolicy,
-    guard_enabled: bool,
-    countdown_secs: u64,
+    live_net: &LiveNetworkSummary,
+    preflight: &PreflightReport,
+    guard: UsbInstallerGuard,
 ) {
+    let guard_enabled = guard.enabled;
+    let countdown_secs = guard.countdown_secs;
     let Some(source_esp) = boot_media.proven_esp() else {
         return;
     };
+    if !preflight.passed {
+        log_preflight_blocked(preflight);
+        return;
+    }
 
     let state = match inspect_storage() {
         Ok(s) => s,
@@ -270,6 +317,16 @@ pub(crate) fn run_usb_installer(
         },
     );
 
+    let net_summary = match (&live_net.iface, &live_net.ipv4) {
+        (Some(iface), Some(ip)) => format!("{ip} on {iface} ({})", live_net.mode),
+        _ => format!("none ({})", live_net.mode),
+    };
+    let pf_summary_obj = preflight.summary();
+    let preflight_summary = format!(
+        "PASS ({}/{} required, {} warning(s))",
+        pf_summary_obj.required_passed, pf_summary_obj.required_total, pf_summary_obj.warnings
+    );
+
     let source_esp_str = source_esp.part_path.to_string_lossy();
     let screen = render_usb_installer_screen(&UsbInstallerScreenInfo {
         version: env!("CARGO_PKG_VERSION"),
@@ -283,6 +340,8 @@ pub(crate) fn run_usb_installer(
         esp_size_mib,
         existing_summary: &existing_summary,
         assets_summary: &assets_summary,
+        network_summary: &net_summary,
+        preflight_summary: &preflight_summary,
         guard_enabled,
         countdown_secs,
     });

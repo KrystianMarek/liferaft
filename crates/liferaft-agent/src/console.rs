@@ -103,6 +103,8 @@ pub(crate) struct UsbInstallerScreenInfo<'a> {
     pub(crate) esp_size_mib: u64,
     pub(crate) existing_summary: &'a str,
     pub(crate) assets_summary: &'a str,
+    pub(crate) network_summary: &'a str,
+    pub(crate) preflight_summary: &'a str,
     pub(crate) guard_enabled: bool,
     pub(crate) countdown_secs: u64,
 }
@@ -151,6 +153,8 @@ pub(crate) fn render_usb_installer_screen(info: &UsbInstallerScreenInfo<'_>) -> 
             "  Target  : {target_disk} ({target_transport}, {target_size}) -> {esp_size_mib} MiB FAT32 ESP\n",
             "  Erase   : {existing_summary}\n",
             "  Assets  : {assets_summary}\n",
+            "  Network : {network_summary}\n",
+            "  PreFlgt : {preflight_summary}\n",
             "  Mode    : {mode_line}\n",
             "############################################################\n",
         ),
@@ -165,13 +169,164 @@ pub(crate) fn render_usb_installer_screen(info: &UsbInstallerScreenInfo<'_>) -> 
         esp_size_mib = info.esp_size_mib,
         existing_summary = info.existing_summary,
         assets_summary = info.assets_summary,
+        network_summary = info.network_summary,
+        preflight_summary = info.preflight_summary,
         mode_line = mode_line,
     )
+}
+
+pub(crate) fn render_hardware_discovery_summary(
+    inv: &liferaft_core::preflight::HardwareInventory,
+    preflight: Option<&liferaft_core::preflight::PreflightReport>,
+) -> String {
+    use std::fmt::Write as _;
+
+    let mut out = String::new();
+    let _ = writeln!(out);
+    let _ = writeln!(
+        out,
+        "------------------------------------------------------------"
+    );
+    let _ = writeln!(
+        out,
+        "  HARDWARE & PLATFORM INVENTORY  (GET /v1/diagnostics/hardware)"
+    );
+    let _ = writeln!(
+        out,
+        "------------------------------------------------------------"
+    );
+    let platform = match (
+        inv.firmware.dmi_vendor.as_deref(),
+        inv.firmware.dmi_product_name.as_deref(),
+    ) {
+        (Some(v), Some(p)) => format!("{v} {p}"),
+        (None, Some(p)) => p.to_string(),
+        (Some(v), None) => v.to_string(),
+        (None, None) => "unknown".to_string(),
+    };
+    let _ = writeln!(
+        out,
+        "  Platform: {platform} (bios={}, kernel={})",
+        inv.firmware
+            .dmi_bios_version
+            .as_deref()
+            .unwrap_or("unknown"),
+        inv.kernel_release
+    );
+    let _ = writeln!(
+        out,
+        "  CPU/RAM : {} cores ({})  |  RAM={} (avail={})",
+        inv.cpu.logical_cores,
+        inv.cpu.model.as_deref().unwrap_or(inv.arch.as_str()),
+        format_gib_mib(inv.memory.total_bytes),
+        format_gib_mib(inv.memory.available_bytes),
+    );
+    let fw_table = match (inv.firmware.acpi_present, inv.firmware.devicetree_present) {
+        (true, true) => "ACPI+DT",
+        (true, false) => "ACPI",
+        (false, true) => "DeviceTree",
+        (false, false) => "none",
+    };
+    let _ = writeln!(
+        out,
+        "  Firmware: uefi={} table={fw_table} secure_boot={} efivars={}",
+        inv.firmware.uefi,
+        inv.firmware.secure_boot.as_str(),
+        inv.firmware.efivars_present,
+    );
+    let _ = writeln!(
+        out,
+        "  Kexec   : kexec={} crashkernel_cap={} iommu_groups={} pci_devs={}",
+        inv.kexec.kexec_supported,
+        inv.kexec.crashkernel_supported,
+        inv.iommu.group_count,
+        inv.pci_devices.len(),
+    );
+
+    if inv.network_interfaces.is_empty() {
+        let _ = writeln!(out, "  NICs    : none detected");
+    } else {
+        let _ = writeln!(out, "  NICs    :");
+        for n in &inv.network_interfaces {
+            let speed = n
+                .speed_mbps
+                .map(|s| format!("{s}Mb/s"))
+                .unwrap_or_else(|| "-".to_string());
+            let _ = writeln!(
+                out,
+                "    - {} ({}, drv={}, mac={}, carrier={}, speed={}, ip={})",
+                n.name,
+                n.kind,
+                n.driver.as_deref().unwrap_or("none"),
+                n.mac.as_deref().unwrap_or("unknown"),
+                n.carrier,
+                speed,
+                n.ipv4.as_deref().unwrap_or("none"),
+            );
+        }
+    }
+
+    let pci_highlights: Vec<_> = inv
+        .pci_devices
+        .iter()
+        .filter(|d| matches!(d.class_name.as_str(), "network" | "display" | "nvme"))
+        .collect();
+    if !pci_highlights.is_empty() {
+        let _ = writeln!(out, "  PCI     :");
+        for d in pci_highlights {
+            let drv = d.driver.as_deref().unwrap_or("UNBOUND!");
+            let _ = writeln!(
+                out,
+                "    - {} [{}] {}:{} drv={drv}",
+                d.address, d.class_name, d.vendor_id, d.device_id
+            );
+        }
+    }
+
+    if !inv.storage_disks.is_empty() {
+        let _ = writeln!(out, "  Disks   :");
+        for d in &inv.storage_disks {
+            let boot_tag = if d.is_boot_media { " [BOOT]" } else { "" };
+            let labels = if d.gpt_labels.is_empty() {
+                "none".to_string()
+            } else {
+                d.gpt_labels.join(",")
+            };
+            let _ = writeln!(
+                out,
+                "    - {} ({}, {}, parts={}, labels={}){boot_tag}",
+                d.path,
+                d.transport,
+                format_gib_mib(d.size_bytes),
+                d.partition_count,
+                labels,
+            );
+        }
+    }
+
+    if let Some(report) = preflight {
+        let _ = writeln!(
+            out,
+            "  Checks  : mode={} passed={} network_ready={}",
+            report.mode.as_str(),
+            report.passed,
+            report.network_ready
+        );
+        for c in &report.checks {
+            let _ = writeln!(out, "    [{}] {}: {}", c.status.as_str(), c.id, c.summary);
+        }
+    }
+    let _ = writeln!(
+        out,
+        "------------------------------------------------------------"
+    );
+    out
 }
 
 pub(crate) fn render_console_banner(s: &AgentStatus, disks_summary: &str) -> String {
     let header = match s.boot_mode.as_str() {
         "crash" => "  LIFERAFT CRASH RECOVERY  [DIAGNOSTICS ACTIVE]",
+        "usb-discovery" => "  LIFERAFT HARDWARE DISCOVERY  [NON-DESTRUCTIVE — READ-ONLY]",
         "usb-installer-fallback" => "  LIFERAFT USB INSTALLER   [BLOCKED / DIAGNOSTICS]",
         _ => "  LIFERAFT READY  [INTERNAL ESP — PROTECTED]",
     };

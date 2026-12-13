@@ -116,6 +116,7 @@ pub(crate) fn required_role_for_route(
         | ("GET", "/v1/boot/config")
         | ("GET", "/v1/boot/targets")
         | ("GET", "/v1/diagnostics/crash")
+        | ("GET", "/v1/diagnostics/hardware")
         | ("GET", "/v1/storage/inspect")
         | ("POST", "/v1/storage/plan") => Ok(ApiRole::ReadOnly),
         ("PUT", "/v1/boot/config") | ("POST", "/v1/uki/upgrade") | ("POST", "/v1/uki/rollback") => {
