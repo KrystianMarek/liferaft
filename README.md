@@ -25,18 +25,22 @@ cluster itself. That integration is still a design task (`liferaft-arch-capi`).
 
 ## What works today
 
-Proven in QEMU UEFI (`aarch64` AAVMF and `x86_64` OVMF) and running live in
-production mTLS mode across both bare-metal `talos-lab` nodes: a physical
-16 GiB Raspberry Pi 5 (`arm64`) and a bare-metal ThinkPad T490s (`x86_64`):
+Proven in QEMU UEFI (`aarch64` AAVMF and `x86_64` OVMF) and verified live in
+production mTLS mode across three bare-metal hardware platforms: a physical
+16 GiB Raspberry Pi 5 (`arm64`), a ThinkPad T490s (`x86_64`), and a
+Minisforum MS-A2 (`ms-a2-02`, AMD Ryzen 9 9955HX, `x86_64`):
 
 - EFI-only UKI boot, Smee-compatible iPXE fronting, and `kexec` into generic
   Linux and Talos Linux (`v1.9.5` in QEMU; `v1.14.7` / `6.18.65-talos` on
   physical `arm64` and `x86_64` bare metal).
 - **Production mTLS bare-metal UKIs (`arm64` + `x86_64`):** Zero SSH (`:22`
-  disabled), strict HTTPS+mTLS `:8443` with OU RBAC (`readonly`,
-  `bmc-automation`, `admin`), GitOps `cert-manager` PKI on the ESP, and
+  disabled), strict fail-closed HTTPS+mTLS `:8443` with OU RBAC (`readonly`,
+  `bmc-automation`, `admin`), GitOps `cert-manager` PKI on the ESP,
   two-layer RTC-less clock hardening (pure-Rust SNTPv4 +
-  `MonotonicFloorTimeProvider`).
+  `MonotonicFloorTimeProvider`), PID 1 stdio `EIO`/`EPIPE` immunity with
+  `console=ttyS0,115200 console=tty0` for UART-less `x86_64` boards, and
+  multi-NIC bare-metal Ethernet (`realtek` MDIO PHY + `r8169` + `rtl_nic`
+  firmware, `igc`, `i40e`, and 6.0 s 2.5GbE auto-negotiation carrier wait).
 - **Raspberry Pi 5 `arm64` production boot path:** Patched U-Boot `v2026.10`
   UEFI, SD-less NVMe cold boot, pure-Rust live FDT board-property merge, native
   `arm64` `SYS_kexec_load` (48-byte trampoline) with UEFI/SMBIOS preservation

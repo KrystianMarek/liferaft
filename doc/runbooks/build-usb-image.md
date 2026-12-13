@@ -18,8 +18,9 @@ all required environment variables.
 > internal-drive installer (`LIFERAFT USB INSTALLER [DESTRUCTIVE]`). To upgrade
 > `liferaft` on an already-provisioned node without wiping `LIFERAFT-BOOT`,
 > `META`, `STATE`, or `EPHEMERAL`, use the
+> [UKI Upgrade & Rollback Runbook](uki-upgrade.md) (or the manual
 > [In-Place Partition 1 ESP UKI Upgrade](usb-bootstrap.md#in-place-partition-1-esp-uki-upgrade-preserve-workload-partitions)
-> procedure instead.
+> fallback) instead.
 
 ## Prerequisites
 

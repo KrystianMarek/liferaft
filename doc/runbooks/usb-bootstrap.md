@@ -148,7 +148,7 @@ umount` on Linux).
    ESP (`512 MiB`), copies `systemd-boot`, the `liferaft` UKI, runtime
    `config.env`, and staged `authorized_keys` / `wifi.env` / `pki/*`, verifies
    every file and the raw ESP SHA-256, displays
-   **`LIFERAFT USB INSTALL COMPLETE [VERIFIED]`**, and **auto-reboots** in 5s.
+   **`LIFERAFT BOOTSTRAP INSTALL COMPLETE [VERIFIED]`**, and **auto-reboots** in 5s.
    Unplug the USB stick during reboot if firmware prefers USB over internal
    NVMe.
 6. If zero internal disks or multiple ambiguous internal disks exist (without
@@ -183,7 +183,17 @@ umount` on Linux).
 Once a host is already running `liferaft` from its internal Partition 1 ESP and
 holds provisioned workload partitions (`LIFERAFT-BOOT`, `META`, `STATE`,
 `EPHEMERAL`, or LVM PVs), **do not** boot the destructive USB installer to
-upgrade the UKI. Instead, replace only the UKI file on Partition 1 ESP in place:
+upgrade the UKI.
+
+> **Recommended path (production & zero-downtime):** Use the dedicated
+> Ed25519/SHA-256-verified upgrade workflow in
+> **[UKI Upgrade & Rollback Runbook](uki-upgrade.md)** (`liferaft-uki-upgrade`
+> static CLI / Kubernetes Job from a running OS, or `OU=admin`
+> `POST /v1/uki/upgrade` and `POST /v1/uki/rollback` over mTLS while booted in
+> `liferaft`).
+
+For manual recovery in a `dev` SSH session (or rescue shell), you can replace
+only the UKI file on Partition 1 ESP in place:
 
 1. Build or obtain the target UKI (for example
    `build/x86_64/liferaft-baremetal-dev.efi`) and record its SHA-256 checksum.
@@ -227,11 +237,16 @@ the internal drive is intentionally wiped and replaced with the clean
 - **Why 512 MiB FAT32 with 4 KiB clusters (`-s 8`)?** Some consumer UEFI
   implementations silently skip small (~100 MiB) 512-byte-cluster FAT32 ESPs on
   large USB drives. The `512 MiB` 4 KiB-cluster ESP layout avoids this quirk.
-- **No physical serial port:** The bare-metal UKI passes both `console=tty0`
-  and `console=ttyS0,115200` (or `ttyAMA0` on `aarch64`), and `liferaft-agent`
-  writes its status banner directly to `/dev/tty0` as well as stdout so
-  laptops and desktops without RS-232 always display the node IP and MAC on
-  screen.
+- **No physical serial port (or dummy/unwired COM1):** On `x86_64`, the
+  bare-metal UKI passes `console=ttyS0,115200 console=tty0` so `/dev/console`
+  defaults to VGA `tty0` (and `aarch64` passes `console=tty0` alongside its
+  board UART). At PID 1 boot, `liferaft-agent` also probes fd 1/2
+  (`ensure_safe_pid1_stdio()`), rebinds unwritable stdio onto
+  `/dev/tty0 -> /dev/kmsg -> /dev/null`, uses non-panicking lossy writes, and
+  mirrors output to serial only when a real writable UART responds — so hosts
+  with unwired COM1 (`uart:unknown`, such as AMD Ryzen Minisforum MS-A2) boot
+  cleanly without PID 1 `EIO` panics while laptops/servers with working RS-232
+  still receive full serial output.
 - **Discrete GPUs:** The bare-metal UKI blacklists `nouveau`, `nvidia`, and
   `amdgpu` by default and relies on UEFI `simpledrm`/`efifb` for console output
   so discrete GPUs remain clean for VFIO passthrough.
@@ -242,6 +257,8 @@ the internal drive is intentionally wiped and replaced with the clean
 
 ## Related
 
+- [UKI Upgrade & Rollback Runbook](uki-upgrade.md)
+- [Build Bare-Metal USB Image Runbook](build-usb-image.md)
 - [Implementation Plan: Destructive USB Auto-Installer & Distinct Consoles](../plans/2026-12-09-usb-auto-installer-and-distinct-consoles.md)
 - [Implementation Plan: Bare-Metal USB Bootstrap Image](../plans/2026-12-08-bare-metal-usb-bootstrap-image.md)
 - [Control Plane Architecture](../architecture/control-plane.md)

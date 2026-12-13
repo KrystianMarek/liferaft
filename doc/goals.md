@@ -115,6 +115,14 @@ Epic: `liferaft-arch`
   `POST /v1/uki/{upgrade,rollback}` mTLS API, QEMU E2E, live zero-downtime
   Talos Job on `rpi5-cp-01`, and zero-wipe `thinkpad-t490s` cutover off legacy
   `soft-bmc@3de7cd5`).
+- **2026-12-13:** Closed `liferaft-pid1-stdio-eio` and
+  `liferaft-r8169-realtek-phy` (PID 1 `EIO`/`EPIPE` stdio immunity via
+  `ensure_safe_pid1_stdio()` + non-panicking lossy logging + probed
+  healthy-serial mirroring, `console=ttyS0,115200 console=tty0` on `x86_64`,
+  bundled `i40e` + `firmware-realtek` `rtl_nic/*.fw*`, explicit `realtek` MDIO
+  PHY load before `r8169`, and 6.0 s normal wired carrier wait for 2.5GbE
+  auto-negotiation; verified live on physical AMD Ryzen 9 9955HX Minisforum
+  MS-A2 `ms-a2-02` in prod mTLS mode over RTL8125 2.5GbE `eth3`).
 
 ## Related
 

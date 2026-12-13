@@ -13,6 +13,13 @@ Timeline: `grep "^## \[" doc/log.md | head`.
 
 ---
 
+## [2026-12-13] lint | Wiki, README & `bd` sync pass (0 orphans, 0 broken links across 56 docs)
+
+- Audited all 56 markdown pages under `doc/`, root [README.md](../README.md), every subdirectory `README.md`, and live `bd status` (`61` total, `13` open, `0` in progress, `4` blocked, `48` closed, `9` ready): 0 orphans, 0 unindexed pages, 0 broken relative links.
+- Synced [README.md](../README.md), [doc/overview.md](overview.md), [doc/index.md](index.md), [doc/goals.md](goals.md), and [doc/considerations/boot-crash-and-capi-risks.md](considerations/boot-crash-and-capi-risks.md) to reflect verified live production mTLS bare-metal coverage across three hardware platforms (Raspberry Pi 5 `arm64`, ThinkPad T490s `x86_64`, and Minisforum MS-A2 `ms-a2-02` `x86_64`), completed `liferaft-uki-upgrade`, PID 1 `EIO`/`EPIPE` stdio immunity, and 2.5GbE `realtek`/`r8169` + `i40e` + 6.0 s carrier wait.
+- Fixed stale contradiction in [doc/architecture/control-plane.md](architecture/control-plane.md) (documented actual fail-closed `prod` PKI behavior instead of ephemeral self-signed fallback, added implemented `liferaft-uki-upgrade` crate, and marked `liferaft-proto`/`liferaft-ctl` as planned).
+- Fixed stale installer banner (`LIFERAFT BOOTSTRAP INSTALL COMPLETE [VERIFIED]`), updated `No physical serial port` gotcha for `console=ttyS0,115200 console=tty0` + PID 1 `EIO` hardening, and cross-linked [doc/runbooks/uki-upgrade.md](runbooks/uki-upgrade.md) from [doc/runbooks/usb-bootstrap.md](runbooks/usb-bootstrap.md) and [doc/runbooks/build-usb-image.md](runbooks/build-usb-image.md).
+
 ## [2026-12-13] progress | Fixed `liferaft-r8169-realtek-phy` (explicit `realtek` PHY before `r8169` + 6.0 s wired carrier wait for 2.5GbE MS-A2)
 
 - After `a15b32ac` booted cleanly with zero panic on physical `ms-a2-02`, `home-lab` (`t14`) observed `liferaft-agent` picking unplugged `eth0` (`igc`) over plugged-in 2.5GbE RTL8125 (`r8169`).

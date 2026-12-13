@@ -48,11 +48,12 @@ flowchart TB
 
 | Crate | Runs Where | Key Dependencies (Target) | Responsibility |
 |---|---|---|---|
-| `liferaft-proto` | Shared lib | `serde`, `serde_json`, `schemars` | Typed REST API payloads, error envelopes, boot status, crash report, and generic LVM template schema — compile-time parity between daemon and CLI |
-| `liferaft-core` | UKI + crashloader | `libc`, `flate2`, `ruzstd`, `thiserror` (zero-dep PE/COFF, `cpio`, GPT) | `memfd_create` + `SYS_kexec_file_load` (normal & `ON_CRASH`), LA57 (`no5lvl`) check, PE/COFF UKI + arm64 `EFI_ZBOOT` extraction, `newc` `cpio` overlay builder, GPT ESP discovery, Smee-compatible iPXE subset evaluator, LVM orchestration |
-| `liferaft-agent` | UKI initramfs | `tokio`, `axum`, `rustls`, `tokio-rustls`, `tracing` | Minimal init/supervisor inside UKI, DHCP + static fallback networking, HTTPS mTLS REST API, optional Redfish surface, crash-mode detector, serial status beacon |
-| `liferaft-ctl` | Operator workstation / CI | `clap`, `reqwest` (`rustls`), `serde_yaml` | Dedicated CLI client (`talosctl`-style node contexts, mTLS certs, human & `--json` output, streaming logs/dmesg, boot/iPXE/LVM/power control) |
+| `liferaft-proto` *(planned)* | Shared lib | `serde`, `serde_json`, `schemars` | Planned shared DTO crate once `liferaft-ctl` is added; currently the `v1` REST API types live in `liferaft-core` / `liferaft-agent` with contract schemas in `api/v1/` |
+| `liferaft-core` | UKI + crashloader + upgrader | `libc`, `flate2`, `ruzstd`, `ed25519-dalek`, `sha2`, `thiserror` (zero-dep PE/COFF, FDT, `cpio`, GPT) | `memfd_create` + `SYS_kexec_file_load` / native `arm64` `SYS_kexec_load`, PID 1 stdio `EIO` hardening, PE/COFF UKI + `EFI_ZBOOT` extraction, pure-Rust live FDT merge, `newc` `cpio` overlay, GPT ESP discovery, Ed25519/SHA-256 UKI upgrade/rollback engine, Smee-compatible iPXE evaluator, LVM orchestration |
+| `liferaft-agent` | UKI initramfs | `liferaft-core`, `rustls`, `x509-parser`, `serde_json` | Minimal PID 1 init/supervisor inside UKI, DHCP/Wi-Fi + SNTPv4 clock hardening, strict fail-closed HTTPS mTLS REST API with OU RBAC, USB auto-installer, crash-mode detector, `tty0` + probed serial beacon |
 | `liferaft-crashloader` | Injected PID 1 `rdinit=/liferaft-preinit` (or standalone systemd unit) | `liferaft-core` + `libc` (`580-597 KiB` static `musl`) | Arms `SYS_kexec_file_load(..., KEXEC_FILE_ON_CRASH)` before target `/init` drops `CAP_SYS_BOOT` (Talos-safe, OS-agnostic), appends dynamic `/etc/liferaft/crash-context.json` `cpio` overlay, reclaims overlay RAM, and hands PID 1 to `/init` |
+| `liferaft-uki-upgrade` | Running OS / Talos K8s Job (`FROM scratch` OCI) | `liferaft-core`, `ed25519-dalek`, `sha2` (static `musl`) | Standalone verified ESP UKI upgrade/rollback/signing CLI (`inspect`, `apply`, `rollback`, `sign`) for zero-downtime Partition 1 ESP upgrades from running OSes |
+| `liferaft-ctl` *(planned)* | Operator workstation / CI | `clap`, `reqwest` (`rustls`), `serde_yaml` | Planned dedicated CLI client (`talosctl`-style node contexts, mTLS certs, human & `--json` output, streaming logs/dmesg, boot/iPXE/LVM/power control) |
 
 ## Dev vs Production Build Profiles & UKI Assembly Pipeline
 
@@ -130,7 +131,7 @@ sequenceDiagram
 
     Note over Agent,Client: Runtime & Post-Panic Recovery (Zero External Dependencies)
     Agent->>ESP: Mount ESP read-only; load node.crt + node.key + node.toml
-    Note right of Agent: Fallback if ESP unreadable: ephemeral self-signed cert\n(fingerprint printed on serial console)
+    Note right of Agent: Prod fail-closed: if PKI missing/unreadable,\nrefuse unauthenticated listener & print diagnostic
     Client->>Agent: TLS 1.3 handshake + client certificate (mTLS)
     Agent->>Agent: Verify client cert against embedded cluster-ca.pem + check Role OU
     Agent-->>Client: Authorized REST response (JSON / chunked stream)
@@ -223,7 +224,7 @@ limits `tokio` worker threads to `1` (`nr_cpus=1 reset_devices` is standard for
 |---|---|
 | **Cluster down / quorum lost** | `liferaft` uses local ESP `node.toml` static fallback IP + embedded `cluster-ca.pem`; operator connects directly via `liferaft-ctl --nodes <ip>`. |
 | **Bad `liferaft` UKI upgrade** | `systemd-boot` decrements `+3` counter on inactive slot; after 3 failed boots without blessing, firmware automatically falls back to previous known-good UKI slot. |
-| **Bad / missing ESP certs in prod** | `liferaft-agent` falls back to an ephemeral self-signed TLS cert, prints its SHA-256 fingerprint + IP on serial/VGA console, and stays reachable for operator verification (`--pin-fingerprint`). |
+| **Bad / missing ESP certs in prod** | **Fail-closed:** `liferaft-agent` refuses to open an unauthenticated or self-signed listener, prints a clear diagnostic banner on serial/VGA (`tty0`), and holds until valid PKI is restored via recovery/dev media (verified in `scripts/test-qemu-prod-mtls.sh`). |
 | **Host hard-wedged / powered off** | External out-of-band power layer (ATX relay board / managed PoE / smart PDU / WoL) power-cycles the host back into UEFI -> `liferaft` UKI. |
 | **Prod API regression during bring-up** | Boot `dev` profile UKI via UEFI one-shot / USB / iPXE for full `dropbear` SSH + BusyBox shell diagnostics. |
 

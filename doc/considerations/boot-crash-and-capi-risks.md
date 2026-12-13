@@ -69,7 +69,7 @@ Original pre-spike notes retained for context:
 
 ### 2. OS-Agnostic iPXE Fronting & `kexec` (EFI-Only, GRUB-less) — Resolved in Phase 0
 
-> **Status: Resolved** in `liferaft-arch-kexec`, `liferaft-arch-arm64`, and `liferaft-rpi5-talos-kexec` — see [QEMU Virtual Target & `kexec` Spike Report](../development/2026-12-06-qemu-kexec-spike.md) and [`arm64` / RPi 5 Boot & FDT `kexec`](../architecture/arm64-kexec-and-fdt.md). Option B (direct pure-Rust Smee-compatible iPXE evaluator + `SYS_kexec_file_load` / native `arm64` `SYS_kexec_load`) passed E2E on both QEMU (`aarch64` AAVMF and `x86_64` OVMF) and physical bare-metal nodes (Raspberry Pi 5 `arm64` and ThinkPad T490s `x86_64` running Talos v1.14.7). Discrete PCIe/GPU passthrough host validation remains deferred until dedicated GPU hardware bring-up.
+> **Status: Resolved** in `liferaft-arch-kexec`, `liferaft-arch-arm64`, and `liferaft-rpi5-talos-kexec` — see [QEMU Virtual Target & `kexec` Spike Report](../development/2026-12-06-qemu-kexec-spike.md) and [`arm64` / RPi 5 Boot & FDT `kexec`](../architecture/arm64-kexec-and-fdt.md). Option B (direct pure-Rust Smee-compatible iPXE evaluator + `SYS_kexec_file_load` / native `arm64` `SYS_kexec_load`) passed E2E on both QEMU (`aarch64` AAVMF and `x86_64` OVMF) and physical bare-metal nodes (Raspberry Pi 5 `arm64`, ThinkPad T490s `x86_64`, and Minisforum MS-A2 `x86_64`). Discrete PCIe/GPU passthrough host validation remains deferred until dedicated GPU hardware bring-up.
 
 Original pre-spike notes retained for context:
 
@@ -157,6 +157,8 @@ Original pre-spike notes retained for context:
     fs resize tools?
 
 ### 4. Rust Control Plane: Dev SSH vs Production REST API & CLI Client
+
+> **Status: Production REST API & mTLS Live; `liferaft-ctl` CLI Open** — Zero-SSH fail-closed HTTPS+mTLS `:8443`, 3-tier `OU` RBAC (`readonly`, `bmc-automation`, `admin`), versioned `api/v1/` contract, RTC-less SNTPv4 + `MonotonicFloorTimeProvider` clock hardening, crash report API (`GET /v1/diagnostics/crash`), and `POST /v1/uki/{upgrade,rollback}` are implemented and verified live across Raspberry Pi 5 (`arm64`), ThinkPad T490s (`x86_64`), and Minisforum MS-A2 (`x86_64`). The dedicated `liferaft-ctl` operator CLI and streaming `GET /v1/diagnostics/dmesg` remain open follow-on work.
 
 - **Requirement:** Dev builds include SSH; production builds exclude SSH and
   any web UI, providing an authenticated **REST API** on the UKI operated via a

@@ -12,7 +12,7 @@ Status: ✅ live · 🚧 stub / planned
 |---|---|---|
 | [overview.md](overview.md) | High-level idea: UKI software-BMC loop, target fleet, CAPI/Tinkerbell/Talos vision | ✅ |
 | [goals.md](goals.md) | Long-horizon (north star) and Phase 0 architecture spike goals | ✅ |
-| [status.md](status.md) | Progress snapshot cross-linked to `bd`: Phase 0 QEMU spikes, RPi 5 UEFI bring-up, native `arm64` `SYS_kexec_load` -> Talos v1.14.7, live crash drill, UEFI/SMBIOS + KASLR, and prod mTLS UKI rollout done; UKI upgrade, CAPI, native tink-agent, controller, crash-upload, and USB pre-flight open | ✅ |
+| [status.md](status.md) | Progress snapshot cross-linked to `bd`: Phase 0 QEMU spikes, RPi 5 UEFI bring-up, native `arm64` `SYS_kexec_load` -> Talos v1.14.7, live crash drill, UEFI/SMBIOS + KASLR, prod mTLS UKI rollout, verified UKI upgrades, and live MS-A2 `x86_64` bring-up done; CAPI, native tink-agent, controller, crash-upload, and USB pre-flight open | ✅ |
 | [log.md](log.md) | Append-only chronological log of ingests / decisions / progress / lint | ✅ |
 | [index.md](index.md) | This catalog | ✅ |
 
