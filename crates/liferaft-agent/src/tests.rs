@@ -12,6 +12,7 @@ use crate::http::routes::{
 use crate::http::{serve_api_listener, serve_api_listener_with_limit};
 use crate::network::{
     discover_wired_ifaces_with_carrier, resolve_readonly_config_esp, sanitize_wifi_log_summary,
+    wired_carrier_wait_steps,
 };
 use crate::state::{
     parse_power_reset_action, synthesize_initial_boot_config, AgentContext, AgentStatus,
@@ -1247,6 +1248,52 @@ fn discover_wired_ifaces_rescans_for_late_usb_nic_and_brings_it_up() {
     assert_eq!(brought_up, vec!["enp0s31f6", "enxe4c32a8f8d2b"]);
     // Stopped early as soon as late USB NIC reported carrier (did not burn all 24 ticks).
     assert!(sleeps.len() < 10, "unexpected sleep count: {:?}", sleeps);
+}
+
+#[test]
+fn unit_wired_carrier_wait_steps_accommodates_2500m_autoneg() {
+    // 2.5GbE PHYs (e.g. Realtek RTL8125) take 3.5-4.5s for link negotiation;
+    // normal bare-metal and USB boots must wait at least 24 * 250ms (6.0s).
+    assert_eq!(wired_carrier_wait_steps(false, false, false), 24);
+    assert_eq!(wired_carrier_wait_steps(true, false, false), 24);
+    assert_eq!(wired_carrier_wait_steps(false, false, true), 16);
+    assert_eq!(wired_carrier_wait_steps(false, true, false), 32);
+    assert_eq!(wired_carrier_wait_steps(false, true, true), 24);
+
+    // Multi-NIC host where eth0..eth2 are unplugged and eth3 (2.5GbE) asserts
+    // carrier at tick 18 (~4.5s): normal carrier_steps must wait long enough
+    // to observe eth3 carrier instead of stopping at 3.0s.
+    let carrier_steps = wired_carrier_wait_steps(false, false, false);
+    let ticks = AtomicUsize::new(0);
+    let mut eth3_up = false;
+    let wired = discover_wired_ifaces_with_carrier(
+        5,
+        carrier_steps,
+        || {
+            vec![
+                "eth0".to_string(),
+                "eth1".to_string(),
+                "eth2".to_string(),
+                "eth3".to_string(),
+            ]
+        },
+        |_| {},
+        |iface| {
+            let t = ticks.load(Ordering::SeqCst);
+            if iface == "eth3" && t >= 18 {
+                eth3_up = true;
+                true
+            } else {
+                false
+            }
+        },
+        |_| {
+            ticks.fetch_add(1, Ordering::SeqCst);
+        },
+    );
+    assert!(eth3_up, "must wait long enough for 4.5s 2.5GbE link-up");
+    assert_eq!(wired.len(), 4);
+    assert_eq!(ticks.load(Ordering::SeqCst), 18);
 }
 
 #[test]

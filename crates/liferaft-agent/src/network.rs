@@ -530,6 +530,31 @@ where
     wired
 }
 
+/// Number of 250ms ticks to wait for any wired NIC to assert carrier before
+/// falling back to the first enumerated interface. 2.5GbE PHYs (e.g. Realtek
+/// RTL8125 via `r8169`) can take 3.5-4.5s to finish firmware load + link
+/// auto-negotiation, so normal wired and USB boots allow 24 ticks (~6.0s)
+/// while still breaking out immediately once any port reports carrier.
+pub(crate) fn wired_carrier_wait_steps(
+    is_usb_bootstrap: bool,
+    crash_mode: bool,
+    has_wifi: bool,
+) -> usize {
+    if crash_mode {
+        if has_wifi {
+            24
+        } else {
+            32
+        }
+    } else if is_usb_bootstrap {
+        24
+    } else if has_wifi {
+        16
+    } else {
+        24
+    }
+}
+
 pub(crate) fn configure_network(
     static_ip: Option<&str>,
     gateway: Option<&str>,
@@ -549,19 +574,7 @@ pub(crate) fn configure_network(
     } else {
         25
     };
-    let carrier_steps = if crash_mode {
-        if wifi.is_some() {
-            24
-        } else {
-            32
-        }
-    } else if is_usb_bootstrap {
-        20
-    } else if wifi.is_some() {
-        16
-    } else {
-        12
-    };
+    let carrier_steps = wired_carrier_wait_steps(is_usb_bootstrap, crash_mode, wifi.is_some());
 
     let mut wired = discover_wired_ifaces_with_carrier(
         probe_steps,

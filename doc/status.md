@@ -25,9 +25,11 @@ Ready, not part of Phase 0:
 - `liferaft-controller` (P2 epic) — controller check-in boot mode. Ready child: `liferaft-controller-research`. `liferaft-controller-client` is blocked on that research; `liferaft-controller-integrate` is blocked on the client.
 - `liferaft-crash-upload` (P2 epic) — two-tier crash upload to `liferaft-crash-analyzer` inside a 512M `crashkernel` budget. Ready children: `liferaft-crash-upload-uki`, `liferaft-crash-upload-context`. `liferaft-crash-upload-agent` is blocked on those two; `liferaft-crash-upload-qemu-test` is blocked on the agent.
 
-`bd status` on 2026-12-13: 60 issues, 13 open, 0 in progress, 4 blocked, 47 closed, 9 ready.
+`bd status` on 2026-12-13: 61 issues, 13 open, 0 in progress, 4 blocked, 48 closed, 9 ready.
 
 ## Done Recently
+
+- Fixed `liferaft-r8169-realtek-phy` (follow-up from live `ms-a2-02` boot with `home-lab` `t14`): explicitly bundled and loaded `realtek` MDIO PHY driver before `r8169` in `scripts/build-uki.sh`, bumped normal wired & USB `carrier_steps` to `24` (6.0 s, breaking early once any port asserts carrier) in `crates/liferaft-agent/src/network.rs` (`wired_carrier_wait_steps()` + unit test) so 2.5GbE RTL8125 autonegotiation finishes before selecting `wired[0]` on multi-NIC hosts, and rebuilt `build/x86_64/liferaft-baremetal-prod.efi` (`37,293,568` B, `sha256: ab233634...`). Verified via `make verify INTENT=liferaft-r8169-realtek-phy` (R1 accepted) and `pre-commit run --all-files`.
 
 - Fixed `liferaft-pid1-stdio-eio` (P1 bug reported by `home-lab` `t14` on Minisforum MS-A2 `ms-a2-02`): added `ensure_safe_pid1_stdio()` + non-panicking `write_lossy()` `println!`/`eprintln!` wrappers in `liferaft-core`, `liferaft-agent`, and `liferaft-crashloader` with probed healthy-serial mirroring, swapped `x86_64` bare-metal cmdline to `console=ttyS0,115200 console=tty0`, and bundled `i40e` + `firmware-realtek` `rtl_nic/*.fw*` (`rtl8125*`) in `build/x86_64/liferaft-baremetal-prod.efi` (`37,293,568` B, `sha256: a15b32ac...`). Verified via `make verify INTENT=liferaft-pid1-stdio-eio` (R1 accepted) and live `x86_64` QEMU OVMF USB+NVMe mTLS E2E (`scripts/test-qemu-usb-install.sh x86_64`).
 
