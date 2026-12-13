@@ -19,6 +19,7 @@ Timeline: `grep "^## \[" doc/log.md | head`.
 - Explicitly added `realtek` (`drivers/net/phy/realtek/realtek.ko.xz`) to `BM_MODS` and `/sbin/init-modules.sh` immediately before `r8169` in `scripts/build-uki.sh`.
 - Extracted `wired_carrier_wait_steps()` in `crates/liferaft-agent/src/network.rs`, raising normal wired and USB `carrier_steps` to `24` (6.0 s, early-exiting as soon as any NIC asserts carrier) to accommodate 3.5-4.5 s 2.5GbE RTL8125 auto-negotiation on multi-NIC hosts, with unit test `unit_wired_carrier_wait_steps_accommodates_2500m_autoneg`.
 - Rebuilt `build/x86_64/liferaft-baremetal-prod.efi` (`37,293,568` B, `sha256: ab233634642b6ac5dce095cf1b02352cf01cd9e859a8a557e8533079d57415df`), verified via `make verify INTENT=liferaft-r8169-realtek-phy` (R1 accepted) and `pre-commit run --all-files`, delivered artifact to `t14`, and closed `liferaft-r8169-realtek-phy` in `bd` (`bd status`: 61 total, 13 open, 0 in progress, 4 blocked, 48 closed, 9 ready).
+- Confirmed PASS on live bare-metal `ms-a2-02` (AMD Ryzen 9 9955HX): `ab233634...` booted cleanly with zero panic, selected `eth3` (Realtek RTL8125 2.5GbE, `mac=38:05:25:3a:54:13`, `ip=192.168.10.150`), passed full prod mTLS + port 22 refused + 3-tier OU RBAC + storage inspect, and probed mgmt Smee (`.244:7080 -> HTTP 403`).
 
 ## [2026-12-13] progress | Fixed `liferaft-pid1-stdio-eio` (PID 1 EIO/EPIPE immunity, `x86_64` console order, MS-A2 `i40e` + `rtl_nic` firmware)
 
