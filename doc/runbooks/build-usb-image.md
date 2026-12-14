@@ -124,8 +124,9 @@ Use `--rebuild-uki` after Rust, initramfs, or kernel changes:
 # Build a production mTLS USB installer image (no sshd, strict HTTPS mTLS)
 ./scripts/build-usb.sh --profile prod --pki-dir .secret/pki/node-01 --rebuild-uki
 
-# Build an arm64 (aarch64) dev USB image
-./scripts/build-usb.sh --arch aarch64 --rebuild-uki
+# Build an arm64 (aarch64) generic UEFI/ACPI dev USB discovery image (e.g. NVIDIA DGX Spark GB10;
+# auto-builds cached v6.18.68 4K/VA_BITS=48 kernel with r8169 RTL8127 + rtl8127a-1.fw & mlx5_core)
+./scripts/build-usb.sh --arch aarch64 --discover --rebuild-uki
 ```
 
 ### Step 3 — Flash to a Removable USB Drive

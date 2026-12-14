@@ -76,7 +76,7 @@ case "${ARCH}" in
     elif [ "${TARGET}" = "baremetal" ]; then
       CONSOLE_ARG="console=tty0 console=ttyAMA0,115200"
       EXTRA_KARGS="modprobe.blacklist=nouveau,nvidia,amdgpu"
-      DEFAULT_CUSTOM_KERNEL=".cache/talos/${TALOS_VERSION}/vmlinuz-arm64"
+      DEFAULT_CUSTOM_KERNEL=".cache/arm64-generic/vmlinuz.efi"
     else
       CONSOLE_ARG="console=ttyAMA0,115200"
       EXTRA_KARGS=""
@@ -114,6 +114,8 @@ OUT_DIR="build/${ARCH}"
 mkdir -p "${REPO_ROOT}/${OUT_DIR}"
 RPI5_MOD_ARGS=()
 RPI5_KVER=""
+ARM64_BM_MOD_ARGS=()
+ARM64_BM_KVER=""
 if [ "${BOARD}" = "rpi5" ]; then
   if [ ! -f "${REPO_ROOT}/.cache/rpi5/vmlinuz.efi" ] || [ ! -f "${REPO_ROOT}/.cache/rpi5/kver" ]; then
     echo "ERROR: Missing RPi 5 artifacts in .cache/rpi5/. Run ./scripts/build-rpi5-artifacts.sh first." >&2
@@ -122,6 +124,15 @@ if [ "${BOARD}" = "rpi5" ]; then
   RPI5_KVER="$(cat "${REPO_ROOT}/.cache/rpi5/kver")"
   if [ -d "${REPO_ROOT}/.cache/rpi5/modules" ]; then
     RPI5_MOD_ARGS=(-v "${REPO_ROOT}/.cache/rpi5/modules:/tmp/rpi5-modroot:ro")
+  fi
+elif [ "${ARCH}" = "aarch64" ] && [ "${BOARD}" = "generic" ] && [ "${TARGET}" = "baremetal" ] && [ -z "${LIFERAFT_KERNEL}" ]; then
+  if [ ! -f "${REPO_ROOT}/.cache/arm64-generic/vmlinuz.efi" ] || [ ! -f "${REPO_ROOT}/.cache/arm64-generic/kver" ]; then
+    echo "==> Generic arm64 bare-metal kernel not cached; building via scripts/build-arm64-kernel.sh..."
+    "${REPO_ROOT}/scripts/build-arm64-kernel.sh"
+  fi
+  ARM64_BM_KVER="$(cat "${REPO_ROOT}/.cache/arm64-generic/kver")"
+  if [ -d "${REPO_ROOT}/.cache/arm64-generic/modules" ]; then
+    ARM64_BM_MOD_ARGS=(-v "${REPO_ROOT}/.cache/arm64-generic/modules:/tmp/arm64-generic-modroot:ro")
   fi
 fi
 
@@ -163,10 +174,12 @@ docker run --rm \
   -v "liferaft-target-cache-${ARCH}:/tmp/cargo-target" \
   ${PKI_MOUNT_ARGS[@]+"${PKI_MOUNT_ARGS[@]}"} \
   ${RPI5_MOD_ARGS[@]+"${RPI5_MOD_ARGS[@]}"} \
+  ${ARM64_BM_MOD_ARGS[@]+"${ARM64_BM_MOD_ARGS[@]}"} \
   -w /workspace \
   -e "ARCH=${ARCH}" \
   -e "BOARD=${BOARD}" \
   -e "RPI5_KVER=${RPI5_KVER}" \
+  -e "ARM64_BM_KVER=${ARM64_BM_KVER}" \
   -e "PROFILE=${PROFILE}" \
   -e "TARGET=${TARGET}" \
   -e "RUST_TARGET=${RUST_TARGET}" \
@@ -203,6 +216,11 @@ docker run --rm \
       KVER="${RPI5_KVER}"
       MOD_ROOT="/tmp/rpi5-modroot"
       echo "Using custom RPi 5 UKI kernel: ${KERNEL} (kver=${KVER})"
+    elif [ "${ARCH}" = "aarch64" ] && [ "${BOARD}" = "generic" ] && [ "${TARGET}" = "baremetal" ] && [ -n "${ARM64_BM_KVER:-}" ] && [ -f "${LIFERAFT_KERNEL}" ]; then
+      KERNEL="${LIFERAFT_KERNEL}"
+      KVER="${ARM64_BM_KVER}"
+      MOD_ROOT="/tmp/arm64-generic-modroot"
+      echo "Using generic arm64 bare-metal UKI kernel: ${KERNEL} (kver=${KVER})"
     elif [ -n "${LIFERAFT_KERNEL:-}" ] && [ -f "${LIFERAFT_KERNEL}" ]; then
       KERNEL="${LIFERAFT_KERNEL}"
       KVER=""
@@ -357,7 +375,7 @@ LVMCONF
         # Wi-Fi crypto transforms (ccm/cmac/gcm/ghash/seqiv/michael_mic) are requested dynamically
         # by mac80211 at key installation time, so modprobe --show-depends mac80211 does not pull them.
         WIFI_CRYPTO_MODS="ccm cmac gcm ghash_generic ghash_clmulni_intel seqiv echainiv michael_mic aesni_intel sha256_ssse3 aes_ce_blk aes_ce_cipher ghash_ce sha2_ce af_alg algif_hash algif_skcipher algif_aead"
-        BM_MODS="nvme nvme_core ahci libahci sd_mod sr_mod usb_storage uas xhci_pci xhci_hcd ehci_pci ehci_hcd ohci_pci uhci_hcd usbhid hid_generic hid_multitouch e1000e e1000 igb igc ixgbe i40e realtek r8169 r8152 cdc_ether cdc_ncm ax88179_178a asix aqc111 smsc95xx alx tg3 bnx2 simpledrm efifb fbcon atkbd i8042 psmouse crc32c_intel ${WIFI_CRYPTO_MODS} rfkill cfg80211 mac80211 iwlwifi iwlmvm iwldvm ath9k ath10k_pci ath11k_pci rtw88_pci rtw88_8822ce mt7921e"
+        BM_MODS="nvme nvme_core ahci libahci sd_mod sr_mod usb_storage uas xhci_pci xhci_hcd ehci_pci ehci_hcd ohci_pci uhci_hcd usbhid hid_generic hid_multitouch e1000e e1000 igb igc ixgbe i40e mlx5_core realtek r8169 r8152 cdc_ether cdc_ncm ax88179_178a asix aqc111 smsc95xx alx tg3 bnx2 simpledrm efifb fbcon atkbd i8042 psmouse crc32c_intel ${WIFI_CRYPTO_MODS} rfkill cfg80211 mac80211 iwlwifi iwlmvm iwldvm ath9k ath10k_pci ath11k_pci rtw88_pci rtw88_8822ce mt7921e mt7925e"
         ALL_MODS="${BASE_MODS} ${BM_MODS}"
       else
         ALL_MODS="${BASE_MODS}"
@@ -422,7 +440,7 @@ MODSH
     elif [ "${TARGET}" = "baremetal" ]; then
       cat > "${ROOTFS}/sbin/init-modules.sh" <<'"'"'MODSH'"'"'
 #!/bin/busybox sh
-for m in xhci_pci ehci_pci usb_storage uas sd_mod nvme ahci virtio_pci virtio_mmio virtio_blk virtio_scsi virtio_rng efivarfs vfat nls_cp437 nls_ascii nls_utf8 dm_mod crc32c_generic ext4 xfs simpledrm efifb fbcon i8042 atkbd usbhid hid_generic e1000e e1000 igb igc ixgbe i40e realtek r8169 r8152 cdc_ether cdc_ncm ax88179_178a asix tg3 virtio_net ccm cmac gcm ghash_generic seqiv michael_mic aesni_intel aes_ce_blk ghash_ce sha2_ce rfkill cfg80211 mac80211 iwlwifi iwlmvm; do
+for m in xhci_pci ehci_pci usb_storage uas sd_mod nvme ahci virtio_pci virtio_mmio virtio_blk virtio_scsi virtio_rng efivarfs vfat nls_cp437 nls_ascii nls_utf8 dm_mod crc32c_generic ext4 xfs simpledrm efifb fbcon i8042 atkbd usbhid hid_generic e1000e e1000 igb igc ixgbe i40e mlx5_core realtek r8169 r8152 cdc_ether cdc_ncm ax88179_178a asix tg3 virtio_net ccm cmac gcm ghash_generic seqiv michael_mic aesni_intel aes_ce_blk ghash_ce sha2_ce rfkill cfg80211 mac80211 iwlwifi iwlmvm mt7921e mt7925e; do
   /sbin/modprobe -b "$m" 2>/dev/null || true
 done
 for bus in pci; do

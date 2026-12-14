@@ -53,8 +53,12 @@ and validated the chosen stack end-to-end on a physical 16 GiB Raspberry Pi 5
      mainline DT supports RP1 `UART0` (`ttyAMA0`) and full BCM2712 peripherals.
    - For **standard `arm64` UEFI/ACPI servers and NVIDIA DGX Spark (GB10)**,
      use the generic `arm64` UEFI/ACPI UKI (`LIFERAFT_BOARD=generic`) booted
-     directly by platform UEFI firmware (adding `mlx5_core` + `nvme` modules
-     and Secure Boot signing support when bringing up GB10 hardware).
+     directly by platform UEFI firmware, powered by our cached upstream Linux
+     `v6.18.68` LTS 4K/`VA_BITS=48` kernel (`scripts/build-arm64-kernel.sh` ->
+     `.cache/arm64-generic/`) with `realtek` PHY, `r8169` (RTL8127 `10ec:8127`
+     and `rtl_nic/rtl8127a-1.fw`), `mlx5_core` (ConnectX-7), `nvme`, and
+     `CONFIG_KEXEC_FILE=y` (Secure Boot own-key signing remains tracked
+     separately).
 3. **Boot the RPi 5 `liferaft` BMC UKI with `nr_cpus=1` so stock EEPROM BL31
    never powers off secondary cores before `kexec`.**
    - Stock RPi 5 EEPROM BL31 permanently powers down secondary cores on PSCI

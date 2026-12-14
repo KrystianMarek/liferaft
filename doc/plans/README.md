@@ -31,6 +31,7 @@ This directory contains implementation plans, feature roadmaps, and design docum
 | [2026-12-11-rpi5-prod-uki.md](2026-12-11-rpi5-prod-uki.md) | Build & roll out RPi 5 production mTLS UKI (`liferaft-rpi5-prod.efi`) with two-layer RTC-less clock hardening (SNTPv4 + `MonotonicFloorTimeProvider`), GitOps `cert-manager` PKI, and PE signing analysis (`liferaft-rpi5-prod-uki`) | Complete | 2026-12-11 |
 | [2026-12-11-uki-upgrade.md](2026-12-11-uki-upgrade.md) | Dedicated Ed25519/SHA-256-verified UKI upgrade core, static musl `liferaft-uki-upgrade` CLI (Talos K8s Job + Linux hosts), `POST /v1/uki/upgrade` + `rollback` mTLS API, QEMU E2E, and RPi 5 / T490s rollout (`liferaft-uki-upgrade`) | Complete | 2026-12-11 |
 | [2026-12-13-usb-preflight-and-discovery.md](2026-12-13-usb-preflight-and-discovery.md) | USB pre-flight network check, hardware/platform self-check, fail-closed flash gate & non-destructive discovery mode (`liferaft-usb-preflight`) | Complete | 2026-12-13 |
+| [2026-12-14-spark-arm64-uki.md](2026-12-14-spark-arm64-uki.md) | NVIDIA DGX Spark GB10 generic `aarch64` bare-metal UKI kernel (`v6.18.68` LTS 4K/`VA_BITS=48`), `r8169` RTL8127 + `rtl8127a-1.fw`, and `mlx5_core` ConnectX-7 support (`liferaft-spark-arm64-uki`) | Complete | 2026-12-14 |
 
 Status vocabulary: `Planning` → `Approved` → `Active` → `Complete` / `Superseded` / `Parked` / `Disabled`.
 

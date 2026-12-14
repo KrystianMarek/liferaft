@@ -1,7 +1,7 @@
 ARCH ?= aarch64
 PROFILE ?= dev
 
-.PHONY: help lint lint-all test-unit coverage verify verify-r2 probe audit build-uki build-upgrader build-disk build-usb build-usb-img build-rpi5-artifacts build-rpi5-sd flash-usb qemu-boot test-qemu-generic test-qemu-talos test-qemu-crash-generic test-qemu-crash-talos test-qemu-lvm test-qemu-usb test-qemu-usb-install test-qemu-usb-preflight test-qemu-prod-mtls test-qemu-boot-target test-qemu-bootloader test-qemu-uki-upgrade clean
+.PHONY: help lint lint-all test-unit coverage verify verify-r2 probe audit build-uki build-upgrader build-disk build-usb build-usb-img build-arm64-kernel build-rpi5-artifacts build-rpi5-sd flash-usb qemu-boot test-qemu-generic test-qemu-talos test-qemu-crash-generic test-qemu-crash-talos test-qemu-lvm test-qemu-usb test-qemu-usb-install test-qemu-usb-preflight test-qemu-prod-mtls test-qemu-boot-target test-qemu-bootloader test-qemu-uki-upgrade clean
 
 INTENT ?= local-dev
 
@@ -20,6 +20,7 @@ help:
 	@echo "  make build-disk ARCH=aarch64|x86_64 Build EFI-only GRUB-less GPT ESP disk"
 	@echo "  make build-usb ARCH=x86_64|aarch64 Build hermetic bare-metal UKI + USB image (CI/QEMU)"
 	@echo "  make build-usb-img ARCH=x86_64     Build operator USB .img with defaults (.secret/wifi, SSH key)"
+	@echo "  make build-arm64-kernel            Build & cache generic arm64 UEFI/ACPI 6.18 LTS kernel (DGX Spark GB10)"
 	@echo "  make build-rpi5-artifacts          Build & cache RPi 5 U-Boot UEFI + 4K/VA_BITS=48 kernel"
 	@echo "  make build-rpi5-sd PROFILE=dev     Build flashable RPi 5 microSD .img (GPIO 6/8/10 serial)"
 	@echo "  make flash-usb ARCH=x86_64|aarch64 Auto-detect USB drive, flash, verify SHA-256 & eject"
@@ -77,6 +78,9 @@ build-usb:
 
 build-usb-img:
 	./scripts/build-usb.sh --arch $(ARCH) --profile $(PROFILE)
+
+build-arm64-kernel:
+	./scripts/build-arm64-kernel.sh
 
 build-rpi5-artifacts:
 	./scripts/build-rpi5-artifacts.sh

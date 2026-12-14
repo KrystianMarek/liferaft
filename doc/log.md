@@ -13,6 +13,14 @@ Timeline: `grep "^## \[" doc/log.md | head`.
 
 ---
 
+## [2026-12-14] progress | Completed `liferaft-spark-arm64-uki` (DGX Spark GB10 generic `aarch64` `v6.18.68` LTS kernel, `r8169` RTL8127 + `rtl8127a-1.fw` & `mlx5_core`)
+
+- Implemented [doc/plans/2026-12-14-spark-arm64-uki.md](plans/2026-12-14-spark-arm64-uki.md) (`liferaft-spark-arm64-uki`):
+  - Confirmed Debian Trixie (`6.12.121`) and `trixie-backports` (`7.3.4`) stock `arm64` kernels disable `CONFIG_KEXEC_FILE` and enable `VA_BITS=52`/`LPA2` (incompatible with [ADR-0003](decisions/ADR-0003-arm64-uefi-and-rpi5-boot-strategy.md)).
+  - Added `scripts/build-arm64-kernel.sh` and `make build-arm64-kernel` compiling upstream Linux `v6.18.68` LTS (`6.18.68-liferaft-arm64`, 4K pages, `VA_BITS=48`, `KEXEC_FILE=y`, `CRASH_DUMP=y`, `ACPI=y`, `ARM_SMMU_V3=y`, `REALTEK_PHY=m`, `R8169=m` with PCI `10ec:8127` + `rtl8127a-1.fw`, `MLX5_CORE=m`/`MLX5_CORE_EN=y`, `DRM_SIMPLEDRM=y`) into `.cache/arm64-generic/`.
+  - Updated `tools/builder/Dockerfile` to install `firmware-realtek` (`20260916-1~bpo13+1`) from `trixie-backports` (verified on both `aarch64` and `x86_64`) and fixed `scripts/build-uki.sh` to use `.cache/arm64-generic/` for `ARCH=aarch64 BOARD=generic TARGET=baremetal` with `mlx5_core` + `mt7925e` in `BM_MODS` and `init-modules.sh`.
+  - Built `build/aarch64/liferaft-baremetal-dev.efi` (`sha256: 6b244536...`), `build/aarch64/liferaft-baremetal-prod.efi` (`sha256: 9516eeb3...`), and `--arch aarch64 --discover` USB image (`sha256: d50e4010...`), and verified with `scripts/test-qemu-usb-preflight.sh aarch64`, `scripts/test-qemu-usb-install.sh aarch64`, live ACPI `SYS_kexec_file_load` (`QEMU_ACCEL=tcg ./scripts/test-qemu-kexec.sh generic aarch64`), `make verify INTENT=liferaft-spark-arm64-uki`, and `pre-commit run --all-files`.
+
 ## [2026-12-13] progress | Completed `liferaft-usb-preflight` (network-first pre-flight gate, hardware discovery mode & `GET /v1/diagnostics/hardware`)
 
 - Implemented [doc/plans/2026-12-13-usb-preflight-and-discovery.md](plans/2026-12-13-usb-preflight-and-discovery.md) (`liferaft-usb-preflight`):

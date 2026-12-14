@@ -67,19 +67,28 @@ RUN set -eux; \
 
 # Bare-metal Wi-Fi & wired NIC firmware stack (wpa_supplicant, rfkill,
 # regulatory DB, Intel Wi-Fi, Broadcom/RPi arm64, and Realtek rtl_nic
-# RTL8125/RTL8126/RTL8168 firmware).
+# RTL8125/RTL8126/RTL8127/RTL8168 firmware from trixie-backports).
 RUN set -eux; \
     if [ -f /etc/apt/sources.list.d/debian.sources ]; then \
       sed -i 's/^Components: main$/Components: main non-free-firmware/' /etc/apt/sources.list.d/debian.sources; \
     fi; \
+    printf '%s\n' \
+      'Types: deb' \
+      'URIs: http://deb.debian.org/debian' \
+      'Suites: trixie-backports' \
+      'Components: main non-free-firmware' \
+      'Signed-By: /usr/share/keyrings/debian-archive-keyring.pgp' \
+      > /etc/apt/sources.list.d/trixie-backports.sources; \
     apt-get update; \
     apt-get install -y --no-install-recommends \
       wpasupplicant \
       rfkill \
       wireless-regdb \
       firmware-iwlwifi \
-      firmware-brcm80211 \
+      firmware-brcm80211; \
+    apt-get install -y --no-install-recommends -t trixie-backports \
       firmware-realtek; \
+    test -f /lib/firmware/rtl_nic/rtl8127a-1.fw; \
     rm -rf /var/lib/apt/lists/*
 
 WORKDIR /workspace
