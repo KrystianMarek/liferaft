@@ -26,10 +26,13 @@ Ready, not part of Phase 0:
 
 - `liferaft-watchdog` (P2 epic, cross-linked to `home-lab:home-lab-watchdog`) — hardware watchdog freeze recovery, UEFI `pstore` harvest/drain, and HA `liferaft-controller` self-healing.
 - `liferaft-boot-artifact-limit` (P2 task) — per-node runtime `max_artifact_bytes` override while keeping `DEFAULT_MAX_BOOT_ARTIFACT_BYTES = 512 MiB` globally.
+- `liferaft-net-mac-pin` (P2 task) — optional `LIFERAFT_NET_MAC` selector for deterministic multi-NIC static-IP/DHCP pinning.
 
-`bd status` on 2026-12-15: 65 issues, 14 open, 0 in progress, 4 blocked, 51 closed, 10 ready.
+`bd status` on 2026-12-15: 67 issues, 15 open, 0 in progress, 4 blocked, 52 closed, 11 ready.
 
 ## Done Recently
+
+- Fixed `liferaft-arm64-kexec-screen-info` (P1 bug from Phase 7 live DGX Spark GB10 `spark-f65e` Talos v1.14.7 `kexec_file_load` bring-up with `home-lab` `t14`): patched `drivers/firmware/efi/efi-init.c:init_screen_info()` in `scripts/build-arm64-kernel.sh` to remove `memset(si, 0, sizeof(*si));` so `LINUX_EFI_SCREEN_INFO_TABLE_GUID` (allocated in `EFI_ACPI_RECLAIM_MEMORY` by `libstub/screen_info.c`) survives `arm64` `SYS_kexec_file_load`, and disabled `CONFIG_LOCALVERSION_AUTO` + passed `LOCALVERSION=""` so `kver` remains cleanly `6.18.68-liferaft-arm64`. Rebuilt `build/aarch64/liferaft-baremetal-dev.efi` (`37,378,560` B, `sha256: fdfd2649...`) and `build/aarch64/liferaft-baremetal-prod.efi` (`36,525,056` B, `sha256: f34da6a6...`); verified empirically in QEMU `aarch64` `-device ramfb` -> `kexec_file_load` -> `6.18.65-talos` (`earlycon=efifb keep_bootcon ignore_loglevel console=tty0` -> `[drm] Initialized simpledrm 1.0.0 for simple-framebuffer.0`, `fb0: simpledrmdrmfb`, `entering maintenance service`), `make verify INTENT=liferaft-arm64-kexec-screen-info` (R1 PASS), and `pre-commit run --all-files`.
 
 - Fixed `liferaft-xhci-plat-hcd` (P1 bug from live DGX Spark GB10 `spark-f65e` Phase 7 bring-up with `home-lab` `t14`): confirmed `6.18.68-liferaft-arm64` booted first try on physical GB10 (`r8169` RTL8127A 2.5GbE, dual `mlx5_core` CX-7 200GbE, `/dev/nvme0n1` 3.7 TiB, 20 CPUs, 132.3 GB RAM, ACPI/UEFI, `kexecSupported=true`), and fixed missing ACPI USB root-hub driver (`acpi:NVDA8000:PNP0D15:` / `acpi:NVDA8001:PNP0D15:`) by pinning `CONFIG_USB_XHCI_PLATFORM=m` + `PNP0D15` `modinfo` check in `scripts/build-arm64-kernel.sh` and bundling/loading `xhci_plat_hcd` in `BM_MODS` and `/sbin/init-modules.sh` (`scripts/build-uki.sh`). Rebuilt `build/aarch64/liferaft-baremetal-dev.efi` (`37,378,048` B, `sha256: 001dc4a6...`) and `build/aarch64/liferaft-baremetal-prod.efi` (`36,525,056` B, `sha256: 51a9bba5...`); verified embedded `xhci-plat-hcd.ko` + `sbin/init-modules.sh`, `scripts/test-qemu-usb-preflight.sh aarch64` (PASS), `make verify INTENT=liferaft-xhci-plat-hcd` (R1 PASS), and `pre-commit run --all-files`.
 

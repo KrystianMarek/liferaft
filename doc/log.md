@@ -13,6 +13,13 @@ Timeline: `grep "^## \[" doc/log.md | head`.
 
 ---
 
+## [2026-12-15] progress | Fixed `liferaft-arm64-kexec-screen-info` (preserve EFI `screen_info` across `arm64` `kexec_file_load`)
+
+- Diagnosed why HDMI froze across `arm64` `SYS_kexec_file_load` on DGX Spark GB10 (`spark-f65e`): upstream `drivers/firmware/efi/efi-init.c:79` executes `memset(si, 0, sizeof(*si));` during cold boot, zeroing `LINUX_EFI_SCREEN_INFO_TABLE_GUID` (`EFI_ACPI_RECLAIM_MEMORY`) so kexec'd `arm64` kernels read `orig_video_isVGA == 0` and reject both `earlycon=efifb` and `simpledrm`.
+- Added an idempotent patch step to `scripts/build-arm64-kernel.sh` removing `memset(si, 0, sizeof(*si));` (safe because `liferaft` never changes UEFI GOP display modes and disables `DRM_NOUVEAU`/`DRM_AMDGPU`/`DRM_TEGRA`) and passed `LOCALVERSION=""` / disabled `CONFIG_LOCALVERSION_AUTO` to preserve clean `kver=6.18.68-liferaft-arm64`.
+- Rebuilt `build/aarch64/liferaft-baremetal-dev.efi` (`37,378,560` B, `sha256: fdfd2649abac1fbc9133cfc713c226fe28e0acb33b9cda25328a828cbddc914c`) and `build/aarch64/liferaft-baremetal-prod.efi` (`36,525,056` B, `sha256: f34da6a6008d0ee0d9415eb401decd38e5129199716b05708b2f4df5a98d4f6f`).
+- Verified in QEMU `aarch64` `-device ramfb` -> `kexec_file_load` -> `6.18.65-talos` (`earlycon=efifb keep_bootcon ignore_loglevel console=tty0` initialized `simpledrm` `fb0: simpledrmdrmfb` `100x37` and reached `entering maintenance service`), `make verify INTENT=liferaft-arm64-kexec-screen-info` (R1 PASS), and `pre-commit run --all-files`.
+
 ## [2026-12-15] progress | Fixed `liferaft-xhci-plat-hcd` (bundle & load `xhci_plat_hcd` for DGX Spark GB10 ACPI `PNP0D15` USB root hubs)
 
 - Live Phase 7 boot on physical NVIDIA DGX Spark GB10 (`spark-f65e`, `home-lab` `t14`) verified `6.18.68-liferaft-arm64` brought up `r8169` RTL8127A, dual `mlx5_core` CX-7 200GbE, `/dev/nvme0n1` (3.7 TiB), 20 CPUs, 132.3 GB RAM, ACPI/UEFI, and `kexecSupported=true` on the first try, and uncovered that all 12 GB10 USB root hubs are ACPI platform devices (`PNP0D15`) bound by `xhci_plat_hcd` rather than `xhci_pci`.

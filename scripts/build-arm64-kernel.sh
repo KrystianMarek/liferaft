@@ -103,13 +103,44 @@ docker run --rm \
 
     cd /src-cache/linux
 
+    # Preserve LINUX_EFI_SCREEN_INFO_TABLE_GUID across arm64 kexec_file_load.
+    # Upstream drivers/firmware/efi/efi-init.c zeroes the EFI screen_info table
+    # (which libstub allocates in EFI_ACPI_RECLAIM_MEMORY) during first boot,
+    # causing earlycon=efifb and simpledrm in kexec payloads to see orig_video_isVGA=0.
+    # liferaft never alters UEFI GOP display modes (nouveau/amdgpu/tegra disabled),
+    # so keeping screen_info intact restores HDMI earlycon and simpledrm after kexec.
+    python3 - <<PY
+from pathlib import Path
+import sys
+
+p = Path("drivers/firmware/efi/efi-init.c")
+src = p.read_text()
+marker = "/* liferaft: preserve LINUX_EFI_SCREEN_INFO_TABLE_GUID across arm64 kexec_file_load */"
+tab, nl = chr(9) * 2, chr(10)
+old = f"{tab}screen_info = *si;{nl}{tab}memset(si, 0, sizeof(*si));{nl}{tab}early_memunmap(si, sizeof(*si));"
+new = f"{tab}screen_info = *si;{nl}{tab}{marker}{nl}{tab}early_memunmap(si, sizeof(*si));"
+
+if marker in src and "memset(si, 0, sizeof(*si));" not in src:
+    print("==> efi-init.c screen_info preservation patch already applied")
+elif old in src:
+    p.write_text(src.replace(old, new, 1))
+    print("==> Patched drivers/firmware/efi/efi-init.c to preserve EFI screen_info across arm64 kexec")
+else:
+    sys.exit("ERROR: expected init_screen_info() memset(si, 0, sizeof(*si)) pattern not found in drivers/firmware/efi/efi-init.c")
+PY
+
     if [ "${INCREMENTAL}" = "1" ] && [ -f .config ]; then
       echo "==> --incremental rebuild (reusing existing .config)..."
+      if grep -q "^CONFIG_LOCALVERSION_AUTO=y$" .config; then
+        ./scripts/config --disable CONFIG_LOCALVERSION_AUTO
+        make olddefconfig
+      fi
     else
       make defconfig
 
       # 1) Non-negotiable ADR-0003 paging: 4K pages + 48-bit VA (no LPA2 / VA_BITS=52)
       ./scripts/config --set-str CONFIG_LOCALVERSION "-liferaft-arm64"
+      ./scripts/config --disable CONFIG_LOCALVERSION_AUTO
       ./scripts/config --disable CONFIG_ARM64_16K_PAGES
       ./scripts/config --disable CONFIG_ARM64_64K_PAGES
       ./scripts/config --enable CONFIG_ARM64_4K_PAGES
@@ -311,8 +342,8 @@ docker run --rm \
     fi
 
     echo "==> Compiling upstream Linux (${LINUX_REF}) with ${JOBS} jobs..."
-    make -j"${JOBS}" vmlinuz.efi modules
-    KVER="$(make -s kernelrelease)"
+    make LOCALVERSION="" -j"${JOBS}" vmlinuz.efi modules
+    KVER="$(make LOCALVERSION="" -s kernelrelease)"
     echo "==> Built generic arm64 Linux (${KVER})"
 
     cp -f arch/arm64/boot/vmlinuz.efi "${OUT}/vmlinuz.efi"
@@ -320,7 +351,7 @@ docker run --rm \
     printf "%s\n" "${KVER}" > "${OUT}/kver"
 
     rm -rf "${OUT}/modules/lib"
-    make INSTALL_MOD_PATH="${OUT}/modules" INSTALL_MOD_STRIP=1 modules_install
+    make LOCALVERSION="" INSTALL_MOD_PATH="${OUT}/modules" INSTALL_MOD_STRIP=1 modules_install
 
     # Verify DGX Spark GB10 NIC drivers & PCI IDs are present in the built modules
     echo "==> Verifying r8169 (RTL8127 10ec:8127 + rtl8127a-1.fw), realtek PHY, and mlx5_core..."
