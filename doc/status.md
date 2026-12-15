@@ -4,7 +4,7 @@ Current progress snapshot — the narrative complement to `bd status`. Refresh o
 any status change and during each [wiki-lint](runbooks/wiki-lint.md) pass. For
 the live work queue, run `bd ready` and `bd status`.
 
-_Last updated: 2026-12-14_
+_Last updated: 2026-12-15_
 
 Phase 0 QEMU spikes, physical Raspberry Pi 5 `arm64` UEFI bring-up (`liferaft-arch-arm64`), per-target DTB native `arm64` `SYS_kexec_load` into Talos Linux v1.14.7 (`liferaft-per-target-dtb`, `liferaft-rpi5-talos-kexec`), live `6.18.65-talos` crash recovery (`liferaft-rpi5-talos-crash-drill`), UEFI/SMBIOS + KASLR preservation (`liferaft-arm64-kexec-uefi-smbios`, `liferaft-arm64-fdt-kaslr-seed`), production mTLS UKI rollout (`liferaft-rpi5-prod-uki`), and dedicated verified UKI upgrade & fleet cutover (`liferaft-uki-upgrade`) are complete and verified on physical `arm64` and `amd64` hardware. One Phase 0 design item (`liferaft-arch-capi`) remains open alongside the queued Phase 1+ feature epics.
 
@@ -24,9 +24,14 @@ Ready, not part of Phase 0:
 - `liferaft-controller` (P2 epic) — controller check-in boot mode. Ready child: `liferaft-controller-research`. `liferaft-controller-client` is blocked on that research; `liferaft-controller-integrate` is blocked on the client.
 - `liferaft-crash-upload` (P2 epic) — two-tier crash upload to `liferaft-crash-analyzer` inside a 512M `crashkernel` budget. Ready children: `liferaft-crash-upload-uki`, `liferaft-crash-upload-context`. `liferaft-crash-upload-agent` is blocked on those two; `liferaft-crash-upload-qemu-test` is blocked on the agent.
 
-`bd status` on 2026-12-14: 62 issues, 12 open, 0 in progress, 4 blocked, 50 closed, 8 ready.
+- `liferaft-watchdog` (P2 epic, cross-linked to `home-lab:home-lab-watchdog`) — hardware watchdog freeze recovery, UEFI `pstore` harvest/drain, and HA `liferaft-controller` self-healing.
+- `liferaft-boot-artifact-limit` (P2 task) — per-node runtime `max_artifact_bytes` override while keeping `DEFAULT_MAX_BOOT_ARTIFACT_BYTES = 512 MiB` globally.
+
+`bd status` on 2026-12-15: 65 issues, 14 open, 0 in progress, 4 blocked, 51 closed, 10 ready.
 
 ## Done Recently
+
+- Fixed `liferaft-xhci-plat-hcd` (P1 bug from live DGX Spark GB10 `spark-f65e` Phase 7 bring-up with `home-lab` `t14`): confirmed `6.18.68-liferaft-arm64` booted first try on physical GB10 (`r8169` RTL8127A 2.5GbE, dual `mlx5_core` CX-7 200GbE, `/dev/nvme0n1` 3.7 TiB, 20 CPUs, 132.3 GB RAM, ACPI/UEFI, `kexecSupported=true`), and fixed missing ACPI USB root-hub driver (`acpi:NVDA8000:PNP0D15:` / `acpi:NVDA8001:PNP0D15:`) by pinning `CONFIG_USB_XHCI_PLATFORM=m` + `PNP0D15` `modinfo` check in `scripts/build-arm64-kernel.sh` and bundling/loading `xhci_plat_hcd` in `BM_MODS` and `/sbin/init-modules.sh` (`scripts/build-uki.sh`). Rebuilt `build/aarch64/liferaft-baremetal-dev.efi` (`37,378,048` B, `sha256: 001dc4a6...`) and `build/aarch64/liferaft-baremetal-prod.efi` (`36,525,056` B, `sha256: 51a9bba5...`); verified embedded `xhci-plat-hcd.ko` + `sbin/init-modules.sh`, `scripts/test-qemu-usb-preflight.sh aarch64` (PASS), `make verify INTENT=liferaft-xhci-plat-hcd` (R1 PASS), and `pre-commit run --all-files`.
 
 - Completed `liferaft-spark-arm64-uki` (plan: [2026-12-14-spark-arm64-uki.md](plans/2026-12-14-spark-arm64-uki.md)): built custom upstream Linux `v6.18.68` LTS generic `arm64` UEFI+ACPI bare-metal kernel (`scripts/build-arm64-kernel.sh` -> `.cache/arm64-generic/`, `make build-arm64-kernel`) enforcing `CONFIG_ARM64_4K_PAGES=y`, `CONFIG_ARM64_VA_BITS=48` (no `LPA2`), `CONFIG_KEXEC_FILE=y`, `CONFIG_CRASH_DUMP=y`, `CONFIG_PROC_VMCORE=y`, `CONFIG_ACPI=y`, `CONFIG_ARM_SMMU_V3=y`, `CONFIG_REALTEK_PHY=m`, `CONFIG_R8169=m` (PCI `10ec:8127` RTL8127 + `rtl_nic/rtl8127a-1.fw`), and `CONFIG_MLX5_CORE=m` (`CONFIG_MLX5_CORE_EN=y` ConnectX-7). Upgraded `tools/builder/Dockerfile` to install `firmware-realtek` (`20260916-1~bpo13+1`) from `trixie-backports` with build-time `rtl8127a-1.fw` verification on both `aarch64` and `x86_64`. Fixed `scripts/build-uki.sh` so `ARCH=aarch64 BOARD=generic TARGET=baremetal` uses `.cache/arm64-generic/` instead of Talos v1.9.5's monolithic 6.12 kernel and added `mlx5_core` + `mt7925e` to `BM_MODS` and `init-modules.sh`. Built `build/aarch64/liferaft-baremetal-dev.efi` (`37,375,488` B, `sha256: 6b244536...`), `build/aarch64/liferaft-baremetal-prod.efi` (`36,520,448` B, `sha256: 9516eeb3...`), and `--discover` USB image (`build/aarch64/liferaft-usb-dev.img`, `sha256: d50e4010...`). Verified via `scripts/test-qemu-usb-preflight.sh aarch64` (Cases A/B/C PASS), `scripts/test-qemu-usb-install.sh aarch64` (Phase 1+2 prod mTLS NVMe cold-boot PASS), live ACPI `SYS_kexec_file_load` (`QEMU_ACCEL=tcg ./scripts/test-qemu-kexec.sh generic aarch64` PASS in 17s), `make verify INTENT=liferaft-spark-arm64-uki` (R1 pass), and `pre-commit run --all-files`.
 

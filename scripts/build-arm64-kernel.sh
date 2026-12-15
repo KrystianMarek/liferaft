@@ -235,6 +235,7 @@ docker run --rm \
       ./scripts/config --module CONFIG_BLK_DEV_SD
       ./scripts/config --module CONFIG_USB_XHCI_HCD
       ./scripts/config --module CONFIG_USB_XHCI_PCI
+      ./scripts/config --module CONFIG_USB_XHCI_PLATFORM
       ./scripts/config --module CONFIG_USB_STORAGE
       ./scripts/config --module CONFIG_USB_UAS
       ./scripts/config --module CONFIG_USB_HID
@@ -294,6 +295,7 @@ docker run --rm \
       "CONFIG_R8169=m" \
       "CONFIG_MLX5_CORE=m" \
       "CONFIG_MLX5_CORE_EN=y" \
+      "CONFIG_USB_XHCI_PLATFORM=m" \
       "CONFIG_DRM_SIMPLEDRM=y" \
       "CONFIG_SERIAL_AMBA_PL011_CONSOLE=y"; do
       if ! grep -q "^${opt}$" .config; then
@@ -333,8 +335,12 @@ docker run --rm \
     }
     modinfo -b "${OUT}/modules" -k "${KVER}" realtek >/dev/null
     modinfo -b "${OUT}/modules" -k "${KVER}" mlx5_core >/dev/null
+    modinfo -b "${OUT}/modules" -k "${KVER}" xhci_plat_hcd | grep -Fq "PNP0D15" || {
+      echo "ERROR: xhci_plat_hcd module missing ACPI PNP0D15 alias!" >&2
+      exit 1
+    }
     echo "  [OK] r8169 advertises PCI 10ec:8127 + rtl_nic/rtl8127a-1.fw"
-    echo "  [OK] realtek MDIO PHY & mlx5_core (ConnectX-7) modules verified"
+    echo "  [OK] realtek MDIO PHY, mlx5_core (ConnectX-7), and xhci_plat_hcd (ACPI PNP0D15) verified"
 
     ls -lh "${OUT}/vmlinuz.efi"
   '

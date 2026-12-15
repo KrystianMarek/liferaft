@@ -13,6 +13,12 @@ Timeline: `grep "^## \[" doc/log.md | head`.
 
 ---
 
+## [2026-12-15] progress | Fixed `liferaft-xhci-plat-hcd` (bundle & load `xhci_plat_hcd` for DGX Spark GB10 ACPI `PNP0D15` USB root hubs)
+
+- Live Phase 7 boot on physical NVIDIA DGX Spark GB10 (`spark-f65e`, `home-lab` `t14`) verified `6.18.68-liferaft-arm64` brought up `r8169` RTL8127A, dual `mlx5_core` CX-7 200GbE, `/dev/nvme0n1` (3.7 TiB), 20 CPUs, 132.3 GB RAM, ACPI/UEFI, and `kexecSupported=true` on the first try, and uncovered that all 12 GB10 USB root hubs are ACPI platform devices (`PNP0D15`) bound by `xhci_plat_hcd` rather than `xhci_pci`.
+- Pinned `CONFIG_USB_XHCI_PLATFORM=m` + `PNP0D15` `modinfo` check in `scripts/build-arm64-kernel.sh` and added `xhci_plat_hcd` to `BM_MODS` and `/sbin/init-modules.sh` in `scripts/build-uki.sh`.
+- Rebuilt `build/aarch64/liferaft-baremetal-dev.efi` (`37,378,048` B, `sha256: 001dc4a6...`) and `build/aarch64/liferaft-baremetal-prod.efi` (`36,525,056` B, `sha256: 51a9bba5...`); verified embedded `xhci-plat-hcd.ko` + `sbin/init-modules.sh`, `scripts/test-qemu-usb-preflight.sh aarch64` (PASS), `make verify INTENT=liferaft-xhci-plat-hcd` (R1 PASS), and `pre-commit run --all-files`.
+
 ## [2026-12-14] progress | Completed `liferaft-spark-arm64-uki` (DGX Spark GB10 generic `aarch64` `v6.18.68` LTS kernel, `r8169` RTL8127 + `rtl8127a-1.fw` & `mlx5_core`)
 
 - Implemented [doc/plans/2026-12-14-spark-arm64-uki.md](plans/2026-12-14-spark-arm64-uki.md) (`liferaft-spark-arm64-uki`):
