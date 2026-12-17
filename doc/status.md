@@ -26,9 +26,15 @@ Ready, not part of Phase 0:
 - `liferaft-boot-artifact-limit` (P2 task) — per-node runtime `max_artifact_bytes` override while keeping `DEFAULT_MAX_BOOT_ARTIFACT_BYTES = 512 MiB` globally.
 - `liferaft-net-mac-pin` (P2 task) — optional `LIFERAFT_NET_MAC` selector for deterministic multi-NIC static-IP/DHCP pinning.
 
-`bd status` on 2026-12-17: 67 issues, 10 open, 0 in progress, 2 blocked, 57 closed, 8 ready.
+`bd status` on 2026-12-17: 68 issues, 10 open, 0 in progress, 2 blocked, 58 closed, 8 ready.
 
 ## Done Recently
+
+- Fixed `liferaft-makedumpfile-180` (P1 bug discovered during live bare-metal ThinkPad T490s `6.18.65-talos` `sysrq c` crash drill with `home-lab` `t14`):
+  - Replaced Debian Trixie's `makedumpfile 1.7.6` (which predates Linux 6.12–6.18 upper-byte `page_type` / `PAGE_BUDDY_MAPCOUNT_VALUE=-268435456` filtering) with upstream `makedumpfile 1.8.0` built dynamically with `LINKTYPE=dynamic USEZSTD=on USELZO=on` in `tools/builder/Dockerfile` (`x86_64` and `aarch64`); QEMU `6.12.18-talos` Tier 2 dump size immediately dropped 2.7x (`294.5 MB` -> `108.8 MB`).
+  - Cached the Tier 1 `Tier1CrashResponse` (`crash_id`) on `CrashUploadController` so Tier 2 retries never duplicate `POST /v1/crashes` or VictoriaLogs batches, and added `UploadError` permanent-status classification (`400`/`401`/`403`/`404`/`413`/`415`/`422`) so retries stop immediately on permanent rejections (while killing/reaping `makedumpfile` cleanly).
+  - Kept `GET /v1/status` lightweight by omitting `vmcore_dmesg` and `vmcoreinfo` from `status.crash_report` while preserving them in full on `GET /v1/diagnostics/crash` and `GET /v1/crash`.
+  - Verified with `make verify INTENT=liferaft-makedumpfile-180` (R1 PASS), `make test-qemu-crash-generic ARCH=aarch64 CRASHKERNEL=256M` (PASS), `pre-commit run --all-files`, and rebuilt `build/x86_64/liferaft-baremetal-prod.efi` (`39,479,296` B, `sha256: 67d6a64b...`, embedded `makedumpfile 1.8.0` verified directly from `.initrd`) and `build/x86_64/liferaft-baremetal-dev.efi` (`40,299,008` B, `sha256: 718f4d1b...`).
 
 - Completed `liferaft-crash-upload` (all 4 children: `-context`, `-uki`, `-agent`, `-qemu-test`; plan: [2026-12-17-crash-upload-and-autonotify.md](plans/2026-12-17-crash-upload-and-autonotify.md)): implemented end-to-end two-tier crash capture and streaming upload to `liferaft-crash-analyzer` v0.1.1 within the `512M` `crashkernel` RAM budget:
   - Enriched `DefaultCrashContext` (`kernel_release`, `kernel_version`, and `/liferaft-boot-meta.json` `host`/`target`/`mac`) and added ESP crash-collector config keys (`LIFERAFT_NODE_NAME`, `LIFERAFT_CRASH_COLLECTOR_URL`, `/liferaft/crash-collector.token` secret file, `/liferaft/crash-collector-ca.crt`, `LIFERAFT_CRASH_UPLOAD_TIER2`, `LIFERAFT_CRASH_AUTO_REBOOT`, `LIFERAFT_CRASH_AUTO_REBOOT_DELAY_SECS`, `LIFERAFT_CRASH_MAX_HOLD_SECS`).

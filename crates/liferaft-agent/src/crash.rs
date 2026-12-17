@@ -99,11 +99,45 @@ impl CrashUploadStatus {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct UploadError {
+    pub(crate) message: String,
+    pub(crate) permanent: bool,
+}
+
+impl UploadError {
+    fn transient(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            permanent: false,
+        }
+    }
+
+    fn permanent(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            permanent: true,
+        }
+    }
+
+    fn from_http_status(method: &str, url: &str, code: u16, body: &str) -> Self {
+        Self {
+            message: format!("{method} {url} returned HTTP {code}: {body}"),
+            permanent: is_permanent_http_status(code),
+        }
+    }
+}
+
+pub(crate) fn is_permanent_http_status(code: u16) -> bool {
+    matches!(code, 400 | 401 | 403 | 404 | 413 | 415 | 422)
+}
+
 pub(crate) struct CrashUploadController {
     pub(crate) config: CrashCollectorConfig,
     pub(crate) in_flight: AtomicBool,
     pub(crate) bytes_sent: Arc<AtomicU64>,
     pub(crate) auto_reboot_cancelled: AtomicBool,
+    pub(crate) cached_tier1: Mutex<Option<Tier1CrashResponse>>,
     pub(crate) status: Mutex<CrashUploadStatus>,
 }
 
@@ -115,6 +149,7 @@ impl CrashUploadController {
             in_flight: AtomicBool::new(false),
             bytes_sent: Arc::new(AtomicU64::new(0)),
             auto_reboot_cancelled: AtomicBool::new(false),
+            cached_tier1: Mutex::new(None),
             status: Mutex::new(initial),
         }
     }
@@ -428,38 +463,47 @@ fn post_tier1_payload(
     base_url: &str,
     token: Option<&str>,
     payload: &Tier1CrashPayload,
-) -> Result<Tier1CrashResponse, String> {
+) -> Result<Tier1CrashResponse, UploadError> {
     let url = resolve_collector_endpoint(base_url, "/v1/crashes");
     let mut req = agent.post(&url).set("Content-Type", "application/json");
     if let Some(tok) = token {
         req = req.set("Authorization", &format!("Bearer {tok}"));
     }
-    let body = serde_json::to_string(payload)
-        .map_err(|e| format!("failed to serialize Tier 1 crash JSON: {e}"))?;
+    let body = serde_json::to_string(payload).map_err(|e| {
+        UploadError::permanent(format!("failed to serialize Tier 1 crash JSON: {e}"))
+    })?;
 
     let resp = match req.send_string(&body) {
         Ok(r) => r,
         Err(ureq::Error::Status(code, r)) => {
             let err_body = r.into_string().unwrap_or_default();
-            return Err(format!("POST {url} returned HTTP {code}: {err_body}"));
+            return Err(UploadError::from_http_status("POST", &url, code, &err_body));
         }
         Err(ureq::Error::Transport(t)) => {
-            return Err(format!("POST {url} transport error: {t}"));
+            return Err(UploadError::transient(format!(
+                "POST {url} transport error: {t}"
+            )));
         }
     };
 
     let status_code = resp.status();
     let resp_text = resp
         .into_string()
-        .map_err(|e| format!("failed to read Tier 1 response body: {e}"))?;
+        .map_err(|e| UploadError::transient(format!("failed to read Tier 1 response body: {e}")))?;
     if !(200..300).contains(&status_code) {
-        return Err(format!(
-            "POST {url} returned HTTP {status_code}: {resp_text}"
+        return Err(UploadError::from_http_status(
+            "POST",
+            &url,
+            status_code,
+            &resp_text,
         ));
     }
 
-    serde_json::from_str::<Tier1CrashResponse>(&resp_text)
-        .map_err(|e| format!("invalid Tier 1 response JSON from {url}: {e} (body={resp_text})"))
+    serde_json::from_str::<Tier1CrashResponse>(&resp_text).map_err(|e| {
+        UploadError::transient(format!(
+            "invalid Tier 1 response JSON from {url}: {e} (body={resp_text})"
+        ))
+    })
 }
 
 fn stream_tier2_reader_and_commit<R: Read>(
@@ -469,7 +513,7 @@ fn stream_tier2_reader_and_commit<R: Read>(
     tier1: &Tier1CrashResponse,
     reader: R,
     bytes_counter: Arc<AtomicU64>,
-) -> Result<(u64, String), String> {
+) -> Result<(u64, String), UploadError> {
     let upload_path = tier1
         .vmcore_upload_url
         .clone()
@@ -493,29 +537,41 @@ fn stream_tier2_reader_and_commit<R: Read>(
         Ok(r) => r,
         Err(ureq::Error::Status(code, r)) => {
             let err_body = r.into_string().unwrap_or_default();
-            return Err(format!("PUT {upload_url} returned HTTP {code}: {err_body}"));
+            return Err(UploadError::from_http_status(
+                "PUT",
+                &upload_url,
+                code,
+                &err_body,
+            ));
         }
         Err(ureq::Error::Transport(t)) => {
-            return Err(format!("PUT {upload_url} transport error: {t}"));
+            return Err(UploadError::transient(format!(
+                "PUT {upload_url} transport error: {t}"
+            )));
         }
     };
     let put_code = put_resp.status();
     if !(200..300).contains(&put_code) {
         let err_body = put_resp.into_string().unwrap_or_default();
-        return Err(format!(
-            "PUT {upload_url} returned HTTP {put_code}: {err_body}"
+        return Err(UploadError::from_http_status(
+            "PUT",
+            &upload_url,
+            put_code,
+            &err_body,
         ));
     }
 
     let (total_bytes, sha256_hex, prefix) = counting.finish();
     if total_bytes == 0 {
-        return Err("Tier 2 vmcore stream produced 0 bytes".to_string());
+        return Err(UploadError::transient(
+            "Tier 2 vmcore stream produced 0 bytes",
+        ));
     }
     if !is_makedumpfile_flattened_stream(&prefix) {
-        return Err(format!(
+        return Err(UploadError::permanent(format!(
             "Tier 2 stream did not start with makedumpfile flattened magic (got {:02x?})",
             &prefix[..prefix.len().min(16)]
-        ));
+        )));
     }
 
     let mut commit_req = agent
@@ -529,19 +585,27 @@ fn stream_tier2_reader_and_commit<R: Read>(
         Ok(r) => r,
         Err(ureq::Error::Status(code, r)) => {
             let err_body = r.into_string().unwrap_or_default();
-            return Err(format!(
-                "POST {commit_url} returned HTTP {code}: {err_body}"
+            return Err(UploadError::from_http_status(
+                "POST",
+                &commit_url,
+                code,
+                &err_body,
             ));
         }
         Err(ureq::Error::Transport(t)) => {
-            return Err(format!("POST {commit_url} transport error: {t}"));
+            return Err(UploadError::transient(format!(
+                "POST {commit_url} transport error: {t}"
+            )));
         }
     };
     let commit_code = commit_resp.status();
     if !(200..300).contains(&commit_code) {
         let err_body = commit_resp.into_string().unwrap_or_default();
-        return Err(format!(
-            "POST {commit_url} returned HTTP {commit_code}: {err_body}"
+        return Err(UploadError::from_http_status(
+            "POST",
+            &commit_url,
+            commit_code,
+            &err_body,
         ));
     }
 
@@ -555,9 +619,10 @@ fn stream_makedumpfile_tier2(
     tier1: &Tier1CrashResponse,
     vmcore_path: &Path,
     bytes_counter: Arc<AtomicU64>,
-) -> Result<(u64, String), String> {
-    let bin = find_makedumpfile_bin()
-        .ok_or_else(|| "makedumpfile binary not found for Tier 2 streaming".to_string())?;
+) -> Result<(u64, String), UploadError> {
+    let bin = find_makedumpfile_bin().ok_or_else(|| {
+        UploadError::permanent("makedumpfile binary not found for Tier 2 streaming")
+    })?;
 
     let mut child = Command::new(&bin)
         .args(["-d", "31", "-z", "-F"])
@@ -565,12 +630,17 @@ fn stream_makedumpfile_tier2(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("failed to spawn {} -d 31 -z -F: {e}", bin.display()))?;
+        .map_err(|e| {
+            UploadError::transient(format!(
+                "failed to spawn {} -d 31 -z -F: {e}",
+                bin.display()
+            ))
+        })?;
 
     let stdout = child
         .stdout
         .take()
-        .ok_or_else(|| "failed to capture makedumpfile stdout".to_string())?;
+        .ok_or_else(|| UploadError::transient("failed to capture makedumpfile stdout"))?;
     let mut stderr = child.stderr.take();
 
     // Drain stderr concurrently on a tiny thread so makedumpfile progress output never blocks its pipe.
@@ -585,35 +655,98 @@ fn stream_makedumpfile_tier2(
     let stream_res =
         stream_tier2_reader_and_commit(agent, base_url, token, tier1, stdout, bytes_counter);
 
-    let exit_status = child
-        .wait()
-        .map_err(|e| format!("failed waiting on makedumpfile child: {e}"))?;
+    if stream_res.is_err() {
+        let _ = child.kill();
+    }
+    let exit_status = child.wait().map_err(|e| {
+        UploadError::transient(format!("failed waiting on makedumpfile child: {e}"))
+    })?;
     let stderr_text = stderr_handle.join().unwrap_or_default();
 
-    if !exit_status.success() {
-        let detail = if stderr_text.is_empty() {
-            "no stderr".to_string()
-        } else {
-            stderr_text
-        };
-        return Err(format!(
-            "makedumpfile -d 31 -z -F exited with {exit_status}: {detail} (stream={stream_res:?})"
-        ));
+    match stream_res {
+        Err(mut err) if err.permanent => {
+            if !stderr_text.is_empty() {
+                err.message = format!("{} (makedumpfile stderr: {stderr_text})", err.message);
+            }
+            Err(err)
+        }
+        Err(err) => {
+            if !exit_status.success() {
+                let detail = if stderr_text.is_empty() {
+                    "no stderr"
+                } else {
+                    &stderr_text
+                };
+                Err(UploadError::transient(format!(
+                    "{} (makedumpfile -d 31 -z -F exited with {exit_status}: {detail})",
+                    err.message
+                )))
+            } else {
+                Err(err)
+            }
+        }
+        Ok(ok) => {
+            if !exit_status.success() {
+                let detail = if stderr_text.is_empty() {
+                    "no stderr"
+                } else {
+                    &stderr_text
+                };
+                Err(UploadError::transient(format!(
+                    "makedumpfile -d 31 -z -F exited with {exit_status}: {detail}"
+                )))
+            } else {
+                Ok(ok)
+            }
+        }
     }
-
-    stream_res
 }
 
 fn execute_single_upload_attempt(
     ctx: &AgentContext,
     pstore_dir: &Path,
     vmcore_path: &Path,
-) -> Result<(), String> {
+) -> Result<(), UploadError> {
+    let expect_tier2_override = None;
+    execute_single_upload_attempt_with(
+        ctx,
+        pstore_dir,
+        vmcore_path,
+        expect_tier2_override,
+        |tier2_agent, base_url, token, tier1_resp, counter| {
+            stream_makedumpfile_tier2(
+                tier2_agent,
+                base_url,
+                token,
+                tier1_resp,
+                vmcore_path,
+                counter,
+            )
+        },
+    )
+}
+
+fn execute_single_upload_attempt_with<F>(
+    ctx: &AgentContext,
+    pstore_dir: &Path,
+    vmcore_path: &Path,
+    expect_tier2_override: Option<bool>,
+    tier2_fn: F,
+) -> Result<(), UploadError>
+where
+    F: FnOnce(
+        &ureq::Agent,
+        &str,
+        Option<&str>,
+        &Tier1CrashResponse,
+        Arc<AtomicU64>,
+    ) -> Result<(u64, String), UploadError>,
+{
     let cfg = &ctx.crash_ctrl.config;
     let base_url = cfg
         .url
         .as_deref()
-        .ok_or_else(|| "LIFERAFT_CRASH_COLLECTOR_URL is not configured".to_string())?;
+        .ok_or_else(|| UploadError::permanent("LIFERAFT_CRASH_COLLECTOR_URL is not configured"))?;
 
     let (boot_mode, mac, report) = {
         let s = lock_or_recover(&ctx.status);
@@ -624,116 +757,147 @@ fn execute_single_upload_attempt(
         )
     };
     let is_crash_mode = boot_mode == "crash";
+    let vmcore_elf_valid = report.as_ref().map(|r| r.vmcore_elf_valid).unwrap_or(false);
+    let expect_tier2 = expect_tier2_override.unwrap_or_else(|| {
+        is_crash_mode && cfg.upload_tier2 && vmcore_elf_valid && find_makedumpfile_bin().is_some()
+    });
 
     ctx.crash_ctrl.bytes_sent.store(0, Ordering::Relaxed);
     ctx.crash_ctrl.update_status(&ctx.status, |st| {
-        st.state = "extracting".to_string();
         st.attempts = st.attempts.saturating_add(1);
         st.last_error = None;
-    });
-
-    let vmcore_elf_valid = report.as_ref().map(|r| r.vmcore_elf_valid).unwrap_or(false);
-    let vmcoreinfo = report
-        .as_ref()
-        .and_then(|r| r.vmcoreinfo.clone())
-        .or_else(|| {
-            if vmcore_elf_valid {
-                extract_vmcoreinfo_from_path(vmcore_path).ok().flatten()
-            } else {
-                None
-            }
-        })
-        .unwrap_or_default();
-
-    let dmesg_crashed = report
-        .as_ref()
-        .and_then(|r| r.vmcore_dmesg.clone())
-        .or_else(|| {
-            if vmcore_elf_valid {
-                extract_vmcore_dmesg(vmcore_path).ok()
-            } else {
-                None
-            }
-        })
-        .unwrap_or_default();
-
-    let dmesg_crash_kernel = collect_crash_kernel_dmesg();
-    let pstore_entries = read_pstore_entries(pstore_dir);
-    let pstore_names: Vec<String> = pstore_entries.iter().map(|e| e.name.clone()).collect();
-
-    if !is_crash_mode && pstore_entries.is_empty() {
-        return Err("not in crash mode and no /sys/fs/pstore entries to upload".to_string());
-    }
-
-    let expect_tier2 =
-        is_crash_mode && cfg.upload_tier2 && vmcore_elf_valid && find_makedumpfile_bin().is_some();
-
-    let crash_context =
-        build_enriched_crash_context(cfg, &boot_mode, mac.as_deref(), report.as_ref());
-
-    let tier1_payload = Tier1CrashPayload {
-        crash_context,
-        vmcoreinfo,
-        dmesg_crashed,
-        dmesg_crash_kernel,
-        pstore: pstore_entries,
-        expect_tier2,
-    };
-
-    ctx.crash_ctrl.update_status(&ctx.status, |st| {
-        st.state = "uploading-tier1".to_string();
         st.tier2_enabled = expect_tier2;
     });
 
-    let tier1_agent = build_collector_http_agent(
-        cfg.ca_cert_pem.as_deref(),
-        Duration::from_secs(TIER1_CONNECT_TIMEOUT_SECS),
-        Duration::from_secs(TIER1_READ_TIMEOUT_SECS),
-        Duration::from_secs(TIER1_WRITE_TIMEOUT_SECS),
-    )?;
-
-    let tier1_resp =
-        post_tier1_payload(&tier1_agent, base_url, cfg.token.as_deref(), &tier1_payload)?;
-
-    println!(
-        "[LIFERAFT] CRASH_TIER1_UPLOADED crash_id={} panic_type={} fingerprint={} recommended_action={} expect_tier2={}",
-        tier1_resp.crash_id,
-        tier1_resp.panic_type.as_deref().unwrap_or("unknown"),
-        tier1_resp.fingerprint.as_deref().unwrap_or("none"),
-        tier1_resp.recommended_action.as_deref().unwrap_or("none"),
-        expect_tier2
-    );
-
-    // Unlink harvested pstore files ONLY after confirmed 2xx Tier 1 upload.
-    let drained = if !pstore_names.is_empty() {
-        let removed = drain_harvested_pstore_entries(pstore_dir, &pstore_names);
-        if !removed.is_empty() {
-            println!(
-                "[LIFERAFT] CRASH_PSTORE_DRAINED count={} files={}",
-                removed.len(),
-                removed.join(",")
-            );
+    // Reuse cached Tier 1 response when retrying after a Tier 2 failure so we
+    // never duplicate crash records or VictoriaLogs batches on the collector.
+    let cached_tier1 = lock_or_recover(&ctx.crash_ctrl.cached_tier1).clone();
+    let tier1_resp = if let Some(existing) = cached_tier1 {
+        if !expect_tier2 {
+            ctx.crash_ctrl.update_status(&ctx.status, |st| {
+                st.state = "uploaded".to_string();
+            });
+            return Ok(());
         }
-        removed
+        println!(
+            "[LIFERAFT] CRASH_TIER2_RETRY crash_id={}",
+            existing.crash_id
+        );
+        ctx.crash_ctrl.update_status(&ctx.status, |st| {
+            st.state = "uploading-tier2".to_string();
+            st.tier2_bytes_sent = 0;
+        });
+        existing
     } else {
-        Vec::new()
-    };
+        ctx.crash_ctrl.update_status(&ctx.status, |st| {
+            st.state = "extracting".to_string();
+        });
 
-    ctx.crash_ctrl.update_status(&ctx.status, |st| {
-        st.crash_id = Some(tier1_resp.crash_id.clone());
-        st.fingerprint = tier1_resp.fingerprint.clone();
-        st.panic_type = tier1_resp.panic_type.clone();
-        st.recommended_action = tier1_resp.recommended_action.clone();
-        st.report_url = tier1_resp.report_url.clone();
-        st.victorialogs_shipped = tier1_resp.victorialogs_shipped;
-        st.tier1_sent = true;
-        st.pstore_drained = drained;
-        st.state = if expect_tier2 {
-            "uploading-tier2".to_string()
-        } else {
-            "uploaded".to_string()
+        let vmcoreinfo = report
+            .as_ref()
+            .and_then(|r| r.vmcoreinfo.clone())
+            .or_else(|| {
+                if vmcore_elf_valid {
+                    extract_vmcoreinfo_from_path(vmcore_path).ok().flatten()
+                } else {
+                    None
+                }
+            })
+            .unwrap_or_default();
+
+        let dmesg_crashed = report
+            .as_ref()
+            .and_then(|r| r.vmcore_dmesg.clone())
+            .or_else(|| {
+                if vmcore_elf_valid {
+                    extract_vmcore_dmesg(vmcore_path).ok()
+                } else {
+                    None
+                }
+            })
+            .unwrap_or_default();
+
+        let dmesg_crash_kernel = collect_crash_kernel_dmesg();
+        let pstore_entries = read_pstore_entries(pstore_dir);
+        let pstore_names: Vec<String> = pstore_entries.iter().map(|e| e.name.clone()).collect();
+
+        if !is_crash_mode && pstore_entries.is_empty() {
+            return Err(UploadError::permanent(
+                "not in crash mode and no /sys/fs/pstore entries to upload",
+            ));
+        }
+
+        let crash_context =
+            build_enriched_crash_context(cfg, &boot_mode, mac.as_deref(), report.as_ref());
+
+        let tier1_payload = Tier1CrashPayload {
+            crash_context,
+            vmcoreinfo,
+            dmesg_crashed,
+            dmesg_crash_kernel,
+            pstore: pstore_entries,
+            expect_tier2,
         };
-    });
+
+        ctx.crash_ctrl.update_status(&ctx.status, |st| {
+            st.state = "uploading-tier1".to_string();
+        });
+
+        let tier1_agent = build_collector_http_agent(
+            cfg.ca_cert_pem.as_deref(),
+            Duration::from_secs(TIER1_CONNECT_TIMEOUT_SECS),
+            Duration::from_secs(TIER1_READ_TIMEOUT_SECS),
+            Duration::from_secs(TIER1_WRITE_TIMEOUT_SECS),
+        )
+        .map_err(UploadError::permanent)?;
+
+        let resp =
+            post_tier1_payload(&tier1_agent, base_url, cfg.token.as_deref(), &tier1_payload)?;
+
+        *lock_or_recover(&ctx.crash_ctrl.cached_tier1) = Some(resp.clone());
+
+        println!(
+            "[LIFERAFT] CRASH_TIER1_UPLOADED crash_id={} panic_type={} fingerprint={} recommended_action={} expect_tier2={}",
+            resp.crash_id,
+            resp.panic_type.as_deref().unwrap_or("unknown"),
+            resp.fingerprint.as_deref().unwrap_or("none"),
+            resp.recommended_action.as_deref().unwrap_or("none"),
+            expect_tier2
+        );
+
+        // Unlink harvested pstore files ONLY after confirmed 2xx Tier 1 upload.
+        let drained = if !pstore_names.is_empty() {
+            let removed = drain_harvested_pstore_entries(pstore_dir, &pstore_names);
+            if !removed.is_empty() {
+                println!(
+                    "[LIFERAFT] CRASH_PSTORE_DRAINED count={} files={}",
+                    removed.len(),
+                    removed.join(",")
+                );
+            }
+            removed
+        } else {
+            Vec::new()
+        };
+
+        ctx.crash_ctrl.update_status(&ctx.status, |st| {
+            st.crash_id = Some(resp.crash_id.clone());
+            st.fingerprint = resp.fingerprint.clone();
+            st.panic_type = resp.panic_type.clone();
+            st.recommended_action = resp.recommended_action.clone();
+            st.report_url = resp.report_url.clone();
+            st.victorialogs_shipped = resp.victorialogs_shipped;
+            st.tier1_sent = true;
+            st.pstore_drained = drained;
+            st.state = if expect_tier2 {
+                "uploading-tier2".to_string()
+            } else {
+                "uploaded".to_string()
+            };
+        });
+
+        resp
+    };
 
     if expect_tier2 {
         let tier2_agent = build_collector_http_agent(
@@ -741,14 +905,14 @@ fn execute_single_upload_attempt(
             Duration::from_secs(TIER1_CONNECT_TIMEOUT_SECS),
             Duration::from_secs(TIER2_TIMEOUT_SECS),
             Duration::from_secs(TIER2_TIMEOUT_SECS),
-        )?;
+        )
+        .map_err(UploadError::permanent)?;
 
-        let (bytes_sent, sha256_hex) = stream_makedumpfile_tier2(
+        let (bytes_sent, sha256_hex) = tier2_fn(
             &tier2_agent,
             base_url,
             cfg.token.as_deref(),
             &tier1_resp,
-            vmcore_path,
             Arc::clone(&ctx.crash_ctrl.bytes_sent),
         )?;
 
@@ -832,6 +996,40 @@ fn maybe_run_auto_reboot(ctx: &AgentContext, upload_succeeded: bool, boot_start:
     }
 }
 
+fn run_upload_retry_loop<F>(ctx: &AgentContext, backoffs: &[u64], mut attempt_fn: F) -> bool
+where
+    F: FnMut() -> Result<(), UploadError>,
+{
+    for (idx, delay) in backoffs.iter().enumerate() {
+        match attempt_fn() {
+            Ok(()) => return true,
+            Err(err) => {
+                eprintln!(
+                    "[LIFERAFT] WARN CRASH_UPLOAD_ATTEMPT_FAILED attempt={} permanent={} err={}",
+                    idx + 1,
+                    err.permanent,
+                    err.message
+                );
+                let is_permanent = err.permanent;
+                ctx.crash_ctrl.update_status(&ctx.status, |st| {
+                    st.state = "failed".to_string();
+                    st.last_error = Some(err.message);
+                });
+                if is_permanent {
+                    eprintln!(
+                        "[LIFERAFT] WARN CRASH_UPLOAD_STOPPING_RETRIES reason=permanent-http-status"
+                    );
+                    return false;
+                }
+                if idx + 1 < backoffs.len() && *delay > 0 {
+                    thread::sleep(Duration::from_secs(*delay));
+                }
+            }
+        }
+    }
+    false
+}
+
 /// Spawn the background crash-mode uploader and bounded auto-reboot controller.
 pub(crate) fn spawn_crash_upload_and_autoreboot(ctx: AgentContext) {
     let boot_start = Instant::now();
@@ -875,31 +1073,13 @@ pub(crate) fn spawn_crash_upload_and_autoreboot(ctx: AgentContext) {
                     });
                 } else {
                     let backoffs = [2u64, 10, 30];
-                    for (idx, delay) in backoffs.iter().enumerate() {
-                        match execute_single_upload_attempt(
+                    succeeded = run_upload_retry_loop(&ctx, &backoffs, || {
+                        execute_single_upload_attempt(
                             &ctx,
                             Path::new("/sys/fs/pstore"),
                             Path::new("/proc/vmcore"),
-                        ) {
-                            Ok(()) => {
-                                succeeded = true;
-                                break;
-                            }
-                            Err(err) => {
-                                eprintln!(
-                                    "[LIFERAFT] WARN CRASH_UPLOAD_ATTEMPT_FAILED attempt={} err={err}",
-                                    idx + 1
-                                );
-                                ctx.crash_ctrl.update_status(&ctx.status, |st| {
-                                    st.state = "failed".to_string();
-                                    st.last_error = Some(err);
-                                });
-                                if idx + 1 < backoffs.len() {
-                                    thread::sleep(Duration::from_secs(*delay));
-                                }
-                            }
-                        }
-                    }
+                        )
+                    });
                 }
             }
 
@@ -939,10 +1119,13 @@ pub(crate) fn spawn_normal_pstore_harvest(ctx: AgentContext) {
                     Path::new("/sys/fs/pstore"),
                     Path::new("/proc/vmcore"),
                 ) {
-                    eprintln!("[LIFERAFT] WARN NORMAL_PSTORE_HARVEST_FAILED err={err}");
+                    eprintln!(
+                        "[LIFERAFT] WARN NORMAL_PSTORE_HARVEST_FAILED err={}",
+                        err.message
+                    );
                     ctx.crash_ctrl.update_status(&ctx.status, |st| {
                         st.state = "failed".to_string();
-                        st.last_error = Some(err);
+                        st.last_error = Some(err.message);
                     });
                 }
             }
@@ -1000,10 +1183,13 @@ pub(crate) fn trigger_manual_crash_upload(
                 Path::new("/sys/fs/pstore"),
                 Path::new("/proc/vmcore"),
             ) {
-                eprintln!("[LIFERAFT] WARN MANUAL_CRASH_UPLOAD_FAILED err={err}");
+                eprintln!(
+                    "[LIFERAFT] WARN MANUAL_CRASH_UPLOAD_FAILED err={}",
+                    err.message
+                );
                 ctx_bg.crash_ctrl.update_status(&ctx_bg.status, |st| {
                     st.state = "failed".to_string();
-                    st.last_error = Some(err);
+                    st.last_error = Some(err.message);
                 });
             }
             ctx_bg.crash_ctrl.in_flight.store(false, Ordering::SeqCst);
@@ -1221,5 +1407,263 @@ mod tests {
         assert_eq!(sent_bytes, fake_flat.len() as u64);
         assert_eq!(counter.load(Ordering::Relaxed), fake_flat.len() as u64);
         assert_eq!(sent_sha, expected_sha);
+    }
+
+    fn make_test_crash_context(base_url: String) -> AgentContext {
+        let report = CrashReport {
+            vmcore_present: true,
+            vmcore_bytes: 4096,
+            vmcore_elf_valid: true,
+            pstore_files: Vec::new(),
+            crash_context: Some(serde_json::json!({ "host": "thinkpad-t490s" })),
+            cmdline: "liferaft.mode=crash".to_string(),
+            dmesg_tail: vec!["crash kernel booted".to_string()],
+            vmcoreinfo: Some("OSRELEASE=6.18.65-talos\n".to_string()),
+            vmcore_dmesg: Some("[ 12.0] Kernel panic - sysrq\n".to_string()),
+        };
+        let cfg = CrashCollectorConfig {
+            url: Some(base_url),
+            token: Some("tok-123".to_string()),
+            upload_tier2: true,
+            ..CrashCollectorConfig::default()
+        };
+        let crash_ctrl = Arc::new(CrashUploadController::new(cfg));
+        let status = Arc::new(Mutex::new(crate::state::AgentStatus {
+            name: "liferaft-agent",
+            version: "0.1.0",
+            arch: "x86_64",
+            profile: "prod".to_string(),
+            boot_mode: "crash".to_string(),
+            booted_disk: None,
+            booted_esp: None,
+            boot_media: liferaft_core::esp::BootMediaStatus::CrashRecovery {
+                reason: "crash test".to_string(),
+            },
+            api_mode: "mtls".to_string(),
+            ssh_mode: "disabled".to_string(),
+            network: crate::state::NetworkStatus::default(),
+            ipxe_url: None,
+            state: "crash-recovery".to_string(),
+            boot: crate::boot::BootStatus::default(),
+            crash_report: Some(report),
+            crash_upload: Some(crash_ctrl.snapshot()),
+            preflight: None,
+        }));
+        let empty_cfg = liferaft_core::esp::EspBootstrapConfig::default();
+        let params = std::collections::HashMap::new();
+        AgentContext {
+            status,
+            boot_media: liferaft_core::esp::BootMediaStatus::CrashRecovery {
+                reason: "crash test".to_string(),
+            },
+            storage_policy: liferaft_core::storage::StoragePolicy::default(),
+            storage_lock: Arc::new(Mutex::new(())),
+            boot_cfg: crate::boot::BootRuntimeConfig::from_env(
+                "prod",
+                &empty_cfg,
+                &params,
+                Path::new("/none"),
+            ),
+            boot_ctrl: Arc::new(crate::state::BootController::new(
+                liferaft_core::boot_config::BootConfig::default(),
+                false,
+            )),
+            boot_in_flight: Arc::new(AtomicBool::new(false)),
+            preflight_cfg: liferaft_core::preflight::PreflightConfig::default(),
+            preflight_report: Arc::new(Mutex::new(None)),
+            crash_ctrl,
+        }
+    }
+
+    #[test]
+    fn unit_tier2_retry_reuses_cached_tier1_crash_id_without_duplicating_post() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = thread::spawn(move || {
+            let mut tier1_posts = 0u32;
+            let mut tier2_puts = 0u32;
+
+            // 1) Tier 1 POST /v1/crashes -> 201
+            let (mut s1, _) = listener.accept().unwrap();
+            let (line1, _, _) = read_http_request_raw(&mut s1);
+            assert!(line1.starts_with("POST /v1/crashes "), "{line1}");
+            tier1_posts += 1;
+            let t1_resp = serde_json::json!({
+                "crashId": "crash-dedup-1",
+                "status": "awaiting_vmcore",
+                "vmcoreUploadUrl": "/v1/crashes/crash-dedup-1/vmcore",
+                "vmcoreCommitUrl": "/v1/crashes/crash-dedup-1/vmcore/commit",
+                "recommendedAction": "reboot",
+                "victorialogsShipped": true
+            })
+            .to_string();
+            write!(
+                s1,
+                "HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                t1_resp.len(),
+                t1_resp
+            )
+            .unwrap();
+
+            // 2) First Tier 2 PUT -> transient 503
+            let (mut s2, _) = listener.accept().unwrap();
+            let (line2, _, _) = read_http_request_raw(&mut s2);
+            assert!(
+                line2.starts_with("PUT /v1/crashes/crash-dedup-1/vmcore "),
+                "{line2}"
+            );
+            tier2_puts += 1;
+            write!(
+                s2,
+                "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 5\r\nConnection: close\r\n\r\nretry"
+            )
+            .unwrap();
+
+            // 3) Retry MUST NOT re-POST /v1/crashes; goes straight to Tier 2 PUT -> 200
+            let (mut s3, _) = listener.accept().unwrap();
+            let (line3, _, _) = read_http_request_raw(&mut s3);
+            assert!(
+                line3.starts_with("PUT /v1/crashes/crash-dedup-1/vmcore "),
+                "expected Tier 2 PUT retry without re-posting Tier 1, got: {line3}"
+            );
+            tier2_puts += 1;
+            write!(
+                s3,
+                "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+            )
+            .unwrap();
+
+            // 4) Commit -> 202
+            let (mut s4, _) = listener.accept().unwrap();
+            let (line4, _, _) = read_http_request_raw(&mut s4);
+            assert!(
+                line4.starts_with("POST /v1/crashes/crash-dedup-1/vmcore/commit "),
+                "{line4}"
+            );
+            write!(
+                s4,
+                "HTTP/1.1 202 Accepted\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+            )
+            .unwrap();
+
+            (tier1_posts, tier2_puts)
+        });
+
+        let ctx = make_test_crash_context(format!("http://{addr}"));
+        let mut fake_flat = Vec::from(&MAKEDUMPFILE_FLATTENED_MAGIC[..]);
+        fake_flat.extend_from_slice(&[0x55u8; 256]);
+        let tmp_pstore = std::env::temp_dir().join("liferaft-nonexistent-pstore-dedup");
+        let tmp_vmcore = std::env::temp_dir().join("liferaft-nonexistent-vmcore-dedup");
+
+        let ok = run_upload_retry_loop(&ctx, &[0, 0, 0], || {
+            let payload = fake_flat.clone();
+            execute_single_upload_attempt_with(
+                &ctx,
+                &tmp_pstore,
+                &tmp_vmcore,
+                Some(true),
+                |agent, base_url, token, tier1, counter| {
+                    stream_tier2_reader_and_commit(
+                        agent,
+                        base_url,
+                        token,
+                        tier1,
+                        Cursor::new(payload),
+                        counter,
+                    )
+                },
+            )
+        });
+        assert!(ok, "retry after transient 503 should succeed");
+        let (t1_posts, t2_puts) = server.join().unwrap();
+        assert_eq!(t1_posts, 1, "Tier 1 must only be POSTed once");
+        assert_eq!(t2_puts, 2, "Tier 2 should have been retried once");
+        let snap = ctx.crash_ctrl.snapshot();
+        assert_eq!(snap.state, "uploaded");
+        assert_eq!(snap.crash_id.as_deref(), Some("crash-dedup-1"));
+        assert_eq!(snap.attempts, 2);
+    }
+
+    #[test]
+    fn unit_permanent_http_413_415_422_stops_retries_immediately() {
+        for status in [413u16, 415, 422] {
+            assert!(is_permanent_http_status(status));
+        }
+        assert!(!is_permanent_http_status(503));
+        assert!(!is_permanent_http_status(429));
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = thread::spawn(move || {
+            // Tier 1 POST -> 201
+            let (mut s1, _) = listener.accept().unwrap();
+            let (line1, _, _) = read_http_request_raw(&mut s1);
+            assert!(line1.starts_with("POST /v1/crashes "));
+            let t1_resp = serde_json::json!({
+                "crashId": "crash-413",
+                "status": "awaiting_vmcore",
+                "vmcoreUploadUrl": "/v1/crashes/crash-413/vmcore",
+                "vmcoreCommitUrl": "/v1/crashes/crash-413/vmcore/commit"
+            })
+            .to_string();
+            write!(
+                s1,
+                "HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                t1_resp.len(),
+                t1_resp
+            )
+            .unwrap();
+
+            // Tier 2 PUT -> permanent 413 Payload Too Large
+            let (mut s2, _) = listener.accept().unwrap();
+            let (line2, _, _) = read_http_request_raw(&mut s2);
+            assert!(line2.starts_with("PUT /v1/crashes/crash-413/vmcore "));
+            write!(
+                s2,
+                "HTTP/1.1 413 Payload Too Large\r\nContent-Length: 9\r\nConnection: close\r\n\r\ntoo large"
+            )
+            .unwrap();
+        });
+
+        let ctx = make_test_crash_context(format!("http://{addr}"));
+        let mut fake_flat = Vec::from(&MAKEDUMPFILE_FLATTENED_MAGIC[..]);
+        fake_flat.extend_from_slice(&[0x77u8; 128]);
+        let tmp_pstore = std::env::temp_dir().join("liferaft-nonexistent-pstore-413");
+        let tmp_vmcore = std::env::temp_dir().join("liferaft-nonexistent-vmcore-413");
+
+        let ok = run_upload_retry_loop(&ctx, &[0, 0, 0], || {
+            let payload = fake_flat.clone();
+            execute_single_upload_attempt_with(
+                &ctx,
+                &tmp_pstore,
+                &tmp_vmcore,
+                Some(true),
+                |agent, base_url, token, tier1, counter| {
+                    stream_tier2_reader_and_commit(
+                        agent,
+                        base_url,
+                        token,
+                        tier1,
+                        Cursor::new(payload),
+                        counter,
+                    )
+                },
+            )
+        });
+        server.join().unwrap();
+        assert!(!ok);
+        let snap = ctx.crash_ctrl.snapshot();
+        assert_eq!(snap.state, "failed");
+        assert_eq!(
+            snap.attempts, 1,
+            "permanent 413 must stop retries after 1 attempt"
+        );
+        assert!(snap
+            .last_error
+            .as_deref()
+            .unwrap_or("")
+            .contains("HTTP 413"));
     }
 }

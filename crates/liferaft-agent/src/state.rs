@@ -41,6 +41,18 @@ pub(crate) struct CrashReport {
     pub(crate) vmcore_dmesg: Option<String>,
 }
 
+impl CrashReport {
+    /// Return a lightweight copy for `GET /v1/status` without the multi-kilobyte
+    /// `vmcore_dmesg` and `vmcoreinfo` fields (which remain available in full on
+    /// `GET /v1/diagnostics/crash` and `GET /v1/crash`).
+    pub(crate) fn without_large_payloads(&self) -> Self {
+        let mut slim = self.clone();
+        slim.vmcoreinfo = None;
+        slim.vmcore_dmesg = None;
+        slim
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct NetworkStatus {

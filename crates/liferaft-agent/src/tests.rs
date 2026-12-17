@@ -2253,6 +2253,28 @@ fn crash_routes_diagnostics_and_boot_hold_cancel_auto_reboot() {
         role: ApiRole::BmcAutomation,
     }));
 
+    // GET /v1/status keeps crash_report metadata lightweight by omitting vmcore_dmesg and vmcoreinfo
+    let (code, body) = handle_http_request(
+        &HttpRequest {
+            method: "GET".to_string(),
+            path: "/v1/status".to_string(),
+            ..Default::default()
+        },
+        &ctx,
+        &ro_auth,
+    );
+    assert_eq!(code, "HTTP/1.1 200 OK");
+    let st_json: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(st_json["crash_report"]["vmcore_present"], true);
+    assert!(
+        st_json["crash_report"].get("vmcore_dmesg").is_none(),
+        "GET /v1/status must omit vmcore_dmesg to stay lightweight"
+    );
+    assert!(
+        st_json["crash_report"].get("vmcoreinfo").is_none(),
+        "GET /v1/status must omit vmcoreinfo to stay lightweight"
+    );
+
     // GET /v1/diagnostics/crash preserves CrashReport fields and adds vmcoreinfo, vmcore_dmesg, upload
     let (code, body) = handle_http_request(
         &HttpRequest {

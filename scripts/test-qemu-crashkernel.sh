@@ -240,6 +240,8 @@ print(f"  crash_context      = {json.dumps(ctx)}")
 print(f"  upload             = {json.dumps(upload)}")
 
 assert status.get("boot_mode") == "crash", f"expected boot_mode=crash, got {status}"
+assert "vmcore_dmesg" not in (status.get("crash_report") or {}), "GET /v1/status must omit vmcore_dmesg"
+assert "vmcoreinfo" not in (status.get("crash_report") or {}), "GET /v1/status must omit vmcoreinfo"
 assert (status.get("crash_upload") or {}).get("state") == "uploaded", f"expected status.crash_upload.state=uploaded, got {status.get('crash_upload')}"
 assert combined.get("bootMode") == "crash", f"expected /v1/crash bootMode=crash, got {combined}"
 assert (combined.get("upload") or {}).get("state") == "uploaded", "expected /v1/crash upload.state=uploaded"

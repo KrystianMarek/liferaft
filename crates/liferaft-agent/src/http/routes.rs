@@ -249,10 +249,13 @@ fn handle_get_capabilities(ctx: &AgentContext) -> (&'static str, String) {
 }
 
 fn handle_get_status(ctx: &AgentContext) -> (&'static str, String) {
-    let s = crate::state::lock_or_recover(&ctx.status);
+    let mut status = crate::state::lock_or_recover(&ctx.status).clone();
+    if let Some(ref report) = status.crash_report {
+        status.crash_report = Some(report.without_large_payloads());
+    }
     (
         "HTTP/1.1 200 OK",
-        serde_json::to_string_pretty(&*s).unwrap_or_else(|_| "{}".to_string()),
+        serde_json::to_string_pretty(&status).unwrap_or_else(|_| "{}".to_string()),
     )
 }
 

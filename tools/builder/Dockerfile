@@ -49,7 +49,7 @@ RUN set -eux; \
 
 RUN set -eux; \
     apt-get update; \
-    apt-get install -y --no-install-recommends squashfs-tools lvm2 e2fsprogs xfsprogs kexec-tools makedumpfile; \
+    apt-get install -y --no-install-recommends squashfs-tools lvm2 e2fsprogs xfsprogs kexec-tools; \
     rm -rf /var/lib/apt/lists/*
 
 # Full bare-metal kernels & drivers (NVMe, USB, wired/USB-C NICs, framebuffer)
@@ -90,5 +90,29 @@ RUN set -eux; \
       firmware-realtek; \
     test -f /lib/firmware/rtl_nic/rtl8127a-1.fw; \
     rm -rf /var/lib/apt/lists/*
+
+# Build upstream makedumpfile 1.8.0 from source (with zstd + lzo dynamic linking).
+# Debian Trixie ships 1.7.6, which predates Linux 6.12-6.18 upper-byte page_type
+# filtering (PAGE_BUDDY_MAPCOUNT_VALUE=-268435456) and fails to filter 6.18 vmcores.
+ARG MAKEDUMPFILE_VERSION=1.8.0
+RUN set -eux; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends \
+      libelf-dev \
+      libdw-dev \
+      zlib1g-dev \
+      libzstd-dev \
+      liblzo2-dev \
+      libbz2-dev; \
+    curl -fsSL "https://github.com/makedumpfile/makedumpfile/archive/refs/tags/${MAKEDUMPFILE_VERSION}.tar.gz" \
+      -o /tmp/makedumpfile.tar.gz; \
+    tar -xzf /tmp/makedumpfile.tar.gz -C /tmp; \
+    make -C "/tmp/makedumpfile-${MAKEDUMPFILE_VERSION}" -j"$(nproc)" LINKTYPE=dynamic USEZSTD=on USELZO=on; \
+    make -C "/tmp/makedumpfile-${MAKEDUMPFILE_VERSION}" install; \
+    strip /usr/sbin/makedumpfile; \
+    /usr/sbin/makedumpfile -v | grep -q "${MAKEDUMPFILE_VERSION}"; \
+    ldd /usr/sbin/makedumpfile | grep -q libzstd; \
+    ldd /usr/sbin/makedumpfile | grep -q liblzo2; \
+    rm -rf "/tmp/makedumpfile-${MAKEDUMPFILE_VERSION}" /tmp/makedumpfile.tar.gz /var/lib/apt/lists/*
 
 WORKDIR /workspace

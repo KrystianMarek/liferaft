@@ -13,6 +13,14 @@ Timeline: `grep "^## \[" doc/log.md | head`.
 
 ---
 
+## [2026-12-17] progress | Fixed `liferaft-makedumpfile-180` (`makedumpfile 1.8.0` for Linux 6.12–6.18, Tier 2 retry dedup & lightweight `/v1/status`)
+
+- Live bare-metal ThinkPad T490s (`192.168.10.28`, `6.18.65-talos`, 16 GiB RAM) `sysrq c` drill (`home-lab` `t14`) passed zero-wipe `liferaft-uki-upgrade`, 12 s crash-mode recovery, `vmcore_dmesg`/`vmcoreinfo` capture, Let's Encrypt HTTPS Tier 1 upload (`victorialogsShipped=true`), and bounded `max_hold_secs` auto-reboot back to `Ready`, while exposing that Debian Trixie's `makedumpfile 1.7.6` does not support Linux 6.12–6.18 `page_type` filtering (`PAGE_BUDDY_MAPCOUNT_VALUE=-268435456`), streaming 2.05 GiB at 17.9% into the 2 GiB ingress limit.
+- Built upstream `makedumpfile 1.8.0` (`LINKTYPE=dynamic USEZSTD=on USELZO=on`) from source in `tools/builder/Dockerfile` for both `x86_64` and `aarch64` (verified `makedumpfile -v` `1.8.0`, `zstd enabled`, `lzo enabled`).
+- Added `cached_tier1` on `CrashUploadController` and `UploadError` permanent HTTP status classification (`400`/`401`/`403`/`404`/`413`/`415`/`422`) in `crates/liferaft-agent/src/crash.rs` so Tier 2 retries reuse the existing `crash_id` without re-posting `/v1/crashes` and halt immediately on permanent rejections (plus unit tests).
+- Added `CrashReport::without_large_payloads()` in `crates/liferaft-agent/src/state.rs` so `GET /v1/status` omits `vmcore_dmesg` and `vmcoreinfo` while `GET /v1/diagnostics/crash` and `GET /v1/crash` retain them in full.
+- Verified with `make test-qemu-crash-generic ARCH=aarch64 CRASHKERNEL=256M` (PASS; Tier 2 stream on `6.12.18-talos` dropped 2.7x from `294,536,841` B to `108,791,961` B), `make verify INTENT=liferaft-makedumpfile-180` (R1 PASS), `pre-commit run --all-files`, and rebuilt `build/x86_64/liferaft-baremetal-prod.efi` (`39,479,296` B, `sha256: 67d6a64bc2cc4cba54b6551a529bad420898eb969d7019f0b6d59bbe393715ac`) and `build/x86_64/liferaft-baremetal-dev.efi` (`40,299,008` B, `sha256: 718f4d1b49845c9185301ca0c788cbe55088e9943d99eed732b78ba925f5bdce`).
+
 ## [2026-12-17] progress | Completed `liferaft-crash-upload` (two-tier crash uploader, `makedumpfile` in UKI, `vmcore-dmesg` API & bounded auto-reboot)
 
 - Implemented [doc/plans/2026-12-17-crash-upload-and-autonotify.md](plans/2026-12-17-crash-upload-and-autonotify.md) (`liferaft-crash-upload` + all 4 children `-context`, `-uki`, `-agent`, `-qemu-test`):
