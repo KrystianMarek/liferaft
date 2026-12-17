@@ -426,13 +426,65 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ApiErrorResponse'
-  /v1/diagnostics/crash:
+  /v1/crash:
     get:
-      summary: Crash-kernel diagnostic report when booted in crash-recovery mode
+      summary: Combined crash diagnostic report and collector upload status
       x-liferaft-role: readonly
       responses:
         '200':
-          description: CrashReport JSON
+          description: Crash report and CrashUploadStatus JSON
+          content:
+            application/json:
+              schema:
+                type: object
+        '404':
+          description: No crash report or upload status available
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiErrorResponse'
+  /v1/crash/upload:
+    post:
+      summary: Manually trigger or retry background two-tier crash upload to configured collector
+      x-liferaft-role: bmc-automation
+      responses:
+        '202':
+          description: Crash upload started in background
+          content:
+            application/json:
+              schema:
+                type: object
+        '403':
+          description: Insufficient role (bmc-automation or admin required)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiErrorResponse'
+        '404':
+          description: Node is not in crash recovery mode and /sys/fs/pstore is empty
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiErrorResponse'
+        '409':
+          description: A crash upload is already in progress
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiErrorResponse'
+        '422':
+          description: LIFERAFT_CRASH_COLLECTOR_URL is not configured
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiErrorResponse'
+  /v1/diagnostics/crash:
+    get:
+      summary: Crash-kernel diagnostic report (including vmcoreinfo, vmcore_dmesg, and upload status) when booted in crash-recovery mode
+      x-liferaft-role: readonly
+      responses:
+        '200':
+          description: CrashReport JSON with vmcoreinfo, vmcore_dmesg, and upload status
           content:
             application/json:
               schema:

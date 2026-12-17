@@ -1,7 +1,9 @@
 use crate::boot::{BootRuntimeConfig, BootStatus, CountdownControl};
+use crate::crash::{extract_vmcore_dmesg, CrashUploadController, CrashUploadStatus};
 use liferaft_core::boot_config::{
     BootConfig, BootTargetEntry, BootTargetMode, DEFAULT_AUTO_BOOT_TIMEOUT_SECS,
 };
+use liferaft_core::crash::extract_vmcoreinfo_from_path;
 use liferaft_core::esp::{write_esp_boot_config, BootMediaStatus, EspBootstrapConfig};
 use liferaft_core::preflight::{
     LiveNetworkSummary, PreflightConfig, PreflightReport, PreflightSummary,
@@ -33,6 +35,10 @@ pub(crate) struct CrashReport {
     pub(crate) crash_context: Option<serde_json::Value>,
     pub(crate) cmdline: String,
     pub(crate) dmesg_tail: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) vmcoreinfo: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) vmcore_dmesg: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -87,6 +93,8 @@ pub(crate) struct AgentStatus {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) crash_report: Option<CrashReport>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) crash_upload: Option<CrashUploadStatus>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) preflight: Option<PreflightSummary>,
 }
 
@@ -119,6 +127,7 @@ pub(crate) struct AgentContext {
     pub(crate) boot_in_flight: Arc<AtomicBool>,
     pub(crate) preflight_cfg: PreflightConfig,
     pub(crate) preflight_report: Arc<Mutex<Option<PreflightReport>>>,
+    pub(crate) crash_ctrl: Arc<CrashUploadController>,
 }
 
 pub(crate) fn synthesize_initial_boot_config(
@@ -334,6 +343,31 @@ pub(crate) fn collect_crash_report() -> CrashReport {
         })
         .unwrap_or_default();
 
+    let vmcoreinfo = if vmcore_elf_valid {
+        match extract_vmcoreinfo_from_path(vmcore_path) {
+            Ok(val) => val,
+            Err(err) => {
+                eprintln!("[LIFERAFT] WARN failed to parse VMCOREINFO from /proc/vmcore: {err}");
+                None
+            }
+        }
+    } else {
+        None
+    };
+
+    let vmcore_dmesg = if vmcore_elf_valid {
+        match extract_vmcore_dmesg(vmcore_path) {
+            Ok(text) if !text.is_empty() => Some(text),
+            Ok(_) => None,
+            Err(err) => {
+                eprintln!("[LIFERAFT] WARN failed to extract vmcore dmesg: {err}");
+                None
+            }
+        }
+    } else {
+        None
+    };
+
     CrashReport {
         vmcore_present,
         vmcore_bytes,
@@ -342,5 +376,7 @@ pub(crate) fn collect_crash_report() -> CrashReport {
         crash_context,
         cmdline,
         dmesg_tail,
+        vmcoreinfo,
+        vmcore_dmesg,
     }
 }

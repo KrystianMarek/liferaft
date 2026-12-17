@@ -1,6 +1,7 @@
 #[macro_use]
 mod console;
 mod boot;
+mod crash;
 mod http;
 mod installer;
 mod network;
@@ -15,11 +16,15 @@ mod tests;
 
 use boot::{BootRuntimeConfig, BootStatus};
 use console::{print_console_banner, render_hardware_discovery_summary, write_console};
+use crash::{
+    spawn_crash_upload_and_autoreboot, spawn_normal_pstore_harvest, CrashUploadController,
+};
 use http::auth::{resolve_api_auth_mode, ApiAuthMode};
 use http::start_status_server;
 use installer::{log_preflight_blocked, run_usb_installer, UsbInstallerGuard};
 use liferaft_core::boot_config::BootTargetMode;
 use liferaft_core::bootstrap::DEFAULT_ESP_SIZE_MIB;
+use liferaft_core::crash::CrashCollectorConfig;
 use liferaft_core::esp::{
     detect_boot_media_status_with_retry, detect_booted_esp_with_retry, read_esp_bootstrap_config,
     BootMediaStatus, EspBootstrapConfig,
@@ -72,7 +77,7 @@ fn load_esp_bootstrap_config(crash_mode: bool, boot_media: &BootMediaStatus) -> 
                         .map(|w| w.ssid.as_str())
                         .or_else(|| cfg.raw_wpa_supplicant_conf.as_ref().map(|_| "custom-wpa"));
                     println!(
-                        "[LIFERAFT] ESP_CONFIG_LOADED part={} matched_by={} transport={} sector_size={} usb={} ipxe_override={} wait_override={} keys={} wifi_ssid={}",
+                        "[LIFERAFT] ESP_CONFIG_LOADED part={} matched_by={} transport={} sector_size={} usb={} ipxe_override={} wait_override={} keys={} wifi_ssid={} crash_collector_configured={}",
                         esp.part_path.display(),
                         esp.matched_by,
                         esp.transport.as_str(),
@@ -82,6 +87,7 @@ fn load_esp_bootstrap_config(crash_mode: bool, boot_media: &BootMediaStatus) -> 
                         cfg.wait.map(|w| if w { "1" } else { "0" }).unwrap_or("none"),
                         cfg.authorized_keys.is_some(),
                         wifi_label.unwrap_or("none"),
+                        cfg.crash_collector_url.is_some(),
                     );
                     Some(cfg)
                 }
@@ -315,15 +321,21 @@ fn main() {
         "disabled".to_string()
     };
 
+    let crash_collector_cfg = CrashCollectorConfig::from_esp_and_cmdline(&esp_cfg, &params);
+    let crash_ctrl = Arc::new(CrashUploadController::new(crash_collector_cfg));
+
     let crash_report = if crash_mode {
         let report = collect_crash_report();
         println!(
-            "[LIFERAFT] CRASH_MODE_DETECTED vmcore_present={} vmcore_bytes={} vmcore_elf_valid={} pstore_count={} context_present={}",
+            "[LIFERAFT] CRASH_MODE_DETECTED vmcore_present={} vmcore_bytes={} vmcore_elf_valid={} vmcoreinfo_present={} vmcore_dmesg_bytes={} pstore_count={} context_present={} collector_configured={}",
             report.vmcore_present,
             report.vmcore_bytes,
             report.vmcore_elf_valid,
+            report.vmcoreinfo.is_some(),
+            report.vmcore_dmesg.as_ref().map_or(0, String::len),
             report.pstore_files.len(),
-            report.crash_context.is_some()
+            report.crash_context.is_some(),
+            crash_ctrl.config.is_configured(),
         );
         Some(report)
     } else {
@@ -358,6 +370,11 @@ fn main() {
         state: initial_state,
         boot: BootStatus::default(),
         crash_report,
+        crash_upload: if crash_mode {
+            Some(crash_ctrl.snapshot())
+        } else {
+            None
+        },
         preflight: initial_preflight.as_ref().map(PreflightReport::summary),
     }));
 
@@ -383,6 +400,7 @@ fn main() {
         boot_in_flight: Arc::new(AtomicBool::new(false)),
         preflight_cfg,
         preflight_report: Arc::new(Mutex::new(initial_preflight.clone())),
+        crash_ctrl,
     };
 
     print_console_banner(&ctx.status);
@@ -408,9 +426,13 @@ fn main() {
 
     if crash_mode {
         println!("[LIFERAFT] CRASH_RECOVERY_READY addr=0.0.0.0:8443");
-    } else if !is_usb_bootstrap {
-        let mac = detect_primary_mac().unwrap_or_else(|| "52:54:00:12:34:56".to_string());
-        spawn_startup_boot_sequence(mac, ctx);
+        spawn_crash_upload_and_autoreboot(ctx);
+    } else {
+        spawn_normal_pstore_harvest(ctx.clone());
+        if !is_usb_bootstrap {
+            let mac = detect_primary_mac().unwrap_or_else(|| "52:54:00:12:34:56".to_string());
+            spawn_startup_boot_sequence(mac, ctx);
+        }
     }
 
     println!("[LIFERAFT] CONTROL_LOOP_ACTIVE (awaiting SSH/HTTP)");

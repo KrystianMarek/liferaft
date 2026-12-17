@@ -3,6 +3,7 @@ use crate::boot::{
     ResolvedKexecPlan, StageBootContext, StageBootTargetRequest,
 };
 use crate::console::write_console;
+use crate::crash::{trigger_manual_crash_upload, CrashUploadStatus};
 use crate::http::auth::{authorize_request, request_wants_storage_commit, RequestAuth};
 use crate::http::parser::{
     parse_storage_apply_intent, HttpRequest, MAX_CONCURRENT_API_CONNS, MAX_HTTP_BODY_BYTES,
@@ -12,7 +13,7 @@ use crate::network::detect_primary_mac;
 use crate::orchestrator::run_boot_plan;
 use crate::state::{
     parse_power_reset_action, persist_boot_config_live, trigger_power_reset, AgentContext,
-    AgentStatus, BootController,
+    AgentStatus, BootController, CrashReport,
 };
 use crate::uki_upgrade::{
     uki_rollback_live, uki_upgrade_live, UkiRollbackRequest, UkiUpgradeRequest,
@@ -108,6 +109,7 @@ pub(crate) fn build_capabilities_response(status: &AgentStatus) -> serde_json::V
             "ukiUpgrade": true,
             "hardwareDiscovery": true,
             "usbPreflight": true,
+            "crashUpload": true,
             "typedErrors": true,
         },
         "endpoints": [
@@ -119,6 +121,8 @@ pub(crate) fn build_capabilities_response(status: &AgentStatus) -> serde_json::V
             { "method": "PUT", "path": "/v1/boot/config", "role": "admin" },
             { "method": "GET", "path": "/v1/boot/targets", "role": "readonly" },
             { "method": "POST", "path": "/v1/boot/hold", "role": "bmc-automation" },
+            { "method": "GET", "path": "/v1/crash", "role": "readonly" },
+            { "method": "POST", "path": "/v1/crash/upload", "role": "bmc-automation" },
             { "method": "GET", "path": "/v1/diagnostics/crash", "role": "readonly" },
             { "method": "GET", "path": "/v1/diagnostics/hardware", "role": "readonly" },
             { "method": "GET", "path": "/v1/storage/inspect", "role": "readonly" },
@@ -252,17 +256,59 @@ fn handle_get_status(ctx: &AgentContext) -> (&'static str, String) {
     )
 }
 
+#[derive(Serialize)]
+struct CrashDiagnosticsResponse<'a> {
+    #[serde(flatten)]
+    report: &'a CrashReport,
+    upload: CrashUploadStatus,
+}
+
 fn handle_get_crash_diagnostics(ctx: &AgentContext) -> (&'static str, String) {
     let s = crate::state::lock_or_recover(&ctx.status);
     match &s.crash_report {
-        Some(report) => (
-            "HTTP/1.1 200 OK",
-            serde_json::to_string_pretty(report).unwrap_or_else(|_| "{}".to_string()),
-        ),
+        Some(report) => {
+            let payload = CrashDiagnosticsResponse {
+                report,
+                upload: ctx.crash_ctrl.snapshot(),
+            };
+            (
+                "HTTP/1.1 200 OK",
+                serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_string()),
+            )
+        }
         None => (
             "HTTP/1.1 404 Not Found",
             api_error("not_found", "node is not in crash recovery mode"),
         ),
+    }
+}
+
+fn handle_get_crash(ctx: &AgentContext) -> (&'static str, String) {
+    let s = crate::state::lock_or_recover(&ctx.status);
+    if s.crash_report.is_none() && s.crash_upload.is_none() {
+        return (
+            "HTTP/1.1 404 Not Found",
+            api_error("not_found", "no crash report or upload status available"),
+        );
+    }
+    let payload = serde_json::json!({
+        "bootMode": s.boot_mode,
+        "report": s.crash_report,
+        "upload": ctx.crash_ctrl.snapshot(),
+    });
+    (
+        "HTTP/1.1 200 OK",
+        serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_string()),
+    )
+}
+
+fn handle_post_crash_upload(ctx: &AgentContext) -> (&'static str, String) {
+    match trigger_manual_crash_upload(ctx) {
+        Ok(snapshot) => (
+            "HTTP/1.1 202 Accepted",
+            serde_json::to_string_pretty(&snapshot).unwrap_or_else(|_| "{}".to_string()),
+        ),
+        Err((status_line, code, msg)) => (status_line, api_error(code, msg)),
     }
 }
 
@@ -400,16 +446,23 @@ fn handle_get_boot_targets(ctx: &AgentContext) -> (&'static str, String) {
 
 fn handle_post_boot_hold(ctx: &AgentContext) -> (&'static str, String) {
     let cancelled = ctx.boot_ctrl.countdown.cancel();
+    let cancelled_crash_auto_reboot = ctx.crash_ctrl.cancel_auto_reboot();
     let boot_snapshot = {
         let mut s = crate::state::lock_or_recover(&ctx.status);
         s.state = "held".to_string();
         s.boot.mark_held();
+        if s.boot_mode == "crash" || s.crash_upload.is_some() {
+            s.crash_upload = Some(ctx.crash_ctrl.snapshot());
+        }
         s.boot.clone()
     };
-    println!("[LIFERAFT] BOOT_HELD cancelled_countdown={cancelled}");
+    println!(
+        "[LIFERAFT] BOOT_HELD cancelled_countdown={cancelled} cancelled_crash_auto_reboot={cancelled_crash_auto_reboot}"
+    );
     let resp = serde_json::json!({
         "status": "held",
         "cancelledCountdown": cancelled,
+        "cancelledCrashAutoReboot": cancelled_crash_auto_reboot,
         "boot": boot_snapshot,
     });
     (
@@ -662,6 +715,8 @@ pub(crate) fn handle_http_request(
         ("GET", "/v1/healthz") => handle_get_healthz(ctx),
         ("GET", "/v1/capabilities") => handle_get_capabilities(ctx),
         ("GET", "/") | ("GET", "/v1/status") => handle_get_status(ctx),
+        ("GET", "/v1/crash") => handle_get_crash(ctx),
+        ("POST", "/v1/crash/upload") => handle_post_crash_upload(ctx),
         ("GET", "/v1/diagnostics/crash") => handle_get_crash_diagnostics(ctx),
         ("GET", "/v1/diagnostics/hardware") => handle_get_hardware_diagnostics(ctx),
         ("GET", "/v1/storage/inspect") => handle_storage_inspect(),

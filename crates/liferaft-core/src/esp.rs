@@ -169,7 +169,7 @@ impl std::fmt::Debug for EspTlsMaterials {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct EspBootstrapConfig {
     pub ipxe_url: Option<String>,
     pub wait: Option<bool>,
@@ -198,8 +198,51 @@ pub struct EspBootstrapConfig {
     pub usb_preflight_net: Option<bool>,
     pub preflight_probe_url: Option<String>,
     pub mmc_bootstrap: Option<bool>,
+    pub node_name: Option<String>,
+    pub crash_collector_url: Option<String>,
+    pub crash_collector_token: Option<String>,
+    pub crash_collector_ca_cert: Option<String>,
+    pub crash_collector_ca_pem: Option<String>,
+    pub crash_upload_tier2: Option<bool>,
+    pub crash_auto_reboot: Option<crate::crash::CrashAutoRebootPolicy>,
+    pub crash_auto_reboot_delay_secs: Option<u64>,
+    pub crash_max_hold_secs: Option<u64>,
     pub boot_config: Option<crate::boot_config::BootConfig>,
     pub tls: EspTlsMaterials,
+}
+
+impl std::fmt::Debug for EspBootstrapConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EspBootstrapConfig")
+            .field("ipxe_url", &self.ipxe_url)
+            .field("wait", &self.wait)
+            .field("static_ip", &self.static_ip)
+            .field("gateway", &self.gateway)
+            .field("dns", &self.dns)
+            .field("ntp_servers", &self.ntp_servers)
+            .field("authorized_keys_present", &self.authorized_keys.is_some())
+            .field("wifi", &self.wifi)
+            .field("node_name", &self.node_name)
+            .field("crash_collector_url", &self.crash_collector_url)
+            .field(
+                "crash_collector_token",
+                &self.crash_collector_token.as_ref().map(|_| "<redacted>"),
+            )
+            .field("crash_collector_ca_cert", &self.crash_collector_ca_cert)
+            .field(
+                "crash_collector_ca_pem_present",
+                &self.crash_collector_ca_pem.is_some(),
+            )
+            .field("crash_upload_tier2", &self.crash_upload_tier2)
+            .field("crash_auto_reboot", &self.crash_auto_reboot)
+            .field(
+                "crash_auto_reboot_delay_secs",
+                &self.crash_auto_reboot_delay_secs,
+            )
+            .field("crash_max_hold_secs", &self.crash_max_hold_secs)
+            .field("tls", &self.tls)
+            .finish()
+    }
 }
 
 /// Classify a block device's transport bus from its canonical `/sys/block/<name>`
@@ -665,6 +708,31 @@ pub fn parse_config_env(raw: &str) -> EspBootstrapConfig {
             "LIFERAFT_MMC_BOOTSTRAP" => {
                 cfg.mmc_bootstrap = Some(val == "1" || val.eq_ignore_ascii_case("true"));
             }
+            "LIFERAFT_NODE_NAME" => cfg.node_name = Some(val),
+            "LIFERAFT_CRASH_COLLECTOR_URL" => {
+                cfg.crash_collector_url = Some(val.trim_end_matches('/').to_string());
+            }
+            "LIFERAFT_CRASH_COLLECTOR_TOKEN" => cfg.crash_collector_token = Some(val),
+            "LIFERAFT_CRASH_COLLECTOR_CA_CERT" => cfg.crash_collector_ca_cert = Some(val),
+            "LIFERAFT_CRASH_UPLOAD_TIER2" => {
+                cfg.crash_upload_tier2 = Some(val == "1" || val.eq_ignore_ascii_case("true"));
+            }
+            "LIFERAFT_CRASH_AUTO_REBOOT" => {
+                if let Some(policy) = crate::crash::CrashAutoRebootPolicy::parse(&val) {
+                    cfg.crash_auto_reboot = Some(policy);
+                }
+            }
+            "LIFERAFT_CRASH_AUTO_REBOOT_DELAY_SECS" => {
+                if let Ok(secs) = val.parse::<u64>() {
+                    cfg.crash_auto_reboot_delay_secs =
+                        Some(secs.min(crate::crash::MAX_CRASH_AUTO_REBOOT_DELAY_SECS));
+                }
+            }
+            "LIFERAFT_CRASH_MAX_HOLD_SECS" => {
+                if let Ok(secs) = val.parse::<u64>() {
+                    cfg.crash_max_hold_secs = Some(secs);
+                }
+            }
             _ => {}
         }
     }
@@ -840,12 +908,52 @@ pub fn read_esp_bootstrap_config(
                     .filter(|s| !s.trim().is_empty())
             });
 
+    load_crash_collector_files_from_esp_root(mount_point, &mut cfg);
+
     if let Ok(Some(bc)) = crate::boot_config::read_boot_config_from_esp_root(mount_point) {
         cfg.boot_config = Some(bc);
     }
 
     let _ = unmount_path(mount_point);
     Ok(cfg)
+}
+
+/// Resolve optional secret/CA files for the crash collector from an ESP root:
+/// - `/liferaft/crash-collector.token` (overrides `LIFERAFT_CRASH_COLLECTOR_TOKEN` so secrets stay out of `config.env`)
+/// - `LIFERAFT_CRASH_COLLECTOR_CA_CERT` (inline PEM or ESP-relative/absolute path like `/liferaft/pki/ca.crt`),
+///   falling back to `/liferaft/crash-collector-ca.crt` if present.
+pub fn load_crash_collector_files_from_esp_root(esp_root: &Path, cfg: &mut EspBootstrapConfig) {
+    let liferaft_dir = esp_root.join("liferaft");
+    if let Ok(tok) = std::fs::read_to_string(liferaft_dir.join("crash-collector.token")) {
+        let trimmed = tok.trim();
+        if !trimmed.is_empty() {
+            cfg.crash_collector_token = Some(trimmed.to_string());
+        }
+    }
+
+    if let Some(ref spec) = cfg.crash_collector_ca_cert {
+        let trimmed = spec.trim();
+        if trimmed.contains("-----BEGIN CERTIFICATE-----") {
+            cfg.crash_collector_ca_pem = Some(trimmed.to_string());
+        } else if !trimmed.is_empty() {
+            let rel = trimmed.trim_start_matches('/');
+            if !rel.contains("..") {
+                let candidate = esp_root.join(rel);
+                let alt = liferaft_dir.join(rel);
+                let pem = std::fs::read_to_string(&candidate)
+                    .ok()
+                    .or_else(|| std::fs::read_to_string(&alt).ok())
+                    .filter(|s| !s.trim().is_empty());
+                if pem.is_some() {
+                    cfg.crash_collector_ca_pem = pem;
+                }
+            }
+        }
+    } else if let Ok(pem) = std::fs::read_to_string(liferaft_dir.join("crash-collector-ca.crt")) {
+        if !pem.trim().is_empty() {
+            cfg.crash_collector_ca_pem = Some(pem);
+        }
+    }
 }
 
 /// Read the `liferaft*.efi` UKI bytes from the local GPT ESP (mounting read-only
@@ -1148,6 +1256,68 @@ IGNORED_KEY=foo
             Some("http://192.0.2.10:7080/auto.ipxe")
         );
         assert_eq!(cfg.mmc_bootstrap, Some(true));
+    }
+
+    #[test]
+    fn parses_crash_collector_config_and_esp_secret_token_override() {
+        let raw = r#"
+LIFERAFT_NODE_NAME=thinkpad-t490s
+LIFERAFT_CRASH_COLLECTOR_URL="https://liferaft-crash-analyzer.gocy.org/"
+LIFERAFT_CRASH_COLLECTOR_TOKEN=from-config-env
+LIFERAFT_CRASH_COLLECTOR_CA_CERT=/liferaft/pki/ca.crt
+LIFERAFT_CRASH_UPLOAD_TIER2=1
+LIFERAFT_CRASH_AUTO_REBOOT=on-success
+LIFERAFT_CRASH_AUTO_REBOOT_DELAY_SECS=45
+LIFERAFT_CRASH_MAX_HOLD_SECS=900
+"#;
+        let mut cfg = parse_config_env(raw);
+        assert_eq!(cfg.node_name.as_deref(), Some("thinkpad-t490s"));
+        assert_eq!(
+            cfg.crash_collector_url.as_deref(),
+            Some("https://liferaft-crash-analyzer.gocy.org")
+        );
+        assert_eq!(
+            cfg.crash_collector_token.as_deref(),
+            Some("from-config-env")
+        );
+        assert_eq!(cfg.crash_upload_tier2, Some(true));
+        assert_eq!(
+            cfg.crash_auto_reboot,
+            Some(crate::crash::CrashAutoRebootPolicy::OnSuccess)
+        );
+        assert_eq!(cfg.crash_auto_reboot_delay_secs, Some(45));
+        assert_eq!(cfg.crash_max_hold_secs, Some(900));
+
+        // Token file /liferaft/crash-collector.token overrides config.env and CA file resolves from ESP root.
+        let esp_root =
+            std::env::temp_dir().join(format!("liferaft-esp-crash-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&esp_root);
+        std::fs::create_dir_all(esp_root.join("liferaft/pki")).unwrap();
+        std::fs::write(
+            esp_root.join("liferaft/crash-collector.token"),
+            "token-from-secret-file\n",
+        )
+        .unwrap();
+        std::fs::write(
+            esp_root.join("liferaft/pki/ca.crt"),
+            "-----BEGIN CERTIFICATE-----\nTEST\n-----END CERTIFICATE-----\n",
+        )
+        .unwrap();
+
+        load_crash_collector_files_from_esp_root(&esp_root, &mut cfg);
+        assert_eq!(
+            cfg.crash_collector_token.as_deref(),
+            Some("token-from-secret-file")
+        );
+        assert!(cfg
+            .crash_collector_ca_pem
+            .as_deref()
+            .unwrap()
+            .contains("BEGIN CERTIFICATE"));
+        let dbg = format!("{cfg:?}");
+        assert!(!dbg.contains("token-from-secret-file"));
+        assert!(dbg.contains("<redacted>"));
+        let _ = std::fs::remove_dir_all(&esp_root);
     }
 
     #[test]

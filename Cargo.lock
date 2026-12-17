@@ -285,13 +285,16 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yaml_ng",
+ "sha2",
  "ureq",
+ "webpki-roots 0.26.11",
 ]
 
 [[package]]
 name = "liferaft-core"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "crc32fast",
  "flate2",
  "libc",

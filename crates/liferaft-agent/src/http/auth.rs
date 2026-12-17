@@ -115,6 +115,7 @@ pub(crate) fn required_role_for_route(
         | ("GET", "/v1/boot/status")
         | ("GET", "/v1/boot/config")
         | ("GET", "/v1/boot/targets")
+        | ("GET", "/v1/crash")
         | ("GET", "/v1/diagnostics/crash")
         | ("GET", "/v1/diagnostics/hardware")
         | ("GET", "/v1/storage/inspect")
@@ -129,9 +130,10 @@ pub(crate) fn required_role_for_route(
                 Ok(ApiRole::ReadOnly)
             }
         }
-        ("POST", "/v1/boot/kexec") | ("POST", "/v1/boot/hold") | ("POST", "/v1/power/reset") => {
-            Ok(ApiRole::BmcAutomation)
-        }
+        ("POST", "/v1/boot/kexec")
+        | ("POST", "/v1/boot/hold")
+        | ("POST", "/v1/crash/upload")
+        | ("POST", "/v1/power/reset") => Ok(ApiRole::BmcAutomation),
         (
             _,
             "/"
@@ -142,7 +144,10 @@ pub(crate) fn required_role_for_route(
             | "/v1/boot/config"
             | "/v1/boot/targets"
             | "/v1/boot/hold"
+            | "/v1/crash"
+            | "/v1/crash/upload"
             | "/v1/diagnostics/crash"
+            | "/v1/diagnostics/hardware"
             | "/v1/storage/inspect"
             | "/v1/storage/plan"
             | "/v1/storage/apply"

@@ -3,6 +3,7 @@ use crate::console::{
     render_console_banner, render_hardware_discovery_summary, render_usb_installer_screen,
     UsbInstallerScreenInfo,
 };
+use crate::crash::CrashUploadController;
 use crate::http::auth::{required_role_for_route, resolve_api_auth_mode, ApiAuthMode, RequestAuth};
 use crate::http::parser::{
     read_http_request, HttpRequest, MAX_CONCURRENT_API_CONNS, MAX_HTTP_BODY_BYTES,
@@ -19,10 +20,11 @@ use crate::network::{
 };
 use crate::state::{
     parse_power_reset_action, synthesize_initial_boot_config, AgentContext, AgentStatus,
-    BootController, NetworkStatus,
+    BootController, CrashReport, NetworkStatus,
 };
 use crate::tls::{self, ApiRole, ClientIdentity};
 use liferaft_core::boot_config::{BootConfig, BootTargetEntry, BootTargetMode};
+use liferaft_core::crash::{CrashAutoRebootPolicy, CrashCollectorConfig};
 use liferaft_core::esp::{BootMediaStatus, BootedEsp, DiskTransport, EspBootstrapConfig};
 use liferaft_core::preflight::{PreflightConfig, UsbBootMode};
 use liferaft_core::storage::{
@@ -384,6 +386,7 @@ fn prod_fails_closed_without_pki_and_mtls_enforces_rbac_and_strict_routes() {
         state: "ready".to_string(),
         boot: BootStatus::default(),
         crash_report: None,
+        crash_upload: None,
         preflight: None,
     }));
     let boot_media = BootMediaStatus::Unknown {
@@ -404,6 +407,7 @@ fn prod_fails_closed_without_pki_and_mtls_enforces_rbac_and_strict_routes() {
         boot_in_flight: Arc::clone(&boot_in_flight),
         preflight_cfg: PreflightConfig::default(),
         preflight_report: Arc::new(Mutex::new(None)),
+        crash_ctrl: Arc::new(CrashUploadController::new(CrashCollectorConfig::default())),
     };
     let dev_ro_auth = RequestAuth::DevHttp {
         allow_insecure_writes: false,
@@ -706,6 +710,7 @@ fn usb_installer_and_internal_esp_console_screens_are_distinct() {
         state: "ready".to_string(),
         boot: BootStatus::default(),
         crash_report: None,
+        crash_upload: None,
         preflight: None,
     };
     let internal_banner = render_console_banner(&internal_status, "/dev/nvme0n1(nvme,238.5 GiB)");
@@ -749,6 +754,7 @@ fn healthz_capabilities_and_typed_error_envelopes() {
         state: "ready".to_string(),
         boot: BootStatus::default(),
         crash_report: None,
+        crash_upload: None,
         preflight: None,
     }));
     let boot_media = BootMediaStatus::Proven {
@@ -790,6 +796,7 @@ fn healthz_capabilities_and_typed_error_envelopes() {
         boot_in_flight,
         preflight_cfg: PreflightConfig::default(),
         preflight_report: Arc::new(Mutex::new(None)),
+        crash_ctrl: Arc::new(CrashUploadController::new(CrashCollectorConfig::default())),
     };
 
     // GET /v1/healthz
@@ -973,6 +980,7 @@ fn concurrent_listener_non_blocking_healthz_and_503_overloaded() {
         state: "ready".to_string(),
         boot: BootStatus::default(),
         crash_report: None,
+        crash_upload: None,
         preflight: None,
     }));
     let boot_media = BootMediaStatus::Unknown {
@@ -1001,6 +1009,7 @@ fn concurrent_listener_non_blocking_healthz_and_503_overloaded() {
         boot_in_flight,
         preflight_cfg: PreflightConfig::default(),
         preflight_report: Arc::new(Mutex::new(None)),
+        crash_ctrl: Arc::new(CrashUploadController::new(CrashCollectorConfig::default())),
     };
     thread::spawn(move || {
         serve_api_listener_with_limit(listener, ctx, api_auth, 2);
@@ -1075,6 +1084,7 @@ fn boot_config_hold_and_power_reset_endpoints_enforce_rbac_and_state() {
         state: "ready".to_string(),
         boot: BootStatus::default(),
         crash_report: None,
+        crash_upload: None,
         preflight: None,
     }));
 
@@ -1100,6 +1110,7 @@ fn boot_config_hold_and_power_reset_endpoints_enforce_rbac_and_state() {
         boot_in_flight: Arc::clone(&boot_in_flight),
         preflight_cfg: PreflightConfig::default(),
         preflight_report: Arc::new(Mutex::new(None)),
+        crash_ctrl: Arc::new(CrashUploadController::new(CrashCollectorConfig::default())),
     };
 
     // GET /v1/boot/config succeeds for readonly
@@ -1384,6 +1395,7 @@ fn api_v1_contract_openapi_schemas_and_fixtures_match_rust_parsers() {
         state: "ready".to_string(),
         boot: BootStatus::default(),
         crash_report: None,
+        crash_upload: None,
         preflight: None,
     };
     let caps = build_capabilities_response(&dummy_status);
@@ -2101,6 +2113,7 @@ fn hardware_diagnostics_endpoint_and_usb_discovery_console_banner() {
         state: "ready".to_string(),
         boot: BootStatus::default(),
         crash_report: None,
+        crash_upload: None,
         preflight: None,
     }));
 
@@ -2134,6 +2147,7 @@ fn hardware_diagnostics_endpoint_and_usb_discovery_console_banner() {
             ..Default::default()
         },
         preflight_report: Arc::new(Mutex::new(None)),
+        crash_ctrl: Arc::new(CrashUploadController::new(CrashCollectorConfig::default())),
     };
     let ro_auth = RequestAuth::DevHttp {
         allow_insecure_writes: false,
@@ -2155,4 +2169,172 @@ fn hardware_diagnostics_endpoint_and_usb_discovery_console_banner() {
     let summary_text = render_hardware_discovery_summary(&inv, Some(&pf));
     assert!(summary_text.contains("HARDWARE & PLATFORM INVENTORY"));
     assert!(summary_text.contains("mode=discover"));
+}
+
+#[test]
+fn crash_routes_diagnostics_and_boot_hold_cancel_auto_reboot() {
+    let crash_cfg = CrashCollectorConfig {
+        url: None,
+        auto_reboot: CrashAutoRebootPolicy::OnSuccess,
+        auto_reboot_delay_secs: 30,
+        ..CrashCollectorConfig::default()
+    };
+    let crash_ctrl = Arc::new(CrashUploadController::new(crash_cfg));
+    {
+        let mut s = crash_ctrl.status.lock().unwrap();
+        s.auto_reboot_scheduled_secs = Some(25);
+    }
+
+    let report = CrashReport {
+        vmcore_present: true,
+        vmcore_bytes: 1_048_576,
+        vmcore_elf_valid: true,
+        pstore_files: vec!["dmesg-efi-1".to_string()],
+        crash_context: Some(serde_json::json!({
+            "armed_by": "liferaft-crashloader",
+            "host": "thinkpad-t490s",
+            "kernel_release": "6.18.65-talos"
+        })),
+        cmdline: "liferaft.mode=crash".to_string(),
+        dmesg_tail: vec!["crash kernel booted".to_string()],
+        vmcoreinfo: Some("OSRELEASE=6.18.65-talos\nPAGESIZE=4096\n".to_string()),
+        vmcore_dmesg: Some(
+            "[ 42.0] Kernel panic - not syncing: sysrq triggered crash\n".to_string(),
+        ),
+    };
+
+    let status = Arc::new(Mutex::new(AgentStatus {
+        name: "liferaft-agent",
+        version: "0.1.0",
+        arch: "x86_64",
+        profile: "prod".to_string(),
+        boot_mode: "crash".to_string(),
+        booted_disk: None,
+        booted_esp: None,
+        boot_media: BootMediaStatus::CrashRecovery {
+            reason: "crash test".to_string(),
+        },
+        api_mode: "https-mtls".to_string(),
+        ssh_mode: "disabled".to_string(),
+        network: NetworkStatus::default(),
+        ipxe_url: None,
+        state: "crash-recovery".to_string(),
+        boot: BootStatus::default(),
+        crash_report: Some(report),
+        crash_upload: Some(crash_ctrl.snapshot()),
+        preflight: None,
+    }));
+
+    let empty_cfg = EspBootstrapConfig::default();
+    let params = HashMap::new();
+    let ctx = AgentContext {
+        status: Arc::clone(&status),
+        boot_media: BootMediaStatus::CrashRecovery {
+            reason: "crash test".to_string(),
+        },
+        storage_policy: StoragePolicy::default(),
+        storage_lock: Arc::new(Mutex::new(())),
+        boot_cfg: BootRuntimeConfig::from_env("prod", &empty_cfg, &params, Path::new("/none")),
+        boot_ctrl: Arc::new(BootController::new(BootConfig::default(), false)),
+        boot_in_flight: Arc::new(AtomicBool::new(false)),
+        preflight_cfg: PreflightConfig::default(),
+        preflight_report: Arc::new(Mutex::new(None)),
+        crash_ctrl: Arc::clone(&crash_ctrl),
+    };
+
+    let ro_auth = RequestAuth::Mtls(Ok(ClientIdentity {
+        cn: Some("reader".to_string()),
+        ous: vec!["readonly".to_string()],
+        role: ApiRole::ReadOnly,
+    }));
+    let bmc_auth = RequestAuth::Mtls(Ok(ClientIdentity {
+        cn: Some("bmc".to_string()),
+        ous: vec!["bmc-automation".to_string()],
+        role: ApiRole::BmcAutomation,
+    }));
+
+    // GET /v1/diagnostics/crash preserves CrashReport fields and adds vmcoreinfo, vmcore_dmesg, upload
+    let (code, body) = handle_http_request(
+        &HttpRequest {
+            method: "GET".to_string(),
+            path: "/v1/diagnostics/crash".to_string(),
+            ..Default::default()
+        },
+        &ctx,
+        &ro_auth,
+    );
+    assert_eq!(code, "HTTP/1.1 200 OK");
+    let diag: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(diag["vmcore_present"], true);
+    assert_eq!(diag["vmcore_elf_valid"], true);
+    assert!(diag["vmcoreinfo"]
+        .as_str()
+        .unwrap()
+        .contains("OSRELEASE=6.18.65-talos"));
+    assert!(diag["vmcore_dmesg"]
+        .as_str()
+        .unwrap()
+        .contains("sysrq triggered crash"));
+    assert_eq!(diag["upload"]["state"], "disabled");
+
+    // GET /v1/crash returns combined report + upload status
+    let (code, body) = handle_http_request(
+        &HttpRequest {
+            method: "GET".to_string(),
+            path: "/v1/crash".to_string(),
+            ..Default::default()
+        },
+        &ctx,
+        &ro_auth,
+    );
+    assert_eq!(code, "HTTP/1.1 200 OK");
+    let combined: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(combined["bootMode"], "crash");
+    assert!(combined["report"]["vmcore_dmesg"].is_string());
+    assert_eq!(combined["upload"]["autoRebootPolicy"], "on-success");
+
+    // POST /v1/crash/upload requires bmc-automation; returns 422 when collector URL unconfigured
+    let (code, _) = handle_http_request(
+        &HttpRequest {
+            method: "POST".to_string(),
+            path: "/v1/crash/upload".to_string(),
+            ..Default::default()
+        },
+        &ctx,
+        &ro_auth,
+    );
+    assert_eq!(code, "HTTP/1.1 403 Forbidden");
+
+    let (code, body) = handle_http_request(
+        &HttpRequest {
+            method: "POST".to_string(),
+            path: "/v1/crash/upload".to_string(),
+            ..Default::default()
+        },
+        &ctx,
+        &bmc_auth,
+    );
+    assert_eq!(code, "HTTP/1.1 422 Unprocessable Entity");
+    assert!(body.contains("policy_violation"));
+
+    // POST /v1/boot/hold cancels scheduled crash auto-reboot
+    let (code, body) = handle_http_request(
+        &HttpRequest {
+            method: "POST".to_string(),
+            path: "/v1/boot/hold".to_string(),
+            ..Default::default()
+        },
+        &ctx,
+        &bmc_auth,
+    );
+    assert_eq!(code, "HTTP/1.1 200 OK");
+    let hold_resp: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(hold_resp["cancelledCrashAutoReboot"], true);
+    let snap = crash_ctrl.snapshot();
+    assert_eq!(snap.auto_reboot_scheduled_secs, None);
+    assert!(snap
+        .auto_reboot_blocked_reason
+        .as_deref()
+        .unwrap_or("")
+        .contains("/v1/boot/hold"));
 }

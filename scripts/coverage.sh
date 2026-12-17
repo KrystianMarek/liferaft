@@ -5,10 +5,14 @@ set -euo pipefail
 
 find_llvm_tool() {
   local tool="$1"
-  local sysroot candidate
+  local sysroot rustc_llvm_major candidate
   sysroot="$(rustc --print sysroot)"
+  rustc_llvm_major="$(rustc -vV | awk '/^LLVM version:/ { split($3, v, "."); print v[1]; exit }')"
   for candidate in \
     "$sysroot"/lib/rustlib/*/bin/"$tool" \
+    ${rustc_llvm_major:+"/opt/homebrew/opt/llvm@${rustc_llvm_major}/bin/${tool}"} \
+    ${rustc_llvm_major:+"/usr/local/opt/llvm@${rustc_llvm_major}/bin/${tool}"} \
+    ${rustc_llvm_major:+"$(command -v "${tool}-${rustc_llvm_major}" 2>/dev/null || true)"} \
     /opt/homebrew/opt/llvm/bin/"$tool" \
     /opt/homebrew/opt/llvm@22/bin/"$tool" \
     /opt/homebrew/opt/llvm@21/bin/"$tool" \

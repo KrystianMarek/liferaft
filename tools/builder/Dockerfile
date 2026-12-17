@@ -49,7 +49,7 @@ RUN set -eux; \
 
 RUN set -eux; \
     apt-get update; \
-    apt-get install -y --no-install-recommends squashfs-tools lvm2 e2fsprogs xfsprogs kexec-tools; \
+    apt-get install -y --no-install-recommends squashfs-tools lvm2 e2fsprogs xfsprogs kexec-tools makedumpfile; \
     rm -rf /var/lib/apt/lists/*
 
 # Full bare-metal kernels & drivers (NVMe, USB, wired/USB-C NICs, framebuffer)

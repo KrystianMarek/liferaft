@@ -13,6 +13,16 @@ Timeline: `grep "^## \[" doc/log.md | head`.
 
 ---
 
+## [2026-12-17] progress | Completed `liferaft-crash-upload` (two-tier crash uploader, `makedumpfile` in UKI, `vmcore-dmesg` API & bounded auto-reboot)
+
+- Implemented [doc/plans/2026-12-17-crash-upload-and-autonotify.md](plans/2026-12-17-crash-upload-and-autonotify.md) (`liferaft-crash-upload` + all 4 children `-context`, `-uki`, `-agent`, `-qemu-test`):
+  - Enriched `crates/liferaft-crashloader/src/main.rs` `DefaultCrashContext` (`kernel_release`, `kernel_version`, `/liferaft-boot-meta.json` `host`/`target`/`mac`) and added crash-collector ESP config + `/liferaft/crash-collector.token` + `/liferaft/crash-collector-ca.crt` parsing in `crates/liferaft-core/src/esp.rs`.
+  - Bundled `makedumpfile` in `tools/builder/Dockerfile` (`liferaft-builder:{x86_64,aarch64}`) and `scripts/build-uki.sh` with unpacked-initramfs size budget enforcement (`<= 160 MiB` bare-metal / `<= 128 MiB` QEMU for `crashkernel=512M`).
+  - Added `crates/liferaft-core/src/crash.rs` (ELF64 `PT_NOTE` `VMCOREINFO` parser, bounded `pstore` read/drain, Tier 1/2 wire types) and `crates/liferaft-agent/src/crash.rs` (`webpki-roots` + custom CA TLS client, `makedumpfile --dump-dmesg`, background Tier 1 + zero-disk streaming `makedumpfile -d 31 -z -F` SHA-256 Tier 2 uploader, `mode=normal` pstore harvest, bounded auto-reboot respecting `recommendedAction: "hold"` and `POST /v1/boot/hold`), plus `GET /v1/crash`, `POST /v1/crash/upload`, and updated `GET /v1/diagnostics/crash`, `GET /v1/status`, `/v1/capabilities`, and `api/v1/openapi.yaml`.
+  - Added `tools/qemu/mock-crash-collector.py` and extended `scripts/test-qemu-crashkernel.sh`; verified `make test-qemu-crash-generic ARCH=aarch64 CRASHKERNEL=256M` PASS (1.95 GiB `/proc/vmcore` -> `294,536,841` B flattened stream in 3 s with matching SHA-256 commit and zero token leakage).
+  - Fixed `scripts/coverage.sh` to prefer `llvm@<major>` matching `rustc -vV`'s LLVM version (resolving Homebrew LLVM 23 vs `rustc` LLVM 22 raw profile version mismatch); `make verify INTENT=liferaft-crash-upload` passed R1 (`65.45%` workspace coverage) and `pre-commit run --all-files` passed.
+  - Built `build/x86_64/liferaft-baremetal-prod.efi` (`39,476,224` B, `sha256: 3aa652fc4ec89b91a158e37c8c5204c1c1a233b2b323e4f0f80dd826eda16f63`) and `build/x86_64/liferaft-baremetal-dev.efi` (`40,296,960` B, `sha256: ad3e44100f92d07c29333c50a70e08e884965b4a98085700be98d4e155c3ab0f`) for handoff to `home-lab` (`t14`).
+
 ## [2026-12-15] progress | Fixed `liferaft-arm64-kexec-screen-info` (preserve EFI `screen_info` across `arm64` `kexec_file_load`)
 
 - Diagnosed why HDMI froze across `arm64` `SYS_kexec_file_load` on DGX Spark GB10 (`spark-f65e`): upstream `drivers/firmware/efi/efi-init.c:79` executes `memset(si, 0, sizeof(*si));` during cold boot, zeroing `LINUX_EFI_SCREEN_INFO_TABLE_GUID` (`EFI_ACPI_RECLAIM_MEMORY`) so kexec'd `arm64` kernels read `orig_video_isVGA == 0` and reject both `earlycon=efifb` and `simpledrm`.

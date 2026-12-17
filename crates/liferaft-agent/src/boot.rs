@@ -238,6 +238,7 @@ pub struct BootRuntimeConfig {
     pub default_local_manifest_sha256: Option<String>,
     pub boot_signing_pubkey: Option<Vec<u8>>,
     pub allow_unsigned_dev: bool,
+    pub node_name: Option<String>,
 }
 
 impl BootRuntimeConfig {
@@ -319,6 +320,11 @@ impl BootRuntimeConfig {
                     .unwrap_or(false)
             });
 
+        let node_name = esp_cfg
+            .node_name
+            .clone()
+            .or_else(|| params.get("liferaft.node_name").cloned());
+
         Self {
             profile: profile.to_string(),
             download_timeout: Duration::from_secs(download_timeout_secs),
@@ -328,6 +334,7 @@ impl BootRuntimeConfig {
             default_local_manifest_sha256,
             boot_signing_pubkey,
             allow_unsigned_dev,
+            node_name,
         }
     }
 }
@@ -871,9 +878,12 @@ pub fn resolve_local_from_boot_entry(
     resolve_local_spec(Some(&req_local), cfg)
 }
 
-pub fn prepare_kexec_initrds_and_cmdline(
+pub fn prepare_kexec_initrds_and_cmdline_with_meta(
     mut initrds: Vec<Vec<u8>>,
     cmdline: &str,
+    host: Option<&str>,
+    target: Option<&str>,
+    mac: Option<&str>,
 ) -> (Vec<Vec<u8>>, String) {
     let mut final_cmdline = cmdline.to_string();
     let has_crashkernel = final_cmdline
@@ -915,6 +925,35 @@ pub fn prepare_kexec_initrds_and_cmdline(
                     path: "liferaft-crash.efi",
                     mode: 0o644,
                     data: uki,
+                });
+            }
+            let boot_meta_bytes = if host.is_some() || target.is_some() || mac.is_some() {
+                let mut obj = serde_json::Map::new();
+                if let Some(h) = host.filter(|s| !s.trim().is_empty()) {
+                    obj.insert("host".to_string(), serde_json::Value::String(h.to_string()));
+                }
+                if let Some(t) = target.filter(|s| !s.trim().is_empty()) {
+                    obj.insert(
+                        "target".to_string(),
+                        serde_json::Value::String(t.to_string()),
+                    );
+                }
+                if let Some(m) = mac.filter(|s| !s.trim().is_empty()) {
+                    obj.insert("mac".to_string(), serde_json::Value::String(m.to_string()));
+                }
+                if !obj.is_empty() {
+                    serde_json::to_vec(&serde_json::Value::Object(obj)).ok()
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            if let Some(ref meta) = boot_meta_bytes {
+                files.push(CpioFile {
+                    path: "liferaft-boot-meta.json",
+                    mode: 0o644,
+                    data: meta,
                 });
             }
             let overlay = build_newc_archive(&files);
@@ -978,8 +1017,14 @@ pub fn execute_ipxe_kexec_with_spec_and_dtb(
     };
 
     on_progress("loading", 0);
-    let (final_initrds, final_cmdline) =
-        prepare_kexec_initrds_and_cmdline(initrds, &boot_spec.cmdline);
+    let primary_mac = crate::network::detect_primary_mac();
+    let (final_initrds, final_cmdline) = prepare_kexec_initrds_and_cmdline_with_meta(
+        initrds,
+        &boot_spec.cmdline,
+        cfg.node_name.as_deref(),
+        Some(&boot_spec.kernel_url),
+        primary_mac.as_deref(),
+    );
     println!(
         "[LIFERAFT] KEXEC_LOAD mode=ipxe kernel_bytes={} initrd_count={} dtb_bytes={} cmdline={}",
         kernel_bytes.len(),
@@ -1091,8 +1136,14 @@ pub fn execute_local_kexec(
     );
 
     on_phase("loading", Some(payload.manifest_sha256.clone()));
-    let (final_initrds, final_cmdline) =
-        prepare_kexec_initrds_and_cmdline(payload.initrds, &payload.cmdline);
+    let primary_mac = crate::network::detect_primary_mac();
+    let (final_initrds, final_cmdline) = prepare_kexec_initrds_and_cmdline_with_meta(
+        payload.initrds,
+        &payload.cmdline,
+        cfg.node_name.as_deref(),
+        Some(&payload.manifest.name),
+        primary_mac.as_deref(),
+    );
     println!(
         "[LIFERAFT] KEXEC_LOAD mode=local name={} kernel_bytes={} initrd_count={} dtb_bytes={} cmdline={}",
         payload.manifest.name,
@@ -1673,6 +1724,7 @@ mod tests {
             default_local_manifest_sha256: Some("a".repeat(64)),
             boot_signing_pubkey: None,
             allow_unsigned_dev: false,
+            node_name: None,
         }
     }
 

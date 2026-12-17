@@ -192,6 +192,7 @@ docker run --rm \
   -e "LIFERAFT_KERNEL=${LIFERAFT_KERNEL}" \
   -e "PKI_EMBEDDED=${PKI_EMBEDDED}" \
   -e "LIFERAFT_ALLOW_INSECURE_DEV_API=${LIFERAFT_ALLOW_INSECURE_DEV_API}" \
+  -e "LIFERAFT_MAX_INITRAMFS_MIB=${LIFERAFT_MAX_INITRAMFS_MIB:-}" \
   "${BUILDER_IMAGE}" \
   bash -euxo pipefail -c '
     export CARGO_TARGET_DIR=/tmp/cargo-target
@@ -342,7 +343,7 @@ LVMCONF
     # Copy storage management binaries (GPT, LVM2, ext4, xfs, FAT32 ESP) + shared libs.
     # On non-aarch64 hosts, also bundle kexec-tools for external --dtb fallback; aarch64
     # uses native Rust SYS_kexec_load in liferaft-core exclusively.
-    tools_to_copy="lvm sgdisk mke2fs e2fsck resize2fs dumpe2fs mkfs.xfs xfs_growfs mkfs.vfat"
+    tools_to_copy="lvm sgdisk mke2fs e2fsck resize2fs dumpe2fs mkfs.xfs xfs_growfs mkfs.vfat makedumpfile"
     if [ "${ARCH}" != "aarch64" ]; then
       tools_to_copy="${tools_to_copy} kexec"
     fi
@@ -462,6 +463,21 @@ done
 MODSH
     fi
     chmod 0755 "${ROOTFS}/sbin/init-modules.sh"
+
+    # Enforce unpacked-initramfs RAM budget for crashkernel=512M (Linux tmpfs caps at 50% RAM ~256 MiB,
+    # so keeping unpacked rootfs <= 160 MiB bare-metal / <= 128 MiB qemu leaves headroom for makedumpfile).
+    ROOTFS_MIB="$(du -sm "${ROOTFS}" | awk "{print \$1}")"
+    if [ "${TARGET}" = "baremetal" ] && [ "${BOARD}" != "rpi5" ]; then
+      MAX_ROOTFS_MIB="${LIFERAFT_MAX_INITRAMFS_MIB:-160}"
+    else
+      MAX_ROOTFS_MIB="${LIFERAFT_MAX_INITRAMFS_MIB:-128}"
+    fi
+    echo "==> Unpacked initramfs size: ${ROOTFS_MIB} MiB (budget <= ${MAX_ROOTFS_MIB} MiB for 512M crashkernel)"
+    if [ "${ROOTFS_MIB}" -gt "${MAX_ROOTFS_MIB}" ]; then
+      echo "ERROR: unpacked initramfs (${ROOTFS_MIB} MiB) exceeds ${MAX_ROOTFS_MIB} MiB crashkernel budget!" >&2
+      du -sm "${ROOTFS}"/* | sort -rn | head -n 15 >&2 || true
+      exit 1
+    fi
 
     (cd "${ROOTFS}" && find . | cpio -o -H newc --quiet | zstd -19 -T0 > "${WORK}/initramfs.cpio.zst")
 

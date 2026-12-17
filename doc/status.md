@@ -4,7 +4,7 @@ Current progress snapshot — the narrative complement to `bd status`. Refresh o
 any status change and during each [wiki-lint](runbooks/wiki-lint.md) pass. For
 the live work queue, run `bd ready` and `bd status`.
 
-_Last updated: 2026-12-15_
+_Last updated: 2026-12-17_
 
 Phase 0 QEMU spikes, physical Raspberry Pi 5 `arm64` UEFI bring-up (`liferaft-arch-arm64`), per-target DTB native `arm64` `SYS_kexec_load` into Talos Linux v1.14.7 (`liferaft-per-target-dtb`, `liferaft-rpi5-talos-kexec`), live `6.18.65-talos` crash recovery (`liferaft-rpi5-talos-crash-drill`), UEFI/SMBIOS + KASLR preservation (`liferaft-arm64-kexec-uefi-smbios`, `liferaft-arm64-fdt-kaslr-seed`), production mTLS UKI rollout (`liferaft-rpi5-prod-uki`), and dedicated verified UKI upgrade & fleet cutover (`liferaft-uki-upgrade`) are complete and verified on physical `arm64` and `amd64` hardware. One Phase 0 design item (`liferaft-arch-capi`) remains open alongside the queued Phase 1+ feature epics.
 
@@ -22,15 +22,20 @@ Ready, not part of Phase 0:
 
 - `liferaft-native-tink-agent` (P2 epic) — investigate native CaptainOS / `tink-agent` compatibility inside `liferaft` to eliminate the CaptainOS `kexec` hop on `arm64` boards (preserve CaptainOS containerd built-ins in `scripts/build-rpi5-artifacts.sh` until landed).
 - `liferaft-controller` (P2 epic) — controller check-in boot mode. Ready child: `liferaft-controller-research`. `liferaft-controller-client` is blocked on that research; `liferaft-controller-integrate` is blocked on the client.
-- `liferaft-crash-upload` (P2 epic) — two-tier crash upload to `liferaft-crash-analyzer` inside a 512M `crashkernel` budget. Ready children: `liferaft-crash-upload-uki`, `liferaft-crash-upload-context`. `liferaft-crash-upload-agent` is blocked on those two; `liferaft-crash-upload-qemu-test` is blocked on the agent.
-
 - `liferaft-watchdog` (P2 epic, cross-linked to `home-lab:home-lab-watchdog`) — hardware watchdog freeze recovery, UEFI `pstore` harvest/drain, and HA `liferaft-controller` self-healing.
 - `liferaft-boot-artifact-limit` (P2 task) — per-node runtime `max_artifact_bytes` override while keeping `DEFAULT_MAX_BOOT_ARTIFACT_BYTES = 512 MiB` globally.
 - `liferaft-net-mac-pin` (P2 task) — optional `LIFERAFT_NET_MAC` selector for deterministic multi-NIC static-IP/DHCP pinning.
 
-`bd status` on 2026-12-15: 67 issues, 15 open, 0 in progress, 4 blocked, 52 closed, 11 ready.
+`bd status` on 2026-12-17: 67 issues, 10 open, 0 in progress, 2 blocked, 57 closed, 8 ready.
 
 ## Done Recently
+
+- Completed `liferaft-crash-upload` (all 4 children: `-context`, `-uki`, `-agent`, `-qemu-test`; plan: [2026-12-17-crash-upload-and-autonotify.md](plans/2026-12-17-crash-upload-and-autonotify.md)): implemented end-to-end two-tier crash capture and streaming upload to `liferaft-crash-analyzer` v0.1.1 within the `512M` `crashkernel` RAM budget:
+  - Enriched `DefaultCrashContext` (`kernel_release`, `kernel_version`, and `/liferaft-boot-meta.json` `host`/`target`/`mac`) and added ESP crash-collector config keys (`LIFERAFT_NODE_NAME`, `LIFERAFT_CRASH_COLLECTOR_URL`, `/liferaft/crash-collector.token` secret file, `/liferaft/crash-collector-ca.crt`, `LIFERAFT_CRASH_UPLOAD_TIER2`, `LIFERAFT_CRASH_AUTO_REBOOT`, `LIFERAFT_CRASH_AUTO_REBOOT_DELAY_SECS`, `LIFERAFT_CRASH_MAX_HOLD_SECS`).
+  - Bundled `makedumpfile` + libs in `liferaft-builder:{x86_64,aarch64}` and `scripts/build-uki.sh` with an automated unpacked-initramfs size budget check (`31 MiB <= 128 MiB` qemu, `82 MiB <= 160 MiB` `x86_64` baremetal).
+  - Implemented pure-Rust ELF64 `PT_NOTE` `VMCOREINFO` extraction and bounded `pstore` read/drain (`crates/liferaft-core/src/crash.rs`), `webpki-roots` + custom CA TLS client, `makedumpfile --dump-dmesg`, background Tier 1 + zero-disk streaming `makedumpfile -d 31 -z -F` SHA-256 Tier 2 uploader, `mode=normal` pstore harvest, bounded auto-reboot with `recommendedAction: "hold"` + `POST /v1/boot/hold` cancellation (`crates/liferaft-agent/src/crash.rs`), `GET /v1/crash`, `POST /v1/crash/upload`, and updated `GET /v1/diagnostics/crash`, `GET /v1/status`, `/v1/capabilities`, and `api/v1/openapi.yaml`.
+  - Added `tools/qemu/mock-crash-collector.py` and extended `scripts/test-qemu-crashkernel.sh`; verified `make test-qemu-crash-generic ARCH=aarch64 CRASHKERNEL=256M` PASS (18 s; 1.95 GiB `/proc/vmcore` streamed into `294,536,841` B flattened dump in 3 s with verified SHA-256 commit and zero token leakage), `make verify INTENT=liferaft-crash-upload` (R1 PASS, `65.45%` coverage, also updating `scripts/coverage.sh` to match `rustc`'s LLVM major version), and `pre-commit run --all-files`.
+  - Built `build/x86_64/liferaft-baremetal-prod.efi` (`39,476,224` B, `sha256: 3aa652fc...`) and `build/x86_64/liferaft-baremetal-dev.efi` (`40,296,960` B, `sha256: ad3e4410...`) for the live ThinkPad T490s `sysrq` crash drill with `home-lab` (`t14`).
 
 - Fixed `liferaft-arm64-kexec-screen-info` (P1 bug from Phase 7 live DGX Spark GB10 `spark-f65e` Talos v1.14.7 `kexec_file_load` bring-up with `home-lab` `t14`): patched `drivers/firmware/efi/efi-init.c:init_screen_info()` in `scripts/build-arm64-kernel.sh` to remove `memset(si, 0, sizeof(*si));` so `LINUX_EFI_SCREEN_INFO_TABLE_GUID` (allocated in `EFI_ACPI_RECLAIM_MEMORY` by `libstub/screen_info.c`) survives `arm64` `SYS_kexec_file_load`, and disabled `CONFIG_LOCALVERSION_AUTO` + passed `LOCALVERSION=""` so `kver` remains cleanly `6.18.68-liferaft-arm64`. Rebuilt `build/aarch64/liferaft-baremetal-dev.efi` (`37,378,560` B, `sha256: fdfd2649...`) and `build/aarch64/liferaft-baremetal-prod.efi` (`36,525,056` B, `sha256: f34da6a6...`); verified in QEMU `aarch64` `-device ramfb` (`earlycon=efifb` + `simpledrm` `fb0: simpledrmdrmfb`) AND **live on physical DGX Spark GB10 (`spark-f65e`)**: rendered live HDMI `earlycon=efifb` + `simpledrm` on first boot, immediately exposing the 6.5 min in-kernel `IP-Config` `ip=::::spark-f65e::dhcp` retry on `bond0` (`CONFIG_R8169=m`), and completed end-to-end bare-metal provisioning of `spark-f65e` into `homelab` running Talos `v1.14.7` (`6.18.65-talos arm64`, 20 CPUs, 128 GiB RAM, `nvidia.com/gpu: 1`, `nonfree-kmod-nvidia-lts=580.196.07`, Cilium up).
 

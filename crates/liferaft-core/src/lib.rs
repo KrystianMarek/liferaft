@@ -2,6 +2,7 @@ pub mod boot_config;
 pub mod boot_target;
 pub mod bootstrap;
 pub mod cpio;
+pub mod crash;
 pub mod esp;
 pub mod fdt;
 pub mod gpt;

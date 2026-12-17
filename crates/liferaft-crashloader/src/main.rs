@@ -56,6 +56,19 @@ enum ParseAction {
     Help,
 }
 
+#[cfg(target_os = "linux")]
+const PREINIT_BOOT_META_PATH: &str = "/liferaft-boot-meta.json";
+
+#[derive(Debug, Default, serde::Deserialize)]
+struct PreinitBootMeta {
+    #[serde(default)]
+    host: Option<String>,
+    #[serde(default)]
+    target: Option<String>,
+    #[serde(default)]
+    mac: Option<String>,
+}
+
 #[derive(Debug, Serialize)]
 struct DefaultCrashContext {
     armed_by: &'static str,
@@ -63,7 +76,15 @@ struct DefaultCrashContext {
     uki_path: String,
     source_os: String,
     source_cmdline: String,
+    kernel_release: String,
+    kernel_version: String,
     crash_reserved_bytes: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    host: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    target: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mac: Option<String>,
 }
 
 fn parse_args_from<I, S>(iter: I) -> Result<ParseAction, String>
@@ -181,6 +202,7 @@ fn run_preinit() {
 
     // Reclaim initramfs RAM immediately before the target OS /init starts.
     let _ = std::fs::remove_file(PREINIT_EMBEDDED_UKI);
+    let _ = std::fs::remove_file(PREINIT_BOOT_META_PATH);
     let _ = std::fs::remove_file("/liferaft-preinit");
 
     let _ = std::io::stdout().flush();
@@ -338,12 +360,24 @@ fn arm_from_uki(uki_path: &Path, reserved: u64, args: &Args) -> Result<(), Strin
         .unwrap_or_default()
         .trim()
         .to_string();
+    let kernel_release = std::fs::read_to_string("/proc/sys/kernel/osrelease")
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    let kernel_version = std::fs::read_to_string("/proc/version")
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    let boot_meta = read_preinit_boot_meta();
     let context_bytes = build_crash_context_bytes(
         uki_path,
         reserved,
         args.context_json.as_deref(),
         detect_source_os(),
         source_cmdline,
+        kernel_release,
+        kernel_version,
+        boot_meta,
     );
     let overlay_cpio = build_crash_overlay_cpio(&context_bytes);
 
@@ -383,12 +417,28 @@ fn build_effective_crash_cmdline(
     }
 }
 
+fn read_preinit_boot_meta() -> PreinitBootMeta {
+    #[cfg(target_os = "linux")]
+    let path = Path::new(PREINIT_BOOT_META_PATH);
+    #[cfg(not(target_os = "linux"))]
+    let path = Path::new("/liferaft-boot-meta.json");
+
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<PreinitBootMeta>(&raw).ok())
+        .unwrap_or_default()
+}
+
+#[allow(clippy::too_many_arguments)]
 fn build_crash_context_bytes(
     uki_path: &Path,
     reserved: u64,
     context_override: Option<&str>,
     source_os: String,
     source_cmdline: String,
+    kernel_release: String,
+    kernel_version: String,
+    boot_meta: PreinitBootMeta,
 ) -> Vec<u8> {
     match context_override {
         Some(raw) => raw.as_bytes().to_vec(),
@@ -399,7 +449,12 @@ fn build_crash_context_bytes(
                 uki_path: uki_path.display().to_string(),
                 source_os,
                 source_cmdline,
+                kernel_release,
+                kernel_version,
                 crash_reserved_bytes: reserved,
+                host: boot_meta.host,
+                target: boot_meta.target,
+                mac: boot_meta.mac,
             };
             serde_json::to_vec_pretty(&ctx).unwrap_or_else(|_| b"{}".to_vec())
         }
@@ -574,10 +629,22 @@ mod tests {
             None,
             "Talos Linux".to_string(),
             "console=ttyAMA0,115200 crashkernel=512M".to_string(),
+            "6.18.65-talos".to_string(),
+            "Linux version 6.18.65-talos".to_string(),
+            PreinitBootMeta {
+                host: Some("thinkpad-t490s".to_string()),
+                target: Some("talos-v1.14.7".to_string()),
+                mac: Some("aa:bb:cc:dd:ee:ff".to_string()),
+            },
         );
         let parsed: serde_json::Value =
             serde_json::from_slice(&default_bytes).expect("valid default crash context JSON");
         assert_eq!(parsed["armed_by"], "liferaft-crashloader");
+        assert_eq!(parsed["kernel_release"], "6.18.65-talos");
+        assert_eq!(parsed["kernel_version"], "Linux version 6.18.65-talos");
+        assert_eq!(parsed["host"], "thinkpad-t490s");
+        assert_eq!(parsed["target"], "talos-v1.14.7");
+        assert_eq!(parsed["mac"], "aa:bb:cc:dd:ee:ff");
         assert_eq!(parsed["arch"], std::env::consts::ARCH);
         assert_eq!(parsed["uki_path"], "/liferaft-crash.efi");
         assert_eq!(parsed["source_os"], "Talos Linux");
@@ -594,6 +661,9 @@ mod tests {
             Some(custom),
             "ignored".to_string(),
             "ignored".to_string(),
+            "ignored".to_string(),
+            "ignored".to_string(),
+            PreinitBootMeta::default(),
         );
         assert_eq!(override_bytes, custom.as_bytes());
 
