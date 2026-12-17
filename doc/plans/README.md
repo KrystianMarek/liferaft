@@ -33,6 +33,7 @@ This directory contains implementation plans, feature roadmaps, and design docum
 | [2026-12-13-usb-preflight-and-discovery.md](2026-12-13-usb-preflight-and-discovery.md) | USB pre-flight network check, hardware/platform self-check, fail-closed flash gate & non-destructive discovery mode (`liferaft-usb-preflight`) | Complete | 2026-12-13 |
 | [2026-12-14-spark-arm64-uki.md](2026-12-14-spark-arm64-uki.md) | NVIDIA DGX Spark GB10 generic `aarch64` bare-metal UKI kernel (`v6.18.68` LTS 4K/`VA_BITS=48`), `r8169` RTL8127 + `rtl8127a-1.fw`, and `mlx5_core` ConnectX-7 support (`liferaft-spark-arm64-uki`) | Complete | 2026-12-14 |
 | [2026-12-17-crash-upload-and-autonotify.md](2026-12-17-crash-upload-and-autonotify.md) | Two-tier crash uploader (`makedumpfile` + `VMCOREINFO` + pstore + streaming SHA-256 Tier 2), `vmcore-dmesg` on `/v1/diagnostics/crash`, and bounded post-upload auto-reboot (`liferaft-crash-upload`) | Complete | 2026-12-17 |
+| [2026-12-17-net-mac-pin-and-artifact-limit.md](2026-12-17-net-mac-pin-and-artifact-limit.md) | Multi-NIC `LIFERAFT_NET_MAC` pinning (static IP/DHCP/USB builders) & per-node runtime `max_artifact_bytes` override (`liferaft-net-mac-pin`, `liferaft-boot-artifact-limit`) | Complete | 2026-12-17 |
 
 Status vocabulary: `Planning` → `Approved` → `Active` → `Complete` / `Superseded` / `Parked` / `Disabled`.
 

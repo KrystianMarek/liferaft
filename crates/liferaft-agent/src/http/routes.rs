@@ -427,10 +427,11 @@ fn handle_get_boot_targets(ctx: &AgentContext) -> (&'static str, String) {
         .default_target
         .expected_manifest_sha256
         .clone();
+    let boot_cfg = ctx.effective_boot_cfg();
     match list_staged_local_targets(
         &ctx.boot_media,
         &ctx.storage_policy,
-        &ctx.boot_cfg,
+        &boot_cfg,
         expected_sha.as_deref(),
     ) {
         Ok(targets) => {
@@ -491,7 +492,13 @@ fn handle_post_boot_target_stage(req: &HttpRequest, ctx: &AgentContext) -> (&'st
             );
         }
     };
-    let mac = detect_primary_mac().unwrap_or_else(|| "52:54:00:12:34:56".to_string());
+    let mac = crate::state::lock_or_recover(&ctx.status)
+        .network
+        .mac
+        .clone()
+        .or_else(detect_primary_mac)
+        .unwrap_or_else(|| "52:54:00:12:34:56".to_string());
+    let boot_cfg = ctx.effective_boot_cfg();
     let stage_ctx = StageBootContext {
         mac: &mac,
         boot_media: &ctx.boot_media,
@@ -499,7 +506,7 @@ fn handle_post_boot_target_stage(req: &HttpRequest, ctx: &AgentContext) -> (&'st
         storage_lock: &ctx.storage_lock,
         expected_state_digest: intent.state_digest.as_deref(),
         commit: intent.commit,
-        cfg: &ctx.boot_cfg,
+        cfg: &boot_cfg,
     };
     match stage_boot_target_live(&stage_req, &stage_ctx) {
         Ok((mut val, status_line)) => {
@@ -550,7 +557,8 @@ fn handle_post_boot_target_stage(req: &HttpRequest, ctx: &AgentContext) -> (&'st
 
 fn handle_post_boot_kexec(req: &HttpRequest, ctx: &AgentContext) -> (&'static str, String) {
     let default_ipxe = crate::state::lock_or_recover(&ctx.status).ipxe_url.clone();
-    let plan = match resolve_kexec_request(&req.body, default_ipxe.as_deref(), &ctx.boot_cfg) {
+    let boot_cfg = ctx.effective_boot_cfg();
+    let plan = match resolve_kexec_request(&req.body, default_ipxe.as_deref(), &boot_cfg) {
         Ok(p) => p,
         Err(e) => return ("HTTP/1.1 400 Bad Request", api_error("invalid_request", e)),
     };

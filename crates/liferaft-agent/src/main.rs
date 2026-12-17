@@ -167,6 +167,10 @@ fn main() {
         .dns
         .clone()
         .or_else(|| params.get("liferaft.dns").cloned());
+    let net_mac_cfg = esp_cfg
+        .net_mac
+        .clone()
+        .or_else(|| params.get("liferaft.net_mac").cloned());
 
     let storage_policy = build_storage_policy(&boot_media, &esp_cfg, &params);
 
@@ -177,6 +181,7 @@ fn main() {
         ip_cfg.as_deref(),
         gw_cfg.as_deref(),
         dns_cfg.as_deref(),
+        net_mac_cfg.as_deref(),
         is_usb_bootstrap,
         crash_mode,
         prepared_wifi.as_ref(),
@@ -412,13 +417,17 @@ fn main() {
 
     start_status_server(ctx.clone(), api_auth);
 
-    if (is_usb_bootstrap || crash_mode) && net_status.ipv4.is_none() {
+    if (is_usb_bootstrap || crash_mode || net_mac_cfg.is_some())
+        && net_status.ipv4.is_none()
+        && net_status.mode != "mac-pin-invalid"
+    {
         let retry_secs = if crash_mode { 5 } else { 15 };
         spawn_background_network_retry(
             Arc::clone(&ctx.status),
             ip_cfg,
             gw_cfg,
             dns_cfg,
+            net_mac_cfg.clone(),
             prepared_wifi,
             retry_secs,
         );
@@ -430,7 +439,11 @@ fn main() {
     } else {
         spawn_normal_pstore_harvest(ctx.clone());
         if !is_usb_bootstrap {
-            let mac = detect_primary_mac().unwrap_or_else(|| "52:54:00:12:34:56".to_string());
+            let mac = net_status
+                .mac
+                .clone()
+                .or_else(detect_primary_mac)
+                .unwrap_or_else(|| "52:54:00:12:34:56".to_string());
             spawn_startup_boot_sequence(mac, ctx);
         }
     }

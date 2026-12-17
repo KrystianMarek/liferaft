@@ -15,7 +15,62 @@ pub const BOOT_TARGET_MANIFEST_REL: &str = "liferaft-boot/manifest.json";
 pub const BOOT_TARGET_SIG_REL: &str = "liferaft-boot/manifest.sig";
 pub const DEFAULT_LOCAL_BOOT_PART_LABEL: &str = "LIFERAFT-BOOT";
 pub const DEFAULT_MAX_BOOT_ARTIFACT_BYTES: usize = 512 * 1024 * 1024;
+pub const MIN_MAX_BOOT_ARTIFACT_BYTES: usize = 16 * 1024 * 1024;
+pub const MAX_CONFIGURABLE_BOOT_ARTIFACT_BYTES: usize = 2 * 1024 * 1024 * 1024;
 pub const MAX_MANIFEST_BYTES: usize = 256 * 1024;
+
+/// Validate a per-node runtime `max_artifact_bytes` override against bounded
+/// safety limits (`16 MiB`..=`2 GiB`), preserving `512 MiB` as the global default.
+pub fn validate_max_boot_artifact_bytes(bytes: u64) -> Result<usize, String> {
+    if bytes < MIN_MAX_BOOT_ARTIFACT_BYTES as u64 {
+        return Err(format!(
+            "maxArtifactBytes ({bytes}) is below minimum ({MIN_MAX_BOOT_ARTIFACT_BYTES} bytes / 16 MiB)"
+        ));
+    }
+    if bytes > MAX_CONFIGURABLE_BOOT_ARTIFACT_BYTES as u64 {
+        return Err(format!(
+            "maxArtifactBytes ({bytes}) exceeds maximum ({MAX_CONFIGURABLE_BOOT_ARTIFACT_BYTES} bytes / 2 GiB)"
+        ));
+    }
+    usize::try_from(bytes)
+        .map_err(|_| format!("maxArtifactBytes ({bytes}) does not fit platform usize"))
+}
+
+/// Parse a `LIFERAFT_MAX_BOOT_ARTIFACT_BYTES` value as plain integer bytes or
+/// binary-unit suffixes (`M`/`MiB`, `G`/`GiB`, `K`/`KiB`, case-insensitive) and
+/// validate against [`MIN_MAX_BOOT_ARTIFACT_BYTES`]..=[`MAX_CONFIGURABLE_BOOT_ARTIFACT_BYTES`].
+pub fn parse_max_boot_artifact_bytes(raw: &str) -> Result<usize, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("max boot artifact bytes value is empty".to_string());
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let (num_str, multiplier): (&str, u64) = if let Some(s) = lower.strip_suffix("gib") {
+        (s, 1024 * 1024 * 1024)
+    } else if let Some(s) = lower.strip_suffix('g') {
+        (s, 1024 * 1024 * 1024)
+    } else if let Some(s) = lower.strip_suffix("mib") {
+        (s, 1024 * 1024)
+    } else if let Some(s) = lower.strip_suffix('m') {
+        (s, 1024 * 1024)
+    } else if let Some(s) = lower.strip_suffix("kib") {
+        (s, 1024)
+    } else if let Some(s) = lower.strip_suffix('k') {
+        (s, 1024)
+    } else if let Some(s) = lower.strip_suffix('b') {
+        (s, 1)
+    } else {
+        (lower.as_str(), 1)
+    };
+    let base = num_str
+        .trim()
+        .parse::<u64>()
+        .map_err(|_| format!("invalid max boot artifact bytes value '{trimmed}'"))?;
+    let total = base
+        .checked_mul(multiplier)
+        .ok_or_else(|| format!("max boot artifact bytes value '{trimmed}' overflows u64"))?;
+    validate_max_boot_artifact_bytes(total)
+}
 
 #[derive(Debug, Error)]
 pub enum BootTargetError {
@@ -960,6 +1015,27 @@ pub fn write_staged_local_boot_to_dir(
     artifacts: &[(&str, &[u8])],
     signature_bytes: Option<&[u8]>,
 ) -> Result<String, BootTargetError> {
+    write_staged_local_boot_to_dir_with_limit(
+        mount_root,
+        expected_arch,
+        manifest,
+        artifacts,
+        signature_bytes,
+        DEFAULT_MAX_BOOT_ARTIFACT_BYTES,
+    )
+}
+
+/// Atomically stage verified boot artifacts + `manifest.json` (and optional
+/// `manifest.sig`) under `<mount_root>/liferaft-boot/`, then read back and
+/// verify every written SHA-256 digest using a caller-supplied artifact size limit.
+pub fn write_staged_local_boot_to_dir_with_limit(
+    mount_root: &Path,
+    expected_arch: &str,
+    manifest: &BootTargetManifest,
+    artifacts: &[(&str, &[u8])],
+    signature_bytes: Option<&[u8]>,
+    max_artifact_bytes: usize,
+) -> Result<String, BootTargetError> {
     manifest.validate(expected_arch)?;
     let boot_dir = ensure_confined_dir(mount_root, &[BOOT_TARGET_DIR.to_string()])?;
 
@@ -977,12 +1053,8 @@ pub fn write_staged_local_boot_to_dir(
 
     // Immediate read-back verification against the exact manifest SHA-256.
     let trust = LocalBootTrustAnchor::PinnedSha256(manifest_sha256.clone());
-    let _ = load_verified_local_boot_from_dir(
-        mount_root,
-        expected_arch,
-        &trust,
-        DEFAULT_MAX_BOOT_ARTIFACT_BYTES,
-    )?;
+    let _ =
+        load_verified_local_boot_from_dir(mount_root, expected_arch, &trust, max_artifact_bytes)?;
     Ok(manifest_sha256)
 }
 
@@ -1329,6 +1401,64 @@ mod tests {
         )
         .unwrap();
         assert_eq!(loaded_sig.manifest_sha256, manifest_sha);
+
+        // Custom staging limit rejects artifacts larger than max_artifact_bytes and accepts within limit
+        let small_limit_err = write_staged_local_boot_to_dir_with_limit(
+            &dir,
+            "x86_64",
+            &manifest,
+            &[
+                ("vmlinuz", kernel),
+                ("initramfs.xz", initrd),
+                ("board.dtb", dtb),
+            ],
+            Some(b"SIG_BYTES"),
+            4,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(small_limit_err, BootTargetError::VerificationFailed(ref m) if m.contains("exceeds"))
+        );
+        let custom_ok_sha = write_staged_local_boot_to_dir_with_limit(
+            &dir,
+            "x86_64",
+            &manifest,
+            &[
+                ("vmlinuz", kernel),
+                ("initramfs.xz", initrd),
+                ("board.dtb", dtb),
+            ],
+            Some(b"SIG_BYTES"),
+            1024 * 1024,
+        )
+        .unwrap();
+        assert_eq!(custom_ok_sha, manifest_sha);
+
+        // Bounds & suffix parser checks
+        assert_eq!(
+            parse_max_boot_artifact_bytes("536870912").unwrap(),
+            DEFAULT_MAX_BOOT_ARTIFACT_BYTES
+        );
+        assert_eq!(
+            parse_max_boot_artifact_bytes("1024MiB").unwrap(),
+            1024 * 1024 * 1024
+        );
+        assert_eq!(
+            parse_max_boot_artifact_bytes("2g").unwrap(),
+            MAX_CONFIGURABLE_BOOT_ARTIFACT_BYTES
+        );
+        assert_eq!(
+            parse_max_boot_artifact_bytes("16M").unwrap(),
+            MIN_MAX_BOOT_ARTIFACT_BYTES
+        );
+        assert!(parse_max_boot_artifact_bytes("8M").is_err());
+        assert!(parse_max_boot_artifact_bytes("3GiB").is_err());
+        assert!(parse_max_boot_artifact_bytes("not-a-size").is_err());
+        assert!(validate_max_boot_artifact_bytes(MIN_MAX_BOOT_ARTIFACT_BYTES as u64 - 1).is_err());
+        assert!(
+            validate_max_boot_artifact_bytes(MAX_CONFIGURABLE_BOOT_ARTIFACT_BYTES as u64 + 1)
+                .is_err()
+        );
 
         // Wrong pinned digest is rejected
         let wrong_pin = "0".repeat(64);

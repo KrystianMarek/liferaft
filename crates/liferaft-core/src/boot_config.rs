@@ -154,6 +154,10 @@ pub struct BootConfig {
     /// Defaults to `30` when omitted. `0` = immediate, `null` = hold indefinitely.
     #[serde(default = "default_auto_boot_timeout")]
     pub auto_boot_timeout_secs: Option<u64>,
+    /// Optional per-node override for maximum single boot artifact size in bytes
+    /// (`16 MiB`..=`2 GiB`). Defaults to `512 MiB` when omitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_artifact_bytes: Option<u64>,
 }
 
 impl Default for BootConfig {
@@ -162,6 +166,7 @@ impl Default for BootConfig {
             default_target: BootTargetEntry::default(),
             next_boot: None,
             auto_boot_timeout_secs: Some(DEFAULT_AUTO_BOOT_TIMEOUT_SECS),
+            max_artifact_bytes: None,
         }
     }
 }
@@ -178,6 +183,9 @@ impl BootConfig {
                     "autoBootTimeoutSecs ({secs}) exceeds maximum ({MAX_AUTO_BOOT_TIMEOUT_SECS})"
                 ));
             }
+        }
+        if let Some(bytes) = self.max_artifact_bytes {
+            crate::boot_target::validate_max_boot_artifact_bytes(bytes)?;
         }
         Ok(())
     }
@@ -385,6 +393,7 @@ mod tests {
                 ..Default::default()
             }),
             auto_boot_timeout_secs: Some(30),
+            max_artifact_bytes: Some(1024 * 1024 * 1024),
         };
         write_boot_config_to_esp_root(&dir, &cfg).unwrap();
         let loaded = read_boot_config_from_esp_root(&dir)
@@ -393,5 +402,18 @@ mod tests {
         assert_eq!(loaded, cfg);
         assert!(!dir.join("liferaft/boot-config.json.tmp").exists());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unit_boot_config_validates_max_artifact_bytes_bounds() {
+        let valid_json = r#"{"defaultTarget":{"mode":"none"},"maxArtifactBytes":1073741824}"#;
+        let parsed = BootConfig::parse_json(valid_json).unwrap();
+        assert_eq!(parsed.max_artifact_bytes, Some(1024 * 1024 * 1024));
+
+        let too_small = r#"{"defaultTarget":{"mode":"none"},"maxArtifactBytes":1024}"#;
+        assert!(BootConfig::parse_json(too_small).is_err());
+
+        let too_large = r#"{"defaultTarget":{"mode":"none"},"maxArtifactBytes":4294967296}"#;
+        assert!(BootConfig::parse_json(too_large).is_err());
     }
 }

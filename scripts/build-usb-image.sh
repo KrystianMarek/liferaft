@@ -20,6 +20,8 @@ set -euo pipefail
 #   LIFERAFT_STATIC_IP            Optional static IPv4 CIDR (e.g. 192.0.2.50/24)
 #   LIFERAFT_GATEWAY              Optional IPv4 default gateway
 #   LIFERAFT_DNS                  Optional IPv4 DNS server
+#   LIFERAFT_NET_MAC              Optional wired NIC MAC address pin (fail-closed)
+#   LIFERAFT_MAX_BOOT_ARTIFACT_BYTES Optional per-node boot artifact cap (16MiB..2GiB, default 512MiB)
 #   LIFERAFT_SSH_AUTHORIZED_KEYS  Optional path to SSH public key(s) file
 #   LIFERAFT_WIFI_FILE            Optional path to gitignored Wi-Fi credentials file
 #                                 (NETWORK=... / NETWORK_KEY=... or LIFERAFT_WIFI_*)
@@ -51,6 +53,8 @@ WAIT_MODE="${LIFERAFT_WAIT:-1}"
 STATIC_IP="${LIFERAFT_STATIC_IP:-}"
 GATEWAY="${LIFERAFT_GATEWAY:-}"
 DNS="${LIFERAFT_DNS:-}"
+NET_MAC="${LIFERAFT_NET_MAC:-}"
+MAX_BOOT_ARTIFACT_BYTES="${LIFERAFT_MAX_BOOT_ARTIFACT_BYTES:-}"
 SSH_KEYS_FILE="${LIFERAFT_SSH_AUTHORIZED_KEYS:-}"
 WIFI_FILE="${LIFERAFT_WIFI_FILE:-}"
 WPA_CONF_FILE="${LIFERAFT_WPA_SUPPLICANT_CONF:-}"
@@ -85,6 +89,17 @@ esac
 if [ "${USB_SIZE_MIB}" -lt $((ESP_SIZE_MIB + 4)) ]; then
   echo "LIFERAFT_USB_SIZE_MIB (${USB_SIZE_MIB}) must be at least LIFERAFT_ESP_SIZE_MIB + 4 ($((ESP_SIZE_MIB + 4)))" >&2
   exit 1
+fi
+
+if [ -n "${NET_MAC}" ]; then
+  if [[ "${NET_MAC}" =~ ^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$ ]]; then
+    NET_MAC="$(printf '%s' "${NET_MAC}" | tr '[:upper:]' '[:lower:]')"
+  elif [[ "${NET_MAC}" =~ ^([0-9A-Fa-f]{2}-){5}[0-9A-Fa-f]{2}$ ]]; then
+    NET_MAC="$(printf '%s' "${NET_MAC}" | tr '[:upper:]' '[:lower:]' | tr '-' ':')"
+  else
+    echo "ERROR: invalid LIFERAFT_NET_MAC '${NET_MAC}' (expected 6 hex octets separated by ':' or '-')" >&2
+    exit 1
+  fi
 fi
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -148,6 +163,16 @@ if [ -n "${DNS}" ]; then
   printf 'LIFERAFT_DNS="%s"\n' "${DNS}" >> "${STAGE_DIR}/config.env"
 else
   printf '# LIFERAFT_DNS="192.0.2.1"\n' >> "${STAGE_DIR}/config.env"
+fi
+
+if [ -n "${NET_MAC}" ]; then
+  printf 'LIFERAFT_NET_MAC="%s"\n' "${NET_MAC}" >> "${STAGE_DIR}/config.env"
+else
+  printf '# LIFERAFT_NET_MAC="aa:bb:cc:dd:ee:ff"\n' >> "${STAGE_DIR}/config.env"
+fi
+
+if [ -n "${MAX_BOOT_ARTIFACT_BYTES}" ]; then
+  printf 'LIFERAFT_MAX_BOOT_ARTIFACT_BYTES="%s"\n' "${MAX_BOOT_ARTIFACT_BYTES}" >> "${STAGE_DIR}/config.env"
 fi
 
 if [ "${ALLOW_INSECURE_DEV_API}" = "1" ]; then

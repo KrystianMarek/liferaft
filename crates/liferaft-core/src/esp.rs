@@ -176,6 +176,7 @@ pub struct EspBootstrapConfig {
     pub static_ip: Option<String>,
     pub gateway: Option<String>,
     pub dns: Option<String>,
+    pub net_mac: Option<String>,
     pub ntp_servers: Vec<String>,
     pub authorized_keys: Option<String>,
     pub wifi: Option<WifiConfig>,
@@ -184,6 +185,7 @@ pub struct EspBootstrapConfig {
     pub protected_part_labels: Vec<String>,
     pub allow_insecure_dev_api: Option<bool>,
     pub download_timeout_secs: Option<u64>,
+    pub max_boot_artifact_bytes: Option<usize>,
     pub local_boot_fallback: Option<bool>,
     pub local_boot_part_label: Option<String>,
     pub local_boot_lv: Option<String>,
@@ -219,6 +221,8 @@ impl std::fmt::Debug for EspBootstrapConfig {
             .field("static_ip", &self.static_ip)
             .field("gateway", &self.gateway)
             .field("dns", &self.dns)
+            .field("net_mac", &self.net_mac)
+            .field("max_boot_artifact_bytes", &self.max_boot_artifact_bytes)
             .field("ntp_servers", &self.ntp_servers)
             .field("authorized_keys_present", &self.authorized_keys.is_some())
             .field("wifi", &self.wifi)
@@ -608,6 +612,36 @@ pub fn detect_booted_esp_with_retry(attempts: usize, delay_ms: u64) -> Option<Bo
     esp_for_readonly_config(&status).cloned()
 }
 
+/// Normalize a 6-octet Ethernet MAC address (`aa:bb:cc:dd:ee:ff` or
+/// `AA-BB-CC-DD-EE-FF`) into canonical lowercase colon-delimited form.
+pub fn normalize_mac_address(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    let sep = if trimmed.contains(':') && !trimmed.contains('-') {
+        ':'
+    } else if trimmed.contains('-') && !trimmed.contains(':') {
+        '-'
+    } else {
+        return Err(format!(
+            "invalid MAC address '{trimmed}' (expected 6 hex octets separated by ':' or '-')"
+        ));
+    };
+    let parts: Vec<&str> = trimmed.split(sep).collect();
+    if parts.len() != 6
+        || !parts
+            .iter()
+            .all(|p| p.len() == 2 && p.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        return Err(format!(
+            "invalid MAC address '{trimmed}' (expected 6 hex octets separated by ':' or '-')"
+        ));
+    }
+    Ok(parts
+        .iter()
+        .map(|p| p.to_ascii_lowercase())
+        .collect::<Vec<_>>()
+        .join(":"))
+}
+
 /// Parse `/liferaft/config.env` (`KEY=VALUE`, optional quotes, `#` comments).
 pub fn parse_config_env(raw: &str) -> EspBootstrapConfig {
     let mut cfg = EspBootstrapConfig::default();
@@ -637,6 +671,12 @@ pub fn parse_config_env(raw: &str) -> EspBootstrapConfig {
             "LIFERAFT_STATIC_IP" => cfg.static_ip = Some(val),
             "LIFERAFT_GATEWAY" => cfg.gateway = Some(val),
             "LIFERAFT_DNS" => cfg.dns = Some(val),
+            "LIFERAFT_NET_MAC" => {
+                // Normalize valid MACs; retain trimmed raw text on malformed input
+                // so downstream interface selection fails closed instead of binding
+                // an unintended NIC.
+                cfg.net_mac = Some(normalize_mac_address(&val).unwrap_or(val));
+            }
             "LIFERAFT_NTP_SERVERS" => {
                 cfg.ntp_servers = val
                     .split(',')
@@ -665,6 +705,16 @@ pub fn parse_config_env(raw: &str) -> EspBootstrapConfig {
                 if let Ok(secs) = val.parse::<u64>() {
                     if secs >= 10 {
                         cfg.download_timeout_secs = Some(secs);
+                    }
+                }
+            }
+            "LIFERAFT_MAX_BOOT_ARTIFACT_BYTES" => {
+                match crate::boot_target::parse_max_boot_artifact_bytes(&val) {
+                    Ok(limit) => cfg.max_boot_artifact_bytes = Some(limit),
+                    Err(err) => {
+                        eprintln!(
+                            "[LIFERAFT] WARN ignoring invalid LIFERAFT_MAX_BOOT_ARTIFACT_BYTES='{val}': {err}"
+                        );
                     }
                 }
             }
@@ -1318,6 +1368,35 @@ LIFERAFT_CRASH_MAX_HOLD_SECS=900
         assert!(!dbg.contains("token-from-secret-file"));
         assert!(dbg.contains("<redacted>"));
         let _ = std::fs::remove_dir_all(&esp_root);
+    }
+
+    #[test]
+    fn unit_parses_net_mac_and_max_boot_artifact_bytes() {
+        assert_eq!(
+            normalize_mac_address("AA-BB-CC-11-22-FF").unwrap(),
+            "aa:bb:cc:11:22:ff"
+        );
+        assert_eq!(
+            normalize_mac_address(" 00:11:22:33:44:55 ").unwrap(),
+            "00:11:22:33:44:55"
+        );
+        assert!(normalize_mac_address("aa:bb-cc:dd:ee:ff").is_err());
+        assert!(normalize_mac_address("not-a-mac").is_err());
+        assert!(normalize_mac_address("aa:bb:cc:dd:ee").is_err());
+
+        let cfg = parse_config_env(
+            "LIFERAFT_NET_MAC=DE-AD-BE-EF-00-01\nLIFERAFT_MAX_BOOT_ARTIFACT_BYTES=1GiB\n",
+        );
+        assert_eq!(cfg.net_mac.as_deref(), Some("de:ad:be:ef:00:01"));
+        assert_eq!(cfg.max_boot_artifact_bytes, Some(1024 * 1024 * 1024));
+
+        // Malformed MAC is retained verbatim so downstream selection fails closed.
+        let bad_mac = parse_config_env("LIFERAFT_NET_MAC=bad-mac\n");
+        assert_eq!(bad_mac.net_mac.as_deref(), Some("bad-mac"));
+
+        // Out-of-range artifact limits fail closed to None (default 512 MiB).
+        let bad_limit = parse_config_env("LIFERAFT_MAX_BOOT_ARTIFACT_BYTES=4GiB\n");
+        assert_eq!(bad_limit.max_boot_artifact_bytes, None);
     }
 
     #[test]

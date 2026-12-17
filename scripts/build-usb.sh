@@ -36,6 +36,7 @@ set -euo pipefail
 #   --static-ip <cidr>            Optional LIFERAFT_STATIC_IP (e.g. 192.0.2.50/24)
 #   --gateway <ip>                Optional LIFERAFT_GATEWAY
 #   --dns <ip>                    Optional LIFERAFT_DNS
+#   --net-mac <mac>               Optional LIFERAFT_NET_MAC to pin wired NIC selection (fail-closed)
 #   --mode <install|discover>     USB boot mode (default: install; discover is strictly read-only)
 #   --discover                    Shorthand for --mode discover (non-destructive hardware discovery)
 #   --preflight-net <0|1>         Require network link + IPv4 before destructive install (default: 1)
@@ -62,6 +63,7 @@ IPXE_URL="${LIFERAFT_IPXE_URL:-}"
 STATIC_IP="${LIFERAFT_STATIC_IP:-}"
 GATEWAY="${LIFERAFT_GATEWAY:-}"
 DNS="${LIFERAFT_DNS:-}"
+NET_MAC="${LIFERAFT_NET_MAC:-}"
 USB_SIZE_MIB="${LIFERAFT_USB_SIZE_MIB:-520}"
 ESP_SIZE_MIB="${LIFERAFT_ESP_SIZE_MIB:-512}"
 USB_MODE="${LIFERAFT_USB_MODE:-install}"
@@ -84,7 +86,7 @@ ALLOW_INSECURE_DEV_API="${LIFERAFT_ALLOW_INSECURE_DEV_API:-auto}"
 DRY_RUN=0
 
 usage() {
-  sed -n '4,52p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '4,53p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 require_val() {
@@ -174,6 +176,11 @@ while [ "$#" -gt 0 ]; do
     --dns)
       require_val "$@"
       DNS="$2"
+      shift 2
+      ;;
+    --net-mac)
+      require_val "$@"
+      NET_MAC="$2"
       shift 2
       ;;
     --mode)
@@ -274,6 +281,17 @@ case "${USB_MODE}" in
     ;;
 esac
 
+if [ -n "${NET_MAC}" ]; then
+  if [[ "${NET_MAC}" =~ ^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$ ]]; then
+    NET_MAC="$(printf '%s' "${NET_MAC}" | tr '[:upper:]' '[:lower:]')"
+  elif [[ "${NET_MAC}" =~ ^([0-9A-Fa-f]{2}-){5}[0-9A-Fa-f]{2}$ ]]; then
+    NET_MAC="$(printf '%s' "${NET_MAC}" | tr '[:upper:]' '[:lower:]' | tr '-' ':')"
+  else
+    echo "ERROR: invalid --net-mac / LIFERAFT_NET_MAC '${NET_MAC}' (expected 6 hex octets separated by ':' or '-')" >&2
+    exit 1
+  fi
+fi
+
 # Resolve profile-dependent defaults
 if [ "${ALLOW_INSECURE_DEV_API}" = "auto" ]; then
   if [ "${PROFILE}" = "dev" ]; then
@@ -363,6 +381,9 @@ echo "    mTLS PKI dir:        ${PKI_DIR:-<none>} (embed=${EMBED_PKI})"
 if [ -n "${IPXE_URL}" ]; then
   echo "    Default iPXE URL:    ${IPXE_URL}"
 fi
+if [ -n "${NET_MAC}" ]; then
+  echo "    Pinned wired MAC:    ${NET_MAC}"
+fi
 if [ -n "${USB_INSTALL_DISK}" ]; then
   echo "    Pinned target disk:  ${USB_INSTALL_DISK}"
 fi
@@ -379,6 +400,7 @@ LIFERAFT_IPXE_URL="${IPXE_URL}" \
 LIFERAFT_STATIC_IP="${STATIC_IP}" \
 LIFERAFT_GATEWAY="${GATEWAY}" \
 LIFERAFT_DNS="${DNS}" \
+LIFERAFT_NET_MAC="${NET_MAC}" \
 LIFERAFT_USB_SIZE_MIB="${USB_SIZE_MIB}" \
 LIFERAFT_ESP_SIZE_MIB="${ESP_SIZE_MIB}" \
 LIFERAFT_USB_MODE="${USB_MODE}" \

@@ -23,12 +23,15 @@ Ready, not part of Phase 0:
 - `liferaft-native-tink-agent` (P2 epic) — investigate native CaptainOS / `tink-agent` compatibility inside `liferaft` to eliminate the CaptainOS `kexec` hop on `arm64` boards (preserve CaptainOS containerd built-ins in `scripts/build-rpi5-artifacts.sh` until landed).
 - `liferaft-controller` (P2 epic) — controller check-in boot mode. Ready child: `liferaft-controller-research`. `liferaft-controller-client` is blocked on that research; `liferaft-controller-integrate` is blocked on the client.
 - `liferaft-watchdog` (P2 epic, cross-linked to `home-lab:home-lab-watchdog`) — hardware watchdog freeze recovery, UEFI `pstore` harvest/drain, and HA `liferaft-controller` self-healing.
-- `liferaft-boot-artifact-limit` (P2 task) — per-node runtime `max_artifact_bytes` override while keeping `DEFAULT_MAX_BOOT_ARTIFACT_BYTES = 512 MiB` globally.
-- `liferaft-net-mac-pin` (P2 task) — optional `LIFERAFT_NET_MAC` selector for deterministic multi-NIC static-IP/DHCP pinning.
 
-`bd status` on 2026-12-17: 68 issues, 10 open, 0 in progress, 2 blocked, 58 closed, 8 ready.
+`bd status` on 2026-12-17: 68 issues, 8 open, 0 in progress, 2 blocked, 60 closed, 6 ready.
 
 ## Done Recently
+
+- Completed `liferaft-net-mac-pin` and `liferaft-boot-artifact-limit` (plan: [2026-12-17-net-mac-pin-and-artifact-limit.md](plans/2026-12-17-net-mac-pin-and-artifact-limit.md)):
+  - Added canonical MAC normalization (`normalize_mac_address()` in `crates/liferaft-core/src/esp.rs`), `LIFERAFT_NET_MAC` parsing in `config.env` + `liferaft.net_mac=` cmdline fallback, fail-closed `select_wired_ifaces_for_mac()` in `crates/liferaft-agent/src/network.rs` (gating carrier wait, static IP, DHCP, and background retry exclusively to the pinned NIC with zero unpinned/Wi-Fi/SLIRP fallback and matching `${mac}` propagation), `--net-mac` / `LIFERAFT_NET_MAC` validation in `scripts/build-usb.sh` and `scripts/build-usb-image.sh`, and runbook updates ([doc/runbooks/build-usb-image.md](runbooks/build-usb-image.md), [doc/runbooks/usb-bootstrap.md](runbooks/usb-bootstrap.md)).
+  - Added bounded per-node `max_artifact_bytes` override (`16 MiB`..=`2 GiB`, preserving `DEFAULT_MAX_BOOT_ARTIFACT_BYTES = 512 MiB` globally) via `BootConfig.maxArtifactBytes` (`/liferaft/boot-config.json` + `api/v1/openapi.yaml`), `LIFERAFT_MAX_BOOT_ARTIFACT_BYTES` (`config.env`), and `liferaft.max_boot_artifact_bytes` (cmdline) with `write_staged_local_boot_to_dir_with_limit()` and live `AgentContext::effective_boot_cfg()` resolution across download, stage, read-back verification, and local boot paths.
+  - Verified with `cargo test --workspace --locked`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `make verify INTENT=liferaft-net-mac-pin` (R1 PASS), `shellcheck`, and `pre-commit run --all-files`.
 
 - Fixed `liferaft-makedumpfile-180` (P1 bug discovered during live bare-metal ThinkPad T490s `6.18.65-talos` `sysrq c` crash drill with `home-lab` `t14`):
   - Replaced Debian Trixie's `makedumpfile 1.7.6` (which predates Linux 6.12–6.18 upper-byte `page_type` / `PAGE_BUDDY_MAPCOUNT_VALUE=-268435456` filtering) with upstream `makedumpfile 1.8.0` built dynamically with `LINKTYPE=dynamic USEZSTD=on USELZO=on` in `tools/builder/Dockerfile` (`x86_64` and `aarch64`); QEMU `6.12.18-talos` Tier 2 dump size immediately dropped 2.7x (`294.5 MB` -> `108.8 MB`).

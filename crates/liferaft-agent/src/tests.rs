@@ -1244,6 +1244,7 @@ fn persisted_boot_config_overrides_legacy_wait_only() {
         },
         next_boot: None,
         auto_boot_timeout_secs: Some(30),
+        max_artifact_bytes: None,
     });
     let (effective, persisted) =
         synthesize_initial_boot_config(&esp_cfg, Some("http://x/a.ipxe"), true, &boot_cfg);
@@ -2359,4 +2360,157 @@ fn crash_routes_diagnostics_and_boot_hold_cancel_auto_reboot() {
         .as_deref()
         .unwrap_or("")
         .contains("/v1/boot/hold"));
+}
+
+#[test]
+fn unit_select_wired_ifaces_for_mac_pins_matching_nic_and_fails_closed() {
+    use crate::network::{discover_wired_ifaces_with_carrier, select_wired_ifaces_for_mac};
+
+    let mac_map = |iface: &str| match iface {
+        "eth0" => Some("aa:bb:cc:00:00:01".to_string()),
+        "eth1" => Some("AA:BB:CC:00:00:02".to_string()),
+        "enp1s0f0" => Some("de:ad:be:ef:00:03".to_string()),
+        _ => None,
+    };
+
+    // Unpinned returns all interfaces unchanged
+    let all = vec![
+        "eth0".to_string(),
+        "eth1".to_string(),
+        "enp1s0f0".to_string(),
+    ];
+    assert_eq!(select_wired_ifaces_for_mac(all.clone(), None, mac_map), all);
+
+    // Colon or dash separators, mixed case match ONLY the pinned NIC
+    assert_eq!(
+        select_wired_ifaces_for_mac(all.clone(), Some("aa:bb:cc:00:00:02"), mac_map),
+        vec!["eth1".to_string()]
+    );
+    assert_eq!(
+        select_wired_ifaces_for_mac(all.clone(), Some("DE-AD-BE-EF-00-03"), mac_map),
+        vec!["enp1s0f0".to_string()]
+    );
+
+    // Unmatched or malformed MAC fails closed to empty list
+    assert!(
+        select_wired_ifaces_for_mac(all.clone(), Some("11:22:33:44:55:66"), mac_map).is_empty()
+    );
+    assert!(select_wired_ifaces_for_mac(all, Some("not-a-valid-mac"), mac_map).is_empty());
+
+    // Discovery with pinned MAC ignores an already-up unpinned NIC with carrier and waits for late pinned NIC
+    let scan_calls = AtomicUsize::new(0);
+    let mut brought_up = Vec::new();
+    let discovered = discover_wired_ifaces_with_carrier(
+        5,
+        4,
+        || {
+            let n = scan_calls.fetch_add(1, Ordering::SeqCst);
+            let raw = if n < 2 {
+                vec!["eth0".to_string()]
+            } else {
+                vec!["eth0".to_string(), "enp1s0f0".to_string()]
+            };
+            select_wired_ifaces_for_mac(raw, Some("DE-AD-BE-EF-00-03"), mac_map)
+        },
+        |iface| brought_up.push(iface.to_string()),
+        |iface| iface == "eth0" || iface == "enp1s0f0",
+        |_ms| {},
+    );
+    assert_eq!(discovered, vec!["enp1s0f0".to_string()]);
+    assert_eq!(brought_up, vec!["enp1s0f0".to_string()]);
+}
+
+#[test]
+fn unit_boot_runtime_config_max_artifact_bytes_precedence_and_live_override() {
+    use liferaft_core::boot_config::{BootConfig, BootTargetEntry};
+    use liferaft_core::boot_target::DEFAULT_MAX_BOOT_ARTIFACT_BYTES;
+
+    let mut esp_cfg = EspBootstrapConfig::default();
+    let mut params = HashMap::new();
+
+    // Default remains 512 MiB
+    let cfg0 = BootRuntimeConfig::from_env("prod", &esp_cfg, &params, Path::new("/none"));
+    assert_eq!(cfg0.max_artifact_bytes, DEFAULT_MAX_BOOT_ARTIFACT_BYTES);
+
+    // Kernel cmdline overrides default
+    params.insert(
+        "liferaft.max_boot_artifact_bytes".to_string(),
+        "768M".to_string(),
+    );
+    let cfg1 = BootRuntimeConfig::from_env("prod", &esp_cfg, &params, Path::new("/none"));
+    assert_eq!(cfg1.max_artifact_bytes, 768 * 1024 * 1024);
+
+    // config.env overrides cmdline
+    esp_cfg.max_boot_artifact_bytes = Some(1024 * 1024 * 1024);
+    let cfg2 = BootRuntimeConfig::from_env("prod", &esp_cfg, &params, Path::new("/none"));
+    assert_eq!(cfg2.max_artifact_bytes, 1024 * 1024 * 1024);
+
+    // boot-config.json overrides config.env
+    esp_cfg.boot_config = Some(BootConfig {
+        default_target: BootTargetEntry::default(),
+        next_boot: None,
+        auto_boot_timeout_secs: Some(30),
+        max_artifact_bytes: Some(1536 * 1024 * 1024),
+    });
+    let cfg3 = BootRuntimeConfig::from_env("prod", &esp_cfg, &params, Path::new("/none"));
+    assert_eq!(cfg3.max_artifact_bytes, 1536 * 1024 * 1024);
+
+    // Invalid/out-of-range cmdline falls back to 512 MiB default
+    let empty_esp = EspBootstrapConfig::default();
+    let mut bad_params = HashMap::new();
+    bad_params.insert(
+        "liferaft.max_boot_artifact_bytes".to_string(),
+        "8GiB".to_string(),
+    );
+    let cfg_bad = BootRuntimeConfig::from_env("prod", &empty_esp, &bad_params, Path::new("/none"));
+    assert_eq!(cfg_bad.max_artifact_bytes, DEFAULT_MAX_BOOT_ARTIFACT_BYTES);
+
+    // Live AgentContext::effective_boot_cfg picks up PUT /v1/boot/config updates immediately
+    let status = Arc::new(Mutex::new(AgentStatus {
+        name: "liferaft-agent",
+        version: env!("CARGO_PKG_VERSION"),
+        arch: std::env::consts::ARCH,
+        profile: "dev".to_string(),
+        boot_mode: "normal".to_string(),
+        booted_disk: None,
+        booted_esp: None,
+        boot_media: BootMediaStatus::CrashRecovery {
+            reason: "test".to_string(),
+        },
+        api_mode: "http".to_string(),
+        ssh_mode: "disabled".to_string(),
+        network: NetworkStatus::default(),
+        ipxe_url: None,
+        state: "ready".to_string(),
+        boot: BootStatus::default(),
+        crash_report: None,
+        crash_upload: None,
+        preflight: None,
+    }));
+    let ctx = AgentContext {
+        status,
+        boot_media: BootMediaStatus::CrashRecovery {
+            reason: "test".to_string(),
+        },
+        storage_policy: StoragePolicy::default(),
+        storage_lock: Arc::new(Mutex::new(())),
+        boot_cfg: cfg0,
+        boot_ctrl: Arc::new(BootController::new(BootConfig::default(), false)),
+        boot_in_flight: Arc::new(AtomicBool::new(false)),
+        preflight_cfg: PreflightConfig::default(),
+        preflight_report: Arc::new(Mutex::new(None)),
+        crash_ctrl: Arc::new(crate::crash::CrashUploadController::new(
+            liferaft_core::crash::CrashCollectorConfig::default(),
+        )),
+    };
+    assert_eq!(
+        ctx.effective_boot_cfg().max_artifact_bytes,
+        DEFAULT_MAX_BOOT_ARTIFACT_BYTES
+    );
+    crate::state::lock_or_recover(&ctx.boot_ctrl.config).max_artifact_bytes =
+        Some(1280 * 1024 * 1024);
+    assert_eq!(
+        ctx.effective_boot_cfg().max_artifact_bytes,
+        1280 * 1024 * 1024
+    );
 }

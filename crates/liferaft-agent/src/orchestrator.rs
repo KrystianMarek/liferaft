@@ -177,8 +177,8 @@ fn handle_smee_script_outcome(
                     _ => {}
                 }
             };
-            if let Err(err) =
-                execute_ipxe_kexec_with_spec(&boot_spec, &ctx.boot_cfg, &mut on_progress)
+            let boot_cfg = ctx.effective_boot_cfg();
+            if let Err(err) = execute_ipxe_kexec_with_spec(&boot_spec, &boot_cfg, &mut on_progress)
             {
                 eprintln!("[LIFERAFT] ERROR ipxe/kexec failed: {err}");
                 drop(_guard);
@@ -362,13 +362,8 @@ pub(crate) fn run_boot_plan(plan: ResolvedKexecPlan, mac: &str, ctx: &AgentConte
                     _ => {}
                 }
             };
-            match execute_ipxe_kexec(
-                &url,
-                dtb_url.as_deref(),
-                mac,
-                &ctx.boot_cfg,
-                &mut on_progress,
-            ) {
+            let boot_cfg = ctx.effective_boot_cfg();
+            match execute_ipxe_kexec(&url, dtb_url.as_deref(), mac, &boot_cfg, &mut on_progress) {
                 Ok(IpxeRunOutcome::Booted) => {}
                 Ok(IpxeRunOutcome::Held) => {
                     if let Some(local_spec) = fallback_local {
@@ -420,11 +415,12 @@ pub(crate) fn run_boot_plan(plan: ResolvedKexecPlan, mac: &str, ctx: &AgentConte
                     _ => {}
                 }
             };
+            let boot_cfg = ctx.effective_boot_cfg();
             if let Err(err) = execute_local_kexec(
                 &local_spec,
                 &ctx.boot_media,
                 &ctx.storage_policy,
-                &ctx.boot_cfg,
+                &boot_cfg,
                 &mut on_phase,
             ) {
                 eprintln!("[LIFERAFT] ERROR local/kexec failed: {err}");

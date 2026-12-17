@@ -95,6 +95,7 @@ fn acceptance_boot_config_default_and_timeout_bounds() {
         },
         next_boot: None,
         auto_boot_timeout_secs: Some(30),
+        max_artifact_bytes: None,
     };
     assert!(valid.validate().is_ok());
 

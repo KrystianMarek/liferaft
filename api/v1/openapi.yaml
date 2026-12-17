@@ -194,6 +194,13 @@ components:
               minimum: 0
               maximum: 3600
             - type: 'null'
+        maxArtifactBytes:
+          description: Optional per-node override for maximum single boot artifact size in bytes (16 MiB..=2 GiB; default 512 MiB).
+          oneOf:
+            - type: integer
+              minimum: 16777216
+              maximum: 2147483648
+            - type: 'null'
     PowerResetRequest:
       type: object
       additionalProperties: false

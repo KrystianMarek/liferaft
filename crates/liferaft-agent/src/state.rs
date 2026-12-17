@@ -142,6 +142,22 @@ pub(crate) struct AgentContext {
     pub(crate) crash_ctrl: Arc<CrashUploadController>,
 }
 
+impl AgentContext {
+    /// Resolve the effective [`BootRuntimeConfig`], reflecting any live
+    /// `maxArtifactBytes` override applied via `PUT /v1/boot/config`.
+    pub(crate) fn effective_boot_cfg(&self) -> BootRuntimeConfig {
+        let mut cfg = self.boot_cfg.clone();
+        if let Some(limit) = lock_or_recover(&self.boot_ctrl.config).max_artifact_bytes {
+            if let Ok(validated) =
+                liferaft_core::boot_target::validate_max_boot_artifact_bytes(limit)
+            {
+                cfg.max_artifact_bytes = validated;
+            }
+        }
+        cfg
+    }
+}
+
 pub(crate) fn synthesize_initial_boot_config(
     esp_cfg: &EspBootstrapConfig,
     ipxe_url: Option<&str>,
@@ -173,6 +189,7 @@ pub(crate) fn synthesize_initial_boot_config(
             },
             next_boot: None,
             auto_boot_timeout_secs: Some(0),
+            max_artifact_bytes: None,
         };
         return (cfg, false);
     }
@@ -187,6 +204,7 @@ pub(crate) fn synthesize_initial_boot_config(
             },
             next_boot: None,
             auto_boot_timeout_secs: Some(0),
+            max_artifact_bytes: None,
         };
         return (cfg, false);
     }
@@ -195,6 +213,7 @@ pub(crate) fn synthesize_initial_boot_config(
             default_target: BootTargetEntry::default(),
             next_boot: None,
             auto_boot_timeout_secs: Some(DEFAULT_AUTO_BOOT_TIMEOUT_SECS),
+            max_artifact_bytes: None,
         },
         false,
     )

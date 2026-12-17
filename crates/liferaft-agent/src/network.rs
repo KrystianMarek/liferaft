@@ -1,8 +1,8 @@
 use crate::console::print_console_banner;
 use crate::state::{AgentStatus, NetworkStatus, PreparedWifi};
 use liferaft_core::esp::{
-    esp_for_readonly_config, render_wpa_supplicant_conf, BootMediaStatus, BootedEsp,
-    EspBootstrapConfig,
+    esp_for_readonly_config, normalize_mac_address, render_wpa_supplicant_conf, BootMediaStatus,
+    BootedEsp, EspBootstrapConfig,
 };
 use std::collections::HashMap;
 use std::path::Path;
@@ -555,10 +555,41 @@ pub(crate) fn wired_carrier_wait_steps(
     }
 }
 
+/// Filter discovered wired interfaces by an optional pinned MAC address.
+///
+/// - When `pinned_mac` is `None`, all wired interfaces are returned unchanged.
+/// - When `pinned_mac` is `Some(raw)`, only interfaces whose MAC normalizes to
+///   the canonical target MAC are returned. Malformed or unmatched MACs return
+///   an empty list so callers fail closed instead of binding an unintended NIC.
+pub(crate) fn select_wired_ifaces_for_mac<FM>(
+    wired: Vec<String>,
+    pinned_mac: Option<&str>,
+    mut read_mac: FM,
+) -> Vec<String>
+where
+    FM: FnMut(&str) -> Option<String>,
+{
+    let Some(raw_pin) = pinned_mac else {
+        return wired;
+    };
+    let Ok(target_mac) = normalize_mac_address(raw_pin) else {
+        return Vec::new();
+    };
+    wired
+        .into_iter()
+        .filter(|iface| {
+            read_mac(iface)
+                .and_then(|m| normalize_mac_address(&m).ok())
+                .is_some_and(|m| m == target_mac)
+        })
+        .collect()
+}
+
 pub(crate) fn configure_network(
     static_ip: Option<&str>,
     gateway: Option<&str>,
     dns: Option<&str>,
+    pinned_mac: Option<&str>,
     is_usb_bootstrap: bool,
     crash_mode: bool,
     wifi: Option<&PreparedWifi>,
@@ -567,19 +598,46 @@ pub(crate) fn configure_network(
         .args(["ip", "link", "set", "lo", "up"])
         .status();
 
+    let pinned_valid = match pinned_mac {
+        Some(raw) => match normalize_mac_address(raw) {
+            Ok(canon) => {
+                println!("[LIFERAFT] NET_MAC_PIN target={canon}");
+                true
+            }
+            Err(err) => {
+                eprintln!(
+                    "[LIFERAFT] ERROR invalid LIFERAFT_NET_MAC='{raw}' ({err}); failing closed without binding any NIC"
+                );
+                false
+            }
+        },
+        None => true,
+    };
+
+    if pinned_mac.is_some() && !pinned_valid {
+        return NetworkStatus {
+            mode: "mac-pin-invalid".to_string(),
+            ..Default::default()
+        };
+    }
+
     let probe_steps = if crash_mode {
         25
-    } else if wifi.is_some() {
+    } else if wifi.is_some() && pinned_mac.is_none() {
         10
     } else {
         25
     };
-    let carrier_steps = wired_carrier_wait_steps(is_usb_bootstrap, crash_mode, wifi.is_some());
+    let carrier_steps = wired_carrier_wait_steps(
+        is_usb_bootstrap,
+        crash_mode,
+        wifi.is_some() && pinned_mac.is_none(),
+    );
 
     let mut wired = discover_wired_ifaces_with_carrier(
         probe_steps,
         carrier_steps,
-        list_wired_ifaces,
+        || select_wired_ifaces_for_mac(list_wired_ifaces(), pinned_mac, read_iface_mac),
         |iface| {
             let _ = Command::new("/bin/busybox")
                 .args(["ip", "link", "set", iface, "up"])
@@ -592,17 +650,37 @@ pub(crate) fn configure_network(
     wired.sort_by_key(|i| (!iface_has_carrier(i), i.clone()));
     let wired_has_carrier = wired.iter().any(|i| iface_has_carrier(i));
 
+    if let Some(pin) = pinned_mac {
+        if wired.is_empty() {
+            let discovered: Vec<String> = list_wired_ifaces()
+                .into_iter()
+                .map(|i| {
+                    let m = read_iface_mac(&i).unwrap_or_else(|| "unknown".to_string());
+                    format!("{i}={m}")
+                })
+                .collect();
+            eprintln!(
+                "[LIFERAFT] WARN pinned MAC {pin} matched no wired interface (discovered: [{}]); failing closed to background retry",
+                discovered.join(", ")
+            );
+            return NetworkStatus {
+                mode: "mac-pin-pending".to_string(),
+                ..Default::default()
+            };
+        }
+    }
+
     if let Some(ip_cidr) = static_ip {
-        if wired_has_carrier || (wifi.is_none() && !wired.is_empty()) {
+        if wired_has_carrier || ((wifi.is_none() || pinned_mac.is_some()) && !wired.is_empty()) {
             return apply_static_ipv4(&wired[0], ip_cidr, gateway, dns, "static", None);
         }
     }
 
-    if !wired.is_empty() && (wired_has_carrier || wifi.is_none()) {
+    if !wired.is_empty() && (wired_has_carrier || wifi.is_none() || pinned_mac.is_some()) {
         let dhcp_tries = if is_usb_bootstrap { "6" } else { "5" };
         let dhcp_interval = if is_usb_bootstrap { "2" } else { "1" };
         for iface in &wired {
-            if wifi.is_some() && !iface_has_carrier(iface) {
+            if wifi.is_some() && pinned_mac.is_none() && !iface_has_carrier(iface) {
                 continue;
             }
             if run_udhcpc(iface, dhcp_tries, dhcp_interval) {
@@ -627,17 +705,21 @@ pub(crate) fn configure_network(
 
     let mut wifi_err_iface: Option<String> = None;
     let mut wifi_err_detail: Option<String> = None;
-    if let Some(wifi_cfg) = wifi {
-        match connect_wifi(wifi_cfg, static_ip, gateway, dns) {
-            Ok(net) => return net,
-            Err((iface, detail)) => {
-                wifi_err_iface = iface;
-                wifi_err_detail = Some(detail);
+    if pinned_mac.is_none() {
+        if let Some(wifi_cfg) = wifi {
+            match connect_wifi(wifi_cfg, static_ip, gateway, dns) {
+                Ok(net) => return net,
+                Err((iface, detail)) => {
+                    wifi_err_iface = iface;
+                    wifi_err_detail = Some(detail);
+                }
             }
         }
     }
 
-    let primary = if wifi.is_some() && !wired_has_carrier {
+    let primary = if pinned_mac.is_some() {
+        wired.first().cloned()
+    } else if wifi.is_some() && !wired_has_carrier {
         wifi_err_iface
             .or_else(|| list_wireless_ifaces().into_iter().next())
             .or_else(|| wired.first().cloned())
@@ -658,8 +740,8 @@ pub(crate) fn configure_network(
     };
 
     let mac = read_iface_mac(&primary);
-    if is_usb_bootstrap || (crash_mode && !wired_has_carrier) {
-        let pending_mode = if wifi.is_some() {
+    if is_usb_bootstrap || (crash_mode && !wired_has_carrier) || pinned_mac.is_some() {
+        let pending_mode = if wifi.is_some() && pinned_mac.is_none() {
             "wifi-pending"
         } else {
             "dhcp-pending"
@@ -699,12 +781,14 @@ pub(crate) fn spawn_background_network_retry(
     static_ip: Option<String>,
     gateway: Option<String>,
     dns: Option<String>,
+    pinned_mac: Option<String>,
     wifi: Option<PreparedWifi>,
     retry_interval_secs: u64,
 ) {
     thread::spawn(move || loop {
         thread::sleep(Duration::from_secs(retry_interval_secs.max(1)));
-        let mut wired = list_wired_ifaces();
+        let mut wired =
+            select_wired_ifaces_for_mac(list_wired_ifaces(), pinned_mac.as_deref(), read_iface_mac);
         for iface in &wired {
             let _ = Command::new("/bin/busybox")
                 .args(["ip", "link", "set", iface, "up"])
@@ -748,31 +832,33 @@ pub(crate) fn spawn_background_network_retry(
                 return;
             }
         }
-        if let Some(ref wifi_cfg) = wifi {
-            match connect_wifi(
-                wifi_cfg,
-                static_ip.as_deref(),
-                gateway.as_deref(),
-                dns.as_deref(),
-            ) {
-                Ok(net) => {
-                    crate::state::lock_or_recover(&status).network = net;
-                    print_console_banner(&status);
-                    return;
-                }
-                Err((wlan_iface, detail)) => {
-                    let changed = {
-                        let mut guard = crate::state::lock_or_recover(&status);
-                        let prev = guard.network.clone();
-                        if let Some(iface) = wlan_iface {
-                            guard.network.mac = read_iface_mac(&iface);
-                            guard.network.iface = Some(iface);
-                        }
-                        guard.network.wifi_detail = Some(detail);
-                        guard.network != prev
-                    };
-                    if changed {
+        if pinned_mac.is_none() {
+            if let Some(ref wifi_cfg) = wifi {
+                match connect_wifi(
+                    wifi_cfg,
+                    static_ip.as_deref(),
+                    gateway.as_deref(),
+                    dns.as_deref(),
+                ) {
+                    Ok(net) => {
+                        crate::state::lock_or_recover(&status).network = net;
                         print_console_banner(&status);
+                        return;
+                    }
+                    Err((wlan_iface, detail)) => {
+                        let changed = {
+                            let mut guard = crate::state::lock_or_recover(&status);
+                            let prev = guard.network.clone();
+                            if let Some(iface) = wlan_iface {
+                                guard.network.mac = read_iface_mac(&iface);
+                                guard.network.iface = Some(iface);
+                            }
+                            guard.network.wifi_detail = Some(detail);
+                            guard.network != prev
+                        };
+                        if changed {
+                            print_console_banner(&status);
+                        }
                     }
                 }
             }

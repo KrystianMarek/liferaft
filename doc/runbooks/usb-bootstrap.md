@@ -120,8 +120,13 @@ Re-mount the `LIFERAFTUSB` FAT32 partition on macOS or Linux and edit:
   - `LIFERAFT_WAIT=1` (stay in BMC control mode after internal NVMe boot) or
     `LIFERAFT_WAIT=0` (auto-chain iPXE immediately on internal boot)
   - `LIFERAFT_IPXE_URL="http://<smee-host>:8080/auto.ipxe"`
-  - Optional static networking: `LIFERAFT_STATIC_IP`, `LIFERAFT_GATEWAY`,
-    `LIFERAFT_DNS`
+  - Optional static networking & multi-NIC pinning: `LIFERAFT_STATIC_IP`,
+    `LIFERAFT_GATEWAY`, `LIFERAFT_DNS`, `LIFERAFT_NET_MAC` (pins carrier wait,
+    static IP, and DHCP exclusively to the matching wired NIC; fails closed if
+    unmatched)
+  - Optional per-node boot artifact cap: `LIFERAFT_MAX_BOOT_ARTIFACT_BYTES`
+    (`16 MiB`..=`2 GiB`, accepts raw bytes or `M`/`MiB`/`G`/`GiB` suffixes;
+    default `512 MiB`; overridden by `maxArtifactBytes` in `boot-config.json`)
 - `/liferaft/authorized_keys`:
   - One or more OpenSSH public keys. When present in the `dev` profile,
     Dropbear enforces key-only authentication (`-s -g`) and rejects password

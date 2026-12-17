@@ -51,6 +51,7 @@ all required environment variables.
 | SSH keys (`dev` only) | `LIFERAFT_SSH_AUTHORIZED_KEYS` | `--ssh-keys` / `--no-ssh-keys` | First readable: `.secret/authorized_keys`, `~/.ssh/id_ed25519.pub`, `~/.ssh/id_ecdsa.pub`, `~/.ssh/id_rsa.pub` |
 | Wi-Fi credentials | `LIFERAFT_WIFI_FILE` | `--wifi-file` / `--no-wifi` | `.secret/wifi` if readable |
 | Production PKI dir | `LIFERAFT_PKI_DIR` | `--pki-dir` | `.secret/pki` if valid bundle exists (`prod` only) |
+| Pinned wired NIC MAC | `LIFERAFT_NET_MAC` | `--net-mac` | unset (pins carrier wait, static IP, and DHCP exclusively to one wired NIC; fails closed if unmatched) |
 | Disk / ESP size | `LIFERAFT_USB_SIZE_MIB` / `LIFERAFT_ESP_SIZE_MIB` | `--usb-size-mib` / `--esp-mib` | `520` MiB / `512` MiB |
 
 ## Procedure
@@ -117,6 +118,9 @@ Use `--rebuild-uki` after Rust, initramfs, or kernel changes:
 
 # Pin a specific internal target disk on multi-disk hosts
 ./scripts/build-usb.sh --install-disk /dev/nvme0n1
+
+# Pin a specific wired NIC by MAC address on multi-NIC servers (fail-closed)
+./scripts/build-usb.sh --net-mac aa:bb:cc:dd:ee:ff --static-ip 192.0.2.50/24 --gateway 192.0.2.1
 
 # Build without Wi-Fi credentials or SSH keys
 ./scripts/build-usb.sh --no-wifi --no-ssh-keys

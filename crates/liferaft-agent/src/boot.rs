@@ -2,10 +2,11 @@ use base64::Engine;
 use liferaft_core::boot_config::{expand_boot_url, BootTargetEntry};
 use liferaft_core::boot_target::{
     inspect_boot_target_from_dir, load_verified_local_boot_from_dir, mount_boot_source,
-    resolve_local_boot_source, sha256_hex, unmount_boot_source, validate_sha256_hex,
-    write_staged_local_boot_to_dir, BootArtifactRef, BootTargetError, BootTargetManifest,
-    BootTargetSource, InspectBootTargetOptions, InspectedBootTarget, LocalBootTrustAnchor,
-    ResolvedLocalBootSource, BOOT_TARGET_API_VERSION, BOOT_TARGET_KIND,
+    parse_max_boot_artifact_bytes, resolve_local_boot_source, sha256_hex, unmount_boot_source,
+    validate_max_boot_artifact_bytes, validate_sha256_hex,
+    write_staged_local_boot_to_dir_with_limit, BootArtifactRef, BootTargetError,
+    BootTargetManifest, BootTargetSource, InspectBootTargetOptions, InspectedBootTarget,
+    LocalBootTrustAnchor, ResolvedLocalBootSource, BOOT_TARGET_API_VERSION, BOOT_TARGET_KIND,
     DEFAULT_LOCAL_BOOT_PART_LABEL, DEFAULT_MAX_BOOT_ARTIFACT_BYTES,
 };
 use liferaft_core::cpio::{build_newc_archive, CpioFile};
@@ -325,10 +326,39 @@ impl BootRuntimeConfig {
             .clone()
             .or_else(|| params.get("liferaft.node_name").cloned());
 
+        let max_artifact_bytes = esp_cfg
+            .boot_config
+            .as_ref()
+            .and_then(|c| c.max_artifact_bytes)
+            .and_then(|bytes| match validate_max_boot_artifact_bytes(bytes) {
+                Ok(v) => Some(v),
+                Err(err) => {
+                    eprintln!(
+                        "[LIFERAFT] WARN ignoring invalid boot-config.json maxArtifactBytes={bytes}: {err}"
+                    );
+                    None
+                }
+            })
+            .or(esp_cfg.max_boot_artifact_bytes)
+            .or_else(|| {
+                params
+                    .get("liferaft.max_boot_artifact_bytes")
+                    .and_then(|raw| match parse_max_boot_artifact_bytes(raw) {
+                        Ok(v) => Some(v),
+                        Err(err) => {
+                            eprintln!(
+                                "[LIFERAFT] WARN ignoring invalid liferaft.max_boot_artifact_bytes='{raw}': {err}"
+                            );
+                            None
+                        }
+                    })
+            })
+            .unwrap_or(DEFAULT_MAX_BOOT_ARTIFACT_BYTES);
+
         Self {
             profile: profile.to_string(),
             download_timeout: Duration::from_secs(download_timeout_secs),
-            max_artifact_bytes: DEFAULT_MAX_BOOT_ARTIFACT_BYTES,
+            max_artifact_bytes,
             local_boot_fallback,
             default_local_source,
             default_local_manifest_sha256,
@@ -1532,12 +1562,13 @@ fn download_and_stage_artifacts(
             .iter()
             .map(|(p, b)| (p.as_str(), b.as_slice()))
             .collect();
-        let sha = write_staged_local_boot_to_dir(
+        let sha = write_staged_local_boot_to_dir_with_limit(
             mount_dir,
             std::env::consts::ARCH,
             &manifest,
             &artifact_slices,
             sig_bytes.as_deref(),
+            cfg.max_artifact_bytes,
         )
         .map_err(|e| e.to_string())?;
         Ok(sha)

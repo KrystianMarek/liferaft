@@ -13,6 +13,13 @@ Timeline: `grep "^## \[" doc/log.md | head`.
 
 ---
 
+## [2026-12-17] progress | Completed `liferaft-net-mac-pin` & `liferaft-boot-artifact-limit` (multi-NIC MAC pinning & runtime `max_artifact_bytes` override)
+
+- Implemented [doc/plans/2026-12-17-net-mac-pin-and-artifact-limit.md](plans/2026-12-17-net-mac-pin-and-artifact-limit.md):
+  - **`liferaft-net-mac-pin`:** Added `normalize_mac_address()` and `LIFERAFT_NET_MAC` parsing in `crates/liferaft-core/src/esp.rs`, fail-closed `select_wired_ifaces_for_mac()` in `crates/liferaft-agent/src/network.rs` (gating carrier wait, static IP, DHCP, and background retry to the pinned wired NIC without falling back to unpinned NICs, Wi-Fi, or SLIRP), `liferaft.net_mac=` cmdline fallback and pinned `${mac}` propagation in `crates/liferaft-agent/src/main.rs`, `--net-mac` / `LIFERAFT_NET_MAC` build-time validation in `scripts/build-usb.sh` and `scripts/build-usb-image.sh`, and runbook updates in [doc/runbooks/build-usb-image.md](runbooks/build-usb-image.md) and [doc/runbooks/usb-bootstrap.md](runbooks/usb-bootstrap.md).
+  - **`liferaft-boot-artifact-limit`:** Preserved `DEFAULT_MAX_BOOT_ARTIFACT_BYTES = 512 MiB` globally while adding bounded (`16 MiB`..=`2 GiB`) `validate_max_boot_artifact_bytes()`, `parse_max_boot_artifact_bytes()`, and `write_staged_local_boot_to_dir_with_limit()` in `crates/liferaft-core/src/boot_target.rs`, optional `BootConfig.maxArtifactBytes` in `crates/liferaft-core/src/boot_config.rs` + `api/v1/openapi.yaml`, `LIFERAFT_MAX_BOOT_ARTIFACT_BYTES` in `crates/liferaft-core/src/esp.rs`, startup precedence (`boot-config.json` > `config.env` > cmdline > `512 MiB`) in `crates/liferaft-agent/src/boot.rs`, and live `AgentContext::effective_boot_cfg()` resolution across `routes.rs` and `orchestrator.rs`.
+  - Verified with `cargo test --workspace --locked`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `make verify INTENT=liferaft-net-mac-pin` (R1 PASS), `shellcheck`, and `pre-commit run --all-files`.
+
 ## [2026-12-17] progress | Fixed `liferaft-makedumpfile-180` (`makedumpfile 1.8.0` for Linux 6.12–6.18, Tier 2 retry dedup & lightweight `/v1/status`)
 
 - Live bare-metal ThinkPad T490s (`192.168.10.28`, `6.18.65-talos`, 16 GiB RAM) `sysrq c` drill (`home-lab` `t14`) passed zero-wipe `liferaft-uki-upgrade`, 12 s crash-mode recovery, `vmcore_dmesg`/`vmcoreinfo` capture, Let's Encrypt HTTPS Tier 1 upload (`victorialogsShipped=true`), and bounded `max_hold_secs` auto-reboot back to `Ready`, while exposing that Debian Trixie's `makedumpfile 1.7.6` does not support Linux 6.12–6.18 `page_type` filtering (`PAGE_BUDDY_MAPCOUNT_VALUE=-268435456`), streaming 2.05 GiB at 17.9% into the 2 GiB ingress limit.
